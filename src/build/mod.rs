@@ -12,6 +12,8 @@ pub mod lower;
 pub mod prog;
 mod runner;
 pub mod runtime;
+#[cfg(unix)]
+pub mod serve;
 pub mod target {
     pub mod linux_amd64;
 }
@@ -22,7 +24,7 @@ use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
 use arch::amd64;
-pub use job::{Job, Outcome, Profile};
+pub use job::{Job, Outcome, Profile, Stage};
 use link::elf;
 use lir::LirProgram;
 pub use runner::Runner;
@@ -37,6 +39,8 @@ pub enum Error {
     Diagnostics(Vec<Diagnostic>),
     /// A bug in the backend.
     Internal(String),
+    /// Diagnostics a standing runner already rendered. Printed as the runner sent them.
+    Rendered(String),
 }
 
 impl From<check::Error> for Error {
@@ -74,6 +78,30 @@ pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
         .iter()
         .map(amd64::select)
         .collect())
+}
+
+/// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
+/// print, and the playground's TIR, LIR, and assembly panels.
+///
+/// # Errors
+/// As [`lower`], or `Error::Internal` for [`Stage::Check`] and [`Stage::Write`], which have
+/// no view of a checked program.
+pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
+    match stage {
+        Stage::Tir => Ok(crate::tir::dump(program)),
+        Stage::Lir => {
+            let lowered = lower(program)?;
+            Ok(lir::dump(&lowered.functions, &lowered.sites))
+        }
+        Stage::Asm => Ok(select(program)?
+            .iter()
+            .map(|progs| amd64::dump(progs))
+            .collect::<Vec<_>>()
+            .join("\n")),
+        Stage::Check | Stage::Write => Err(Error::Internal(format!(
+            "{stage:?} has no view of a checked program"
+        ))),
+    }
 }
 
 /// Builds a checked TIR program into a static linux/amd64 executable image. This is the

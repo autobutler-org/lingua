@@ -5,11 +5,10 @@
 //! (`--offline`). The ELF linker and the native process entry are not used.
 
 use crate::ast::dump as dump_ast;
-use crate::build::{self, arch::amd64, lir};
+use crate::build::{self, Stage};
 use crate::check::{self, is_module_key};
 use crate::lex::{TokenKind, lex_source};
 use crate::parse::parse_source;
-use crate::tir::dump as dump_tir;
 
 /// The interpreter budget for `main`. The end-to-end runner uses the same number of steps.
 const RUN_FUEL: u64 = 50_000_000;
@@ -69,19 +68,8 @@ pub fn compile(module: &str, source: &str) -> Views {
             };
         }
     };
-    let tir = dump_tir(&program);
-    let lir_text = match build::lower(&program) {
-        Ok(lowered) => lir::dump(&lowered.functions, &lowered.sites),
-        Err(err) => build_text(err),
-    };
-    let assembly = match build::select(&program) {
-        Ok(functions) => functions
-            .iter()
-            .map(|progs| amd64::dump(progs))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(err) => build_text(err),
-    };
+    let [tir, lir, assembly] = [Stage::Tir, Stage::Lir, Stage::Asm]
+        .map(|stage| build::view(stage, &program).unwrap_or_else(build_text));
     let run = match crate::eval::run_main(&program, RUN_FUEL) {
         Some(text) => text,
         None => {
@@ -92,7 +80,7 @@ pub fn compile(module: &str, source: &str) -> Views {
         tokens,
         ast,
         tir,
-        lir: lir_text,
+        lir,
         assembly,
         run,
     }
@@ -161,6 +149,7 @@ fn build_text(err: build::Error) -> String {
         build::Error::Internal(message) => format!(
             "error: {message}\nthis is a bug in lingua; please report it with the source that caused it\n"
         ),
+        build::Error::Rendered(text) => text,
     }
 }
 
@@ -190,6 +179,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::build::{arch::amd64, lir};
+    use crate::tir::dump as dump_tir;
 
     const FACTORIAL_RUN: &str = "\
 0! = 1
