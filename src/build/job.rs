@@ -62,6 +62,15 @@ impl Profile {
     }
 }
 
+/// How the executable reaches the kernel. Check does not read this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Raw system calls, no dynamic linker. The default.
+    Static,
+    /// `--dynamic`: calls `libc.so.6` through import slots the system dynamic linker fills.
+    Dynamic,
+}
+
 /// What a job checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -79,6 +88,8 @@ pub struct Job {
     pub options: Options,
     /// `debug` or `release`. The backend emits the same image for both until release differs.
     pub profile: Profile,
+    /// Static or `--dynamic`. [`Job::new`] makes a [`Link::Static`] job.
+    pub link: Link,
     /// Where the executable is written. One-shot `lingua build` uses [`Profile::output_name`].
     /// Only [`Stage::Write`] writes it.
     pub output: PathBuf,
@@ -98,6 +109,7 @@ impl Job {
             input: Input::Paths(paths),
             options,
             profile,
+            link: Link::Static,
             output: output.as_ref().to_path_buf(),
             stop: Stage::Write,
         }
@@ -116,8 +128,8 @@ impl Job {
         }
     }
 
-    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a static
-    /// linux/amd64 executable and writes it to `output`; any other stage returns its view and
+    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a linux/amd64
+    /// executable in the job's `link` mode and writes it to `output`; any other stage returns its view and
     /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
     #[must_use]
     pub fn run(&self) -> Outcome {
@@ -150,7 +162,7 @@ impl Job {
                 Err(err) => Outcome::Failed(err),
             };
         }
-        let image = match super::build_tir(&program) {
+        let image = match super::build_tir(&program, self.link) {
             Ok(image) => image,
             Err(err) => return Outcome::Failed(err),
         };

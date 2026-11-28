@@ -143,6 +143,37 @@ const EACH_PROFILE: &str = "  for profile in [Debug, Release]
   end
 ";
 
+const INTERP: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
+
+fn has_interp(path: &Path) -> bool {
+    std::fs::read(path)
+        .unwrap()
+        .windows(INTERP.len())
+        .any(|window| window == INTERP)
+}
+
+#[test]
+fn dynamic_writes_an_executable_that_names_the_dynamic_linker() {
+    let dir = workdir("dynamic");
+    std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
+    let output = lingua(&dir, &["build", "hello.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!has_interp(&dir.join("lingua-out")), "static by default");
+    let output = lingua(&dir, &["build", "--dynamic", "hello.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(has_interp(&dir.join("lingua-out")));
+}
+
+#[test]
+fn dynamic_applies_to_every_job_a_compile_program_submits() {
+    let dir = compile_program("compile_dynamic", EACH_PROFILE);
+    let output = lingua(&dir, &["build", "--dynamic"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for file in ["out/debug", "out/release"] {
+        assert!(has_interp(&dir.join(file)), "{file}");
+    }
+}
+
 #[test]
 fn a_compile_program_writes_each_submitted_job() {
     let dir = compile_program("compile_each_profile", EACH_PROFILE);
@@ -254,8 +285,16 @@ fn usage_errors_say_what_to_do() {
     let dir = workdir("usage");
     for (args, message) in [
         (
-            &["build", "--dynamic", "hello.lf"][..],
-            "error: `--dynamic` is not implemented yet; drop it to build a static linux/amd64 executable\n",
+            &["build", "--static", "hello.lf"][..],
+            "error: static is the default on linux; darwin binaries always link libSystem; remove --static\n",
+        ),
+        (
+            &["check", "--dynamic"][..],
+            "error: unknown flag `--dynamic` for check\n",
+        ),
+        (
+            &["build", "--serve", "--dynamic"][..],
+            "error: `--serve` does not take `--dynamic`; the submitted job names its link mode\n",
         ),
         (
             &["build", "--target", "linux/arm64", "hello.lf"][..],

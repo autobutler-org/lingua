@@ -1,10 +1,11 @@
 //! End-to-end harness: build each `tests/e2e/*.lf` with the real `lingua build` command, run
-//! the executable, and compare its stdout, stderr, and exit code.
+//! the executable, and compare its stdout, stderr, and exit code. Each case builds twice:
+//! static, and `--dynamic` (which loads `libc.so.6`), and both must match.
 //!
 //! To add a case, add `tests/e2e/NAME.lf` and its expected output beside it:
 //! `NAME.stderr` and `NAME.stdout` (each empty when the file is missing) and `NAME.exit`
-//! (the exit code, 0 when missing). Each case builds in `target/tmp/e2e/NAME/`, where its
-//! `lingua-out` is left for inspection.
+//! (the exit code, 0 when missing). Each case builds in `target/tmp/e2e/NAME/` (and
+//! `target/tmp/e2e-dynamic/NAME/`), where its `lingua-out` is left for inspection.
 //!
 //! The executables are linux/amd64, so this only runs there. `make e2e` runs it in Docker
 //! on any other host.
@@ -28,12 +29,13 @@ fn expected(source: &Path, extension: &str) -> Option<Vec<u8>> {
     std::fs::read(source.with_extension(extension)).ok()
 }
 
-fn run(source: &Path, dir: &Path) -> Result<(), String> {
+fn run(source: &Path, dir: &Path, flags: &[&str]) -> Result<(), String> {
     // Fresh each run, so a stale lingua-out cannot stand in for one this build failed to write
     let _ = std::fs::remove_dir_all(dir).or_else(|_| std::fs::remove_file(dir));
     std::fs::create_dir_all(dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
     let build = Command::new(env!("CARGO_BIN_EXE_lingua"))
         .arg("build")
+        .args(flags)
         .arg(source)
         .current_dir(dir)
         .output()
@@ -81,21 +83,30 @@ fn run(source: &Path, dir: &Path) -> Result<(), String> {
 
 #[test]
 fn e2e() {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e");
+    run_all("e2e", &[]);
+}
+
+#[test]
+fn e2e_dynamic() {
+    run_all("e2e-dynamic", &["--dynamic"]);
+}
+
+fn run_all(suite: &str, flags: &[&str]) {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(suite);
     let cases = cases();
     assert!(!cases.is_empty(), "no .lf files under tests/e2e");
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|source| {
             let name = source.file_stem().unwrap().to_string_lossy();
-            run(source, &root.join(name.as_ref()))
+            run(source, &root.join(name.as_ref()), flags)
                 .err()
                 .map(|why| format!("{name}:\n  {why}"))
         })
         .collect();
     assert!(
         failures.is_empty(),
-        "{} of {} e2e cases failed\n{}",
+        "{} of {} {suite} cases failed\n{}",
         failures.len(),
         cases.len(),
         failures.join("\n")

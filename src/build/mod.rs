@@ -1,6 +1,7 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
 //! the checker, lowering to LIR, the runtime, amd64
-//! selection, encoding, and the ELF linker. The only target so far is static linux/amd64.
+//! selection, encoding, and the ELF linker. The only target so far is linux/amd64, static or
+//! `--dynamic`.
 
 pub mod arch;
 mod job;
@@ -24,7 +25,7 @@ use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
 use arch::amd64;
-pub use job::{Input, Job, Outcome, Profile, Stage, compile_jobs};
+pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
 use link::elf;
 use lir::LirProgram;
 pub use runner::Runner;
@@ -104,12 +105,17 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
     }
 }
 
-/// Builds a checked TIR program into a static linux/amd64 executable image. This is the
-/// typechecker's entry into the backend.
+/// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
+/// shims, or dynamic with the C shims and `libc.so.6` imports. This is the typechecker's
+/// entry into the backend.
 ///
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
-pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
+pub fn build_tir(program: &TirProgram, link: Link) -> Result<Vec<u8>, Error> {
+    let (shims, imports) = match link {
+        Link::Static => (linux_amd64::shims(), &[][..]),
+        Link::Dynamic => (linux_amd64::c_shims(), &linux_amd64::IMPORTS[..]),
+    };
     let program = lower::lower(program).map_err(Error::Internal)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions: Vec<Vec<prog::Prog>> = std::iter::once(linux_amd64::rt0())
@@ -122,7 +128,7 @@ pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
                 .map(amd64::select),
         )
         .chain([linux_amd64::fault()])
-        .chain(linux_amd64::shims())
+        .chain(shims)
         .collect();
     let encoded = functions
         .iter()
@@ -135,7 +141,7 @@ pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
         .chain(runtime::rodata())
         .chain(linux_amd64::rodata())
         .collect();
-    elf::link(&encoded, &rodata, &runtime::bss()).map_err(Error::Internal)
+    elf::link(&encoded, &rodata, &runtime::bss(), imports).map_err(Error::Internal)
 }
 
 /// Writes `image` to `dir/lingua-out.tmp`, makes it executable, and renames it to

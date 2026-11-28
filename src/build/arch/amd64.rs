@@ -240,6 +240,11 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 bytes.extend([rex_w(*to, 0), 0x8d, modrm(0, *to, 5)]);
                 pcrel(&mut bytes, &mut relocs, name, *off);
             }
+            ((MOVQ, Class::Sym, None, Class::Reg), Addr::Sym { name, off }, Addr::Reg(to)) => {
+                // 8B /r with mod 00 rm 101: load the word at [RIP + disp32], such as an import slot
+                bytes.extend([rex_w(*to, 0), 0x8b, modrm(0, *to, 5)]);
+                pcrel(&mut bytes, &mut relocs, name, *off);
+            }
             ((LEAQ, Class::Mem, None, Class::Reg), Addr::Mem { base, off }, Addr::Reg(to)) => {
                 // 8D /r
                 bytes.extend([rex_w(*to, *base), 0x8d]);
@@ -342,6 +347,11 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 // E8 cd: rel32 from the end of the instruction
                 bytes.push(0xe8);
                 pcrel(&mut bytes, &mut relocs, name, *off);
+            }
+            ((CALL, Class::None, None, Class::Reg), _, Addr::Reg(to)) => {
+                // FF /2: CALL r/m64; REX.B only for R8-R15
+                bytes.extend((*to >= R8).then_some(0x41));
+                bytes.extend([0xff, modrm(3, 2, *to)]);
             }
             ((RET, Class::None, None, Class::None), _, _) => bytes.push(0xc3),
             ((SYSCALL, Class::None, None, Class::None), _, _) => bytes.extend([0x0f, 0x05]),
