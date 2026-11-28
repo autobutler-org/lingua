@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Job, Outcome, Profile, Runner};
+use super::{Error, Job, Outcome, Profile, Runner, Stage};
 use crate::check::{Cache, Options};
 
 const VERSION: u8 = 1;
@@ -326,6 +326,13 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             Cache::Refresh => 1,
             Cache::Offline => 2,
         });
+        body.push(match job.stop {
+            Stage::Check => 0,
+            Stage::Tir => 1,
+            Stage::Lir => 2,
+            Stage::Asm => 3,
+            Stage::Write => 4,
+        });
         match &job.options.source_root {
             Some(root) => push_str(&mut body, path_text(root)?)?,
             None => push_str(&mut body, "")?,
@@ -375,6 +382,10 @@ fn encode_outcomes(outcomes: &[Outcome]) -> Vec<u8> {
                 body.push(4);
                 push_str_lossy(&mut body, path);
                 push_str_lossy_text(&mut body, error);
+            }
+            Outcome::Stopped(text) => {
+                body.push(5);
+                push_str_lossy_text(&mut body, text);
             }
         }
     }
@@ -487,6 +498,14 @@ impl<'a> Reader<'a> {
             2 => Cache::Offline,
             _ => return None,
         };
+        let stop = match self.u8()? {
+            0 => Stage::Check,
+            1 => Stage::Tir,
+            2 => Stage::Lir,
+            3 => Stage::Asm,
+            4 => Stage::Write,
+            _ => return None,
+        };
         let source_root = self.string()?;
         let output = self.path()?;
         let count = self.u32()?;
@@ -505,7 +524,10 @@ impl<'a> Reader<'a> {
             },
             cache,
         };
-        Some(Job::new(paths, options, profile, output))
+        Some(Job {
+            stop,
+            ..Job::new(paths, options, profile, output)
+        })
     }
 
     fn outcome(&mut self) -> Option<Outcome> {
@@ -518,6 +540,7 @@ impl<'a> Reader<'a> {
                 path: self.path()?,
                 error: self.string()?,
             }),
+            5 => Some(Outcome::Stopped(self.string()?)),
             _ => None,
         }
     }
@@ -591,9 +614,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ErrorKind, Job, MAX_MESSAGE, Outcome, Profile, Request, ServeError, bind, decode_outcomes,
-        decode_request, encode_jobs, encode_outcomes, read_message, socket_path, stop, submit,
-        write_frame,
+        ErrorKind, Job, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage, bind,
+        decode_outcomes, decode_request, encode_jobs, encode_outcomes, read_message, socket_path,
+        stop, submit, write_frame,
     };
     use crate::build::Error;
     use crate::check::{Cache, Diagnostic, Options};
@@ -624,12 +647,18 @@ mod tests {
             Profile::Release,
             "lingua-out-release",
         );
-        let body = encode_jobs("/tmp/work", &[job]).unwrap();
+        let lir = Job {
+            stop: Stage::Lir,
+            ..job.clone()
+        };
+        let body = encode_jobs("/tmp/work", &[job, lir]).unwrap();
         let Request::Jobs { cwd, jobs } = decode_request(&body).unwrap() else {
             panic!("not a job request");
         };
         assert_eq!(cwd, "/tmp/work");
-        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].stop, Stage::Write);
+        assert_eq!(jobs[1].stop, Stage::Lir);
         assert_eq!(jobs[0].profile, Profile::Release);
         assert_eq!(jobs[0].options.cache, Cache::Offline);
         assert_eq!(
@@ -650,6 +679,7 @@ mod tests {
                 path: PathBuf::from("lingua-out"),
                 error: "disk".to_owned(),
             },
+            Outcome::Stopped("(fn main)\n".to_owned()),
         ];
         let back = decode_outcomes(&encode_outcomes(&outcomes)).unwrap();
         assert_eq!(
@@ -663,6 +693,7 @@ mod tests {
                     path: PathBuf::from("lingua-out"),
                     error: "disk".to_owned(),
                 },
+                Outcome::Stopped("(fn main)\n".to_owned()),
             ]
         );
     }

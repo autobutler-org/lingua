@@ -6,8 +6,23 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Error, check, write_image};
-use crate::check::Options;
+use super::{Error, check, view, write_image};
+use crate::check::{self as checker, Options};
+
+/// Where a job stops. `Write` links the executable and writes it; the others return a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// `lingua check`: the fixed point, without the link-set rules. Its view is empty.
+    Check,
+    /// `lingua tir`: the checked link set as typed IR.
+    Tir,
+    /// `lingua lir`: the LIR the link set lowers to.
+    Lir,
+    /// `lingua asm`: the amd64 instructions selected for each user function.
+    Asm,
+    /// `lingua build`: link and write `output`. The default.
+    Write,
+}
 
 /// `debug` or `release`. Check does not read this.
 ///
@@ -50,7 +65,10 @@ pub struct Job {
     /// `debug` or `release`. The backend emits the same image for both until release differs.
     pub profile: Profile,
     /// Where the executable is written. One-shot `lingua build` uses [`Profile::output_name`].
+    /// Only [`Stage::Write`] writes it.
     pub output: PathBuf,
+    /// The last stage this job runs. [`Job::new`] makes a [`Stage::Write`] job.
+    pub stop: Stage,
 }
 
 impl Job {
@@ -66,16 +84,32 @@ impl Job {
             options,
             profile,
             output: output.as_ref().to_path_buf(),
+            stop: Stage::Write,
         }
     }
 
-    /// Checks `paths`, links a static linux/amd64 executable, and writes it to `output`.
-    /// A failed check or link writes nothing. `profile` does not change the image.
+    /// Checks `paths` and runs up to `stop`. A [`Stage::Write`] job links a static
+    /// linux/amd64 executable and writes it to `output`; any other stage returns its view and
+    /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
     #[must_use]
     pub fn run(&self) -> Outcome {
-        let image = match check(&self.paths, &self.options)
-            .and_then(|program| super::build_tir(&program))
-        {
+        if self.stop == Stage::Check {
+            return match checker::check(&self.paths, &self.options) {
+                Ok(_) => Outcome::Stopped(String::new()),
+                Err(err) => Outcome::Failed(err.into()),
+            };
+        }
+        let program = match check(&self.paths, &self.options) {
+            Ok(program) => program,
+            Err(err) => return Outcome::Failed(err),
+        };
+        if self.stop != Stage::Write {
+            return match view(self.stop, &program) {
+                Ok(text) => Outcome::Stopped(text),
+                Err(err) => Outcome::Failed(err),
+            };
+        }
+        let image = match super::build_tir(&program) {
             Ok(image) => image,
             Err(err) => return Outcome::Failed(err),
         };
@@ -94,6 +128,8 @@ impl Job {
 pub enum Outcome {
     /// The executable is at this path.
     Wrote(PathBuf),
+    /// The job stopped before [`Stage::Write`]. This is that stage's view; nothing was written.
+    Stopped(String),
     /// Check or link failed. The output path was not written.
     Failed(Error),
     /// The image was built and the write failed. No partial file was left at `path`.

@@ -2,11 +2,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lingua::ast::dump;
-use lingua::build::{self, arch::amd64, lir};
+use lingua::build::{self, Stage};
 use lingua::check::{self, Cache, Diagnostic, Options};
 use lingua::lex::{TokenKind, lex_source};
 use lingua::parse::parse_source;
-use lingua::tir::dump as dump_tir;
 
 const USAGE: &str = "usage: lingua <command> [args]
 
@@ -84,17 +83,9 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => {
-            with_flags(
-                "check",
-                rest,
-                false,
-                |paths, options, _profiles| match check::check(&paths, &options) {
-                    Ok(_) => ExitCode::SUCCESS,
-                    Err(err) => build_error(err.into()),
-                },
-            )
-        }
+        ["check", rest @ ..] => with_flags("check", rest, false, |paths, options, _profiles| {
+            run_stopped(paths, options, Stage::Check)
+        }),
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
         ["expand", rest @ ..] => {
             with_flags(
@@ -133,20 +124,11 @@ fn main() -> ExitCode {
         ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, profiles| {
             build_paths(&paths, &options, &profiles)
         }),
-        ["tir", path] => dump_program(path, |program| Ok(dump_tir(program))),
+        ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
-        ["lir", path] => dump_program(path, |program| {
-            let lowered = build::lower(program)?;
-            Ok(lir::dump(&lowered.functions, &lowered.sites))
-        }),
+        ["lir", path] => view(path, Stage::Lir),
         ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", path] => dump_program(path, |program| {
-            Ok(build::select(program)?
-                .iter()
-                .map(|progs| amd64::dump(progs))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }),
+        ["asm", path] => view(path, Stage::Asm),
         ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
@@ -467,6 +449,7 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
                     );
                 }
             }
+            build::Outcome::Stopped(text) => print!("{text}"),
             build::Outcome::Failed(build::Error::Usage(message)) => {
                 if !reported_usage {
                     let _ = usage_error(&message);
@@ -497,16 +480,16 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
     }
 }
 
-// Checks `path` as a build would and prints `dump` of the program
-fn dump_program(
-    path: &str,
-    dump: impl FnOnce(&lingua::tir::TirProgram) -> Result<String, build::Error>,
-) -> ExitCode {
-    match build::check(&[PathBuf::from(path)], &Options::default()).and_then(|p| dump(&p)) {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => build_error(err),
-    }
+// Checks `path` as a build would, with the default options, and prints its view at `stage`
+fn view(path: &str, stage: Stage) -> ExitCode {
+    run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
+}
+
+// Runs one job in this process that stops at `stage` and writes no artifact
+fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode {
+    let job = build::Job {
+        stop: stage,
+        ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
+    };
+    report_outcomes(&[PathBuf::new()], vec![job.run()])
 }
