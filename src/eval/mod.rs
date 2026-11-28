@@ -129,6 +129,9 @@ struct Machine<'a> {
     depth: usize,
     script: VecDeque<Value>,
     logs: Vec<String>,
+    /// The submit op and the values it received, in order. A call of that op records its
+    /// argument instead of popping a script.
+    sink: Option<(SymbolId, Vec<Value>)>,
     /// The module whose code is running.
     module: usize,
     /// The last expression entered, which a statement or back-edge out of fuel points at.
@@ -168,6 +171,7 @@ impl<'a> Machine<'a> {
             depth: 0,
             script: VecDeque::new(),
             logs: Vec::new(),
+            sink: None,
             module: 0,
             last: NOWHERE,
         }
@@ -378,8 +382,13 @@ impl<'a> Machine<'a> {
             TirKind::IntAtLeast(source, lo) => self.int_in(e.span, source, *lo, i64::MAX, env),
             TirKind::ClockNow => self.pop(e.span, "clock"),
             TirKind::ResourceCall(op, args) => {
-                for a in args {
-                    self.eval(a, env)?;
+                let values = args
+                    .iter()
+                    .map(|a| self.eval(a, env))
+                    .collect::<Eval<Vec<_>>>()?;
+                if let Some((_, submitted)) = self.sink.as_mut().filter(|(sink, _)| sink == op) {
+                    submitted.extend(values);
+                    return Ok(Value::Nothing);
                 }
                 let resource = match self.symbols.get(*op as usize).map(|s| &s.kind) {
                     Some(SymbolKind::ResourceOp { resource }) => *resource,
@@ -974,6 +983,35 @@ impl Machine<'_> {
         self.call_fn(f.span, f.id, args)
     }
 
+    // The diagnostic for a comptime root, `what`, that stopped at `at`
+    fn comptime_failed(&self, what: &str, at: At, stop: Stop) -> Diagnostic {
+        match stop {
+            Stop::Exception {
+                message,
+                at: raised,
+            } => {
+                let summary = format!(
+                    "exception \"{message}\" aborted the comptime evaluation of {what} at {}",
+                    self.place(raised)
+                );
+                self.diagnostic("L058", at, summary)
+            }
+            Stop::Heap(at) => self.diagnostic(
+                "L047",
+                at,
+                format!("the comptime evaluation of {what} exceeded the 64 MiB heap limit"),
+            ),
+            Stop::Depth(at) => self.diagnostic(
+                "L047",
+                at,
+                format!(
+                    "the comptime evaluation of {what} exceeded the call depth limit of {DEPTH}"
+                ),
+            ),
+            stop => self.stopped(what, at, stop),
+        }
+    }
+
     // A fault, an exhausted script, a limit, or a bug, as the example's diagnostic
     fn stopped(&self, label: &str, arrow: At, stop: Stop) -> Diagnostic {
         match stop {
@@ -1092,33 +1130,51 @@ pub(crate) fn fold(
             span,
         ),
     };
-    let at = machine.at(span);
-    let failed = match ran {
-        Ok(v) => return Ok(v),
-        Err(Stop::Missing(id)) => return Err(Unfolded::Missing(id)),
-        Err(Stop::Exception {
-            message,
-            at: raised,
-        }) => {
-            let summary = format!(
-                "exception \"{message}\" aborted the comptime evaluation of {what} at {}",
-                machine.place(raised)
-            );
-            machine.diagnostic("L058", at, summary)
+    match ran {
+        Ok(v) => Ok(v),
+        Err(Stop::Missing(id)) => Err(Unfolded::Missing(id)),
+        Err(stop) => Err(Unfolded::Failed(Box::new(machine.comptime_failed(
+            what,
+            machine.at(span),
+            stop,
+        )))),
+    }
+}
+
+/// Runs the function `entry` with no arguments as a comptime root with fuel `100_000`,
+/// recording each argument passed to the resource op `submit`. Call it from [`on_big_stack`].
+///
+/// # Errors
+/// The entry's fault, exception, or limit, as [`fold`] reports them.
+// ponytail: unused until `lingua build` runs `build.lf` (#78)
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn run_compile_program(
+    symbols: &[Symbol],
+    modules: &[TirModule],
+    entry: SymbolId,
+    submit: SymbolId,
+) -> Result<Vec<Value>, Box<Diagnostic>> {
+    let mut machine = Machine::new(symbols, modules, &HashSet::new());
+    let (m, span) = machine
+        .functions
+        .get(&entry)
+        .map_or((0, NOWHERE), |&(m, f)| (m, f.span));
+    machine.reset(m, FUEL);
+    machine.sink = Some((submit, Vec::new()));
+    match machine.call_fn(span, entry, Vec::new()) {
+        Ok(_) => Ok(machine
+            .sink
+            .take()
+            .map_or_default(|(_, submitted)| submitted)),
+        Err(stop) => {
+            let what = format!("`{}`", symbols[entry as usize].name);
+            Err(Box::new(machine.comptime_failed(
+                &what,
+                machine.at(span),
+                stop,
+            )))
         }
-        Err(Stop::Heap(at)) => machine.diagnostic(
-            "L047",
-            at,
-            format!("the comptime evaluation of {what} exceeded the 64 MiB heap limit"),
-        ),
-        Err(Stop::Depth(at)) => machine.diagnostic(
-            "L047",
-            at,
-            format!("the comptime evaluation of {what} exceeded the call depth limit of {DEPTH}"),
-        ),
-        Err(stop) => machine.stopped(what, at, stop),
-    };
-    Err(Unfolded::Failed(Box::new(failed)))
+    }
 }
 
 /// Runs `f` on a thread with a stack deep enough for the interpreter's `DEPTH` nested calls.
