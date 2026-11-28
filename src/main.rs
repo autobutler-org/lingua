@@ -20,7 +20,7 @@ commands:
   expand [PATH ...]   print each module after comptime as source: consts and `comptime`
                       folded to literals, generated types and macro splices in place
   pack FILE           print FILE for a prompt, its imports' declarations and signatures first
-  build [PATH ...]    check, then build a static linux/amd64 executable at ./lingua-out
+  build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
   asm PATH            print the amd64 instructions that `build` selects for PATH
@@ -35,6 +35,8 @@ flags for check, expand, pack, and build:
   --offline           run no provider effect; a type missing from the cache is L071
 
 flags for build:
+  --dynamic           link the system C library (libc.so.6 through /lib64/ld-linux-x86-64.so.2)
+                      instead of making raw system calls; the default is a static executable
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.
                       Name each once. Omit the flag for one debug job at ./lingua-out.
@@ -43,7 +45,8 @@ flags for build:
 
 In a source root with `build.lf`, `lingua build` (no path, or the root) checks and runs its
 `main` and builds each job it passes to `build.submit`; it takes no other path and no
-`--profile`. `lingua build FILE.lf` still builds that file alone.
+`--profile`, and `--dynamic` applies to every job. `lingua build FILE.lf` still builds that
+file alone.
 
 A build in a source root where `--serve` is listening submits its jobs there. With no
 runner, it builds in this process. A failed job does not stop the runner.
@@ -87,47 +90,45 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => with_flags("check", rest, false, |paths, options, _profiles| {
-            run_stopped(paths, options, Stage::Check)
-        }),
+        ["check", rest @ ..] => {
+            with_flags("check", rest, false, |paths, options, _profiles, _link| {
+                run_stopped(paths, options, Stage::Check)
+            })
+        }
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
-        ["expand", rest @ ..] => {
-            with_flags(
-                "expand",
-                rest,
-                false,
-                |paths, options, _profiles| match check::expand(&paths, &options) {
-                    Ok((text, diagnostics)) => {
-                        print!("{text}");
-                        if diagnostics.is_empty() {
-                            ExitCode::SUCCESS
-                        } else {
-                            report(&diagnostics)
-                        }
+        ["expand", rest @ ..] => with_flags(
+            "expand",
+            rest,
+            false,
+            |paths, options, _profiles, _link| match check::expand(&paths, &options) {
+                Ok((text, diagnostics)) => {
+                    print!("{text}");
+                    if diagnostics.is_empty() {
+                        ExitCode::SUCCESS
+                    } else {
+                        report(&diagnostics)
                     }
-                    Err(err) => build_error(err.into()),
+                }
+                Err(err) => build_error(err.into()),
+            },
+        ),
+        ["pack", rest @ ..] => with_flags(
+            "pack",
+            rest,
+            false,
+            |paths, options, _profiles, _link| match check::pack(&paths, &options) {
+                Ok((out, clean)) => match std::io::Write::write_all(&mut std::io::stdout(), &out) {
+                    Ok(()) if clean => ExitCode::SUCCESS,
+                    _ => ExitCode::FAILURE,
                 },
-            )
+                Err(err) => build_error(err.into()),
+            },
+        ),
+        ["build", rest @ ..] => {
+            with_flags("build", rest, true, |paths, options, profiles, link| {
+                build_paths(&paths, &options, &profiles, link)
+            })
         }
-        ["pack", rest @ ..] => {
-            with_flags(
-                "pack",
-                rest,
-                false,
-                |paths, options, _profiles| match check::pack(&paths, &options) {
-                    Ok((out, clean)) => {
-                        match std::io::Write::write_all(&mut std::io::stdout(), &out) {
-                            Ok(()) if clean => ExitCode::SUCCESS,
-                            _ => ExitCode::FAILURE,
-                        }
-                    }
-                    Err(err) => build_error(err.into()),
-                },
-            )
-        }
-        ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, profiles| {
-            build_paths(&paths, &options, &profiles)
-        }),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
         ["lir", path] => view(path, Stage::Lir),
@@ -144,17 +145,18 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--dynamic`
-// and `--profile`.
+// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--dynamic`,
+// `--profile`, `--serve`, and `--stop`.
 fn with_flags(
     command: &str,
     args: &[&str],
     build: bool,
-    run: impl FnOnce(Vec<PathBuf>, Options, Vec<build::Profile>) -> ExitCode,
+    run: impl FnOnce(Vec<PathBuf>, Options, Vec<build::Profile>, build::Link) -> ExitCode,
 ) -> ExitCode {
     let mut options = Options::default();
     let mut paths = Vec::new();
     let mut profiles = Vec::new();
+    let mut link = build::Link::Static;
     let (mut refresh, mut offline) = (false, false);
     let (mut serve, mut stop) = (false, false);
     let mut args = args.iter();
@@ -166,9 +168,10 @@ fn with_flags(
             },
             "--refresh" => refresh = true,
             "--offline" => offline = true,
-            "--dynamic" if build => {
+            "--dynamic" if build => link = build::Link::Dynamic,
+            "--static" if build => {
                 return usage_error(
-                    "`--dynamic` is not implemented yet; drop it to build a static linux/amd64 executable",
+                    "static is the default on linux; darwin binaries always link libSystem; remove --static",
                 );
             }
             "--profile" if build => match args.next() {
@@ -206,13 +209,19 @@ fn with_flags(
     if serve && stop {
         return usage_error("`--serve` and `--stop` cannot be used together; pick one");
     }
+    if link == build::Link::Dynamic && (serve || stop) {
+        let which = if serve { "--serve" } else { "--stop" };
+        return usage_error(&format!(
+            "`{which}` does not take `--dynamic`; the submitted job names its link mode"
+        ));
+    }
     if serve {
         return serve_command(&paths, &options, &profiles);
     }
     if stop {
         return stop_command(&paths, &options, &profiles);
     }
-    run(paths, options, profiles)
+    run(paths, options, profiles, link)
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {
@@ -398,7 +407,12 @@ fn take_standing(
     build::serve::submit(&root, jobs)
 }
 
-fn build_paths(paths: &[PathBuf], options: &Options, profiles: &[build::Profile]) -> ExitCode {
+fn build_paths(
+    paths: &[PathBuf],
+    options: &Options,
+    profiles: &[build::Profile],
+    link: build::Link,
+) -> ExitCode {
     let jobs = match build::compile_jobs(paths, options, profiles) {
         Ok(Some(jobs)) => jobs,
         Ok(None) => {
@@ -421,6 +435,11 @@ fn build_paths(paths: &[PathBuf], options: &Options, profiles: &[build::Profile]
         }
         Err(err) => return build_error(err),
     };
+    // `--dynamic` applies to every job, including those a compile program submits
+    let jobs: Vec<build::Job> = jobs
+        .into_iter()
+        .map(|job| build::Job { link, ..job })
+        .collect();
     let outputs: Vec<PathBuf> = jobs.iter().map(|job| job.output.clone()).collect();
     match take_standing(&jobs) {
         Ok(Some(outcomes)) => report_outcomes(&outputs, outcomes),

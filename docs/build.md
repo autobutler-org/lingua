@@ -420,6 +420,8 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 
 `mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
 
+A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, scratch in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `write` returns `-1` on any error without reading `errno`, so `rt.write_all` gives up instead of retrying `EINTR`. A program with no signal handlers never sees `EINTR`, because the kernel restarts the call.
+
 Linux system-call numbers for the raw shims:
 
 | Call | amd64 (`RAX`) | arm64 (`X8`) |
@@ -460,7 +462,8 @@ There is no `--static` flag. Static is already the Linux default, and darwin can
 **Imports.** The link set's shims declare imports as `(library, symbol)` pairs. v1 has exactly one library per target: `libc.so.6` on Linux and `/usr/lib/libSystem.B.dylib` on darwin. Each distinct import gets one 8-byte slot, `got.<symbol>`, in a writable segment that becomes read-only after load. A C shim calls through its slot:
 
 ```text
-amd64:  CALL  *got.write(SB)          (* ff 15 <pcrel32>: call [rip + disp] *)
+amd64:  MOVQ  got.write(SB), AX       (* 48 8b 05 <pcrel32>: mov rax, [rip + disp] *)
+        CALL  AX                      (* ff d0 *)
 arm64:  ADRP  got.write, X16
         MOVD  got.write, X16          (* LDR page-offset load *)
         CALL  (X16)                   (* BLR X16 *)

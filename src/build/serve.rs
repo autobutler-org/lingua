@@ -12,10 +12,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Input, Job, Outcome, Profile, Runner, Stage};
+use super::{Error, Input, Job, Link, Outcome, Profile, Runner, Stage};
 use crate::check::{Cache, Options};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const JOBS: u8 = 1;
 const STOP: u8 = 2;
 const OUTCOMES: u8 = 3;
@@ -327,6 +327,10 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             Profile::Debug => 0,
             Profile::Release => 1,
         });
+        body.push(match job.link {
+            Link::Static => 0,
+            Link::Dynamic => 1,
+        });
         body.push(match job.options.cache {
             Cache::Default => 0,
             Cache::Refresh => 1,
@@ -512,6 +516,11 @@ impl<'a> Reader<'a> {
             1 => Profile::Release,
             _ => return None,
         };
+        let link = match self.u8()? {
+            0 => Link::Static,
+            1 => Link::Dynamic,
+            _ => return None,
+        };
         let cache = match self.u8()? {
             0 => Cache::Default,
             1 => Cache::Refresh,
@@ -545,6 +554,7 @@ impl<'a> Reader<'a> {
             cache,
         };
         Some(Job {
+            link,
             stop,
             ..Job::new(paths, options, profile, output)
         })
@@ -634,9 +644,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ErrorKind, Input, Job, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage, bind,
-        decode_outcomes, decode_request, encode_jobs, encode_outcomes, read_message, socket_path,
-        stop, submit, write_frame,
+        ErrorKind, Input, Job, Link, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage,
+        bind, decode_outcomes, decode_request, encode_jobs, encode_outcomes, read_message,
+        socket_path, stop, submit, write_frame,
     };
     use crate::build::Error;
     use crate::check::{Cache, Diagnostic, Options};
@@ -667,8 +677,13 @@ mod tests {
             Profile::Release,
             "lingua-out-release",
         );
+        let job = Job {
+            link: Link::Dynamic,
+            ..job
+        };
         let lir = Job {
             stop: Stage::Lir,
+            link: Link::Static,
             ..job.clone()
         };
         let body = encode_jobs("/tmp/work", &[job, lir]).unwrap();
@@ -680,6 +695,8 @@ mod tests {
         assert_eq!(jobs[0].stop, Stage::Write);
         assert_eq!(jobs[1].stop, Stage::Lir);
         assert_eq!(jobs[0].profile, Profile::Release);
+        assert_eq!(jobs[0].link, Link::Dynamic);
+        assert_eq!(jobs[1].link, Link::Static);
         assert_eq!(jobs[0].options.cache, Cache::Offline);
         assert_eq!(
             jobs[0].options.source_root.as_deref(),
