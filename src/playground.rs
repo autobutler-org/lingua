@@ -5,7 +5,7 @@
 //! (`--offline`). The ELF linker and the native process entry are not used.
 
 use crate::ast::dump as dump_ast;
-use crate::build::{self, Stage};
+use crate::build::{self, Job, Outcome, Stage};
 use crate::check::{self, is_module_key};
 use crate::lex::{TokenKind, lex_source};
 use crate::parse::parse_source;
@@ -58,13 +58,28 @@ pub fn compile(module: &str, source: &str) -> Views {
             };
         }
     };
-    let program = match check::link_source(module, source) {
-        Ok(program) => program,
-        Err(err) => {
+    // One check; every later panel reads this program
+    let outcome = Job {
+        stop: Stage::Program,
+        ..Job::memory(module, source)
+    }
+    .run();
+    let program = match outcome {
+        Outcome::Program(program) => program,
+        Outcome::Failed(err) => {
             return Views {
                 tokens,
                 ast,
-                ..fill(check_text(err))
+                ..fill(build_text(err))
+            };
+        }
+        other => {
+            return Views {
+                tokens,
+                ast,
+                ..fill(build_text(build::Error::Internal(format!(
+                    "a program job ended with {other:?}"
+                ))))
             };
         }
     };
@@ -128,15 +143,6 @@ fn fill(text: String) -> Views {
         lir: text.clone(),
         assembly: text.clone(),
         run: text,
-    }
-}
-
-fn check_text(err: check::Error) -> String {
-    match err {
-        check::Error::Usage(message) => format!("error: {message}\n"),
-        check::Error::Diagnostics(diagnostics) => {
-            diagnostics.iter().map(ToString::to_string).collect()
-        }
     }
 }
 

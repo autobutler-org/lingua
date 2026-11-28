@@ -24,7 +24,7 @@ use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
 use arch::amd64;
-pub use job::{Job, Outcome, Profile, Stage};
+pub use job::{Input, Job, Outcome, Profile, Stage};
 use link::elf;
 use lir::LirProgram;
 pub use runner::Runner;
@@ -84,8 +84,8 @@ pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
 /// print, and the playground's TIR, LIR, and assembly panels.
 ///
 /// # Errors
-/// As [`lower`], or `Error::Internal` for [`Stage::Check`] and [`Stage::Write`], which have
-/// no view of a checked program.
+/// As [`lower`], or `Error::Internal` for [`Stage::Check`], [`Stage::Program`], and
+/// [`Stage::Write`], which have no text view of a checked program.
 pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
     match stage {
         Stage::Tir => Ok(crate::tir::dump(program)),
@@ -98,7 +98,7 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
             .map(|progs| amd64::dump(progs))
             .collect::<Vec<_>>()
             .join("\n")),
-        Stage::Check | Stage::Write => Err(Error::Internal(format!(
+        Stage::Check | Stage::Program | Stage::Write => Err(Error::Internal(format!(
             "{stage:?} has no view of a checked program"
         ))),
     }
