@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lingua::build::{Error, Job, Outcome, Profile, Runner};
+use lingua::build::{self, Error, Job, Outcome, Profile, Runner, Stage};
 use lingua::check::Options;
 
 const HELLO: &str =
@@ -176,4 +176,60 @@ fn debug_and_release_of_one_package_write_the_same_image() {
         std::fs::read(debug_out).unwrap(),
         std::fs::read(release_out).unwrap()
     );
+}
+
+#[test]
+fn a_job_stopped_at_a_stage_returns_its_view_and_writes_nothing() {
+    let dir = workdir("stopped");
+    let source = hello(&dir);
+    let output = dir.join("hello-out");
+    let program = build::check(std::slice::from_ref(&source), &Options::default()).unwrap();
+    for stage in [Stage::Check, Stage::Tir, Stage::Lir, Stage::Asm] {
+        let job = Job {
+            stop: stage,
+            ..Job::new(
+                vec![source.clone()],
+                Options::default(),
+                Profile::Debug,
+                &output,
+            )
+        };
+        let expected = if stage == Stage::Check {
+            String::new()
+        } else {
+            build::view(stage, &program).unwrap()
+        };
+        assert_eq!(job.run(), Outcome::Stopped(expected), "{stage:?}");
+        assert!(!output.exists(), "{stage:?} wrote an artifact");
+    }
+    assert!(
+        build::view(Stage::Tir, &program)
+            .unwrap()
+            .contains("hello.lf")
+    );
+}
+
+#[test]
+fn a_check_job_does_not_apply_link_rules() {
+    let dir = workdir("check-no-main");
+    let source = dir.join("lib.lf");
+    std::fs::write(
+        &source,
+        "fn one() -> Int\n  pure\n  example \"one\"\n    -> 1\n  end\n\n  return 1\nend fn one\n",
+    )
+    .unwrap();
+    let job = |stop| Job {
+        stop,
+        ..Job::new(
+            vec![source.clone()],
+            Options::default(),
+            Profile::Debug,
+            dir.join("out"),
+        )
+    };
+    assert_eq!(job(Stage::Check).run(), Outcome::Stopped(String::new()));
+    assert!(matches!(
+        job(Stage::Tir).run(),
+        Outcome::Failed(Error::Diagnostics(ref d)) if d.iter().any(|d| d.code == "L074")
+    ));
 }
