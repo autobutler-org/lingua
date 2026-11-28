@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Error, check, view, write_image};
 use crate::check::{self as checker, Options};
+use crate::tir::TirProgram;
 
 /// Where a job stops. `Write` links the executable and writes it; the others return a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,9 @@ pub enum Stage {
     Lir,
     /// `lingua asm`: the amd64 instructions selected for each user function.
     Asm,
+    /// The checked link set itself, for a caller that shows more than one view of one
+    /// check (the playground). It cannot cross the standing runner's socket.
+    Program,
     /// `lingua build`: link and write `output`. The default.
     Write,
 }
@@ -57,10 +61,20 @@ impl Profile {
     }
 }
 
+/// What a job checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Files and directories, as `lingua build` takes them, and their import closure.
+    Paths(Vec<PathBuf>),
+    /// One module already in memory, checked as `{module}.lf`. Imports are not loaded and
+    /// provider effects do not run, whatever the job's options say. The playground's input.
+    Memory { module: String, source: String },
+}
+
 /// A compile job. The output path belongs to the job, so two jobs do not share `lingua-out`.
 #[derive(Debug, Clone)]
 pub struct Job {
-    pub paths: Vec<PathBuf>,
+    pub input: Input,
     pub options: Options,
     /// `debug` or `release`. The backend emits the same image for both until release differs.
     pub profile: Profile,
@@ -80,7 +94,7 @@ impl Job {
         output: impl AsRef<Path>,
     ) -> Self {
         Self {
-            paths,
+            input: Input::Paths(paths),
             options,
             profile,
             output: output.as_ref().to_path_buf(),
@@ -88,21 +102,47 @@ impl Job {
         }
     }
 
-    /// Checks `paths` and runs up to `stop`. A [`Stage::Write`] job links a static
+    /// A [`Stage::Write`] job of one in-memory module. It has no output path; set `stop` to
+    /// get a view or the checked program.
+    #[must_use]
+    pub fn memory(module: &str, source: &str) -> Self {
+        Self {
+            input: Input::Memory {
+                module: module.to_owned(),
+                source: source.to_owned(),
+            },
+            ..Self::new(Vec::new(), Options::default(), Profile::Debug, "")
+        }
+    }
+
+    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a static
     /// linux/amd64 executable and writes it to `output`; any other stage returns its view and
     /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
     #[must_use]
     pub fn run(&self) -> Outcome {
         if self.stop == Stage::Check {
-            return match checker::check(&self.paths, &self.options) {
+            let checked = match &self.input {
+                Input::Paths(paths) => checker::check(paths, &self.options),
+                Input::Memory { module, source } => checker::check_source(module, source),
+            };
+            return match checked {
                 Ok(_) => Outcome::Stopped(String::new()),
                 Err(err) => Outcome::Failed(err.into()),
             };
         }
-        let program = match check(&self.paths, &self.options) {
+        let linked = match &self.input {
+            Input::Paths(paths) => check(paths, &self.options),
+            Input::Memory { module, source } => {
+                checker::link_source(module, source).map_err(Error::from)
+            }
+        };
+        let program = match linked {
             Ok(program) => program,
             Err(err) => return Outcome::Failed(err),
         };
+        if self.stop == Stage::Program {
+            return Outcome::Program(Box::new(program));
+        }
         if self.stop != Stage::Write {
             return match view(self.stop, &program) {
                 Ok(text) => Outcome::Stopped(text),
@@ -130,6 +170,8 @@ pub enum Outcome {
     Wrote(PathBuf),
     /// The job stopped before [`Stage::Write`]. This is that stage's view; nothing was written.
     Stopped(String),
+    /// The job stopped at [`Stage::Program`]. Nothing was written.
+    Program(Box<TirProgram>),
     /// Check or link failed. The output path was not written.
     Failed(Error),
     /// The image was built and the write failed. No partial file was left at `path`.

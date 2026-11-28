@@ -251,6 +251,11 @@ pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
     link_checked(check(paths, options)?)
 }
 
+/// [`check`] for one source buffer, as [`link_source`] loads it.
+pub(crate) fn check_source(key: &str, source: &str) -> Result<Checked, Error> {
+    check_loaded(&package::load_memory(key, source))
+}
+
 /// [`link`] for one source buffer. Used by the playground, which has no source root.
 pub(crate) fn link_source(key: &str, source: &str) -> Result<TirProgram, Error> {
     link_checked(check_loaded(&package::load_memory(key, source))?)

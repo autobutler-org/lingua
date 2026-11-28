@@ -233,3 +233,38 @@ fn a_check_job_does_not_apply_link_rules() {
         Outcome::Failed(Error::Diagnostics(ref d)) if d.iter().any(|d| d.code == "L074")
     ));
 }
+
+#[test]
+fn an_in_memory_job_hands_back_its_checked_program() {
+    let job = |stop| Job {
+        stop,
+        ..Job::memory("hello", HELLO)
+    };
+    let Outcome::Program(program) = job(Stage::Program).run() else {
+        panic!("a program job hands back the checked program");
+    };
+    let tir = build::view(Stage::Tir, &program).unwrap();
+    assert!(tir.contains("hello.lf"), "{tir}");
+    for stage in [Stage::Tir, Stage::Lir, Stage::Asm] {
+        assert_eq!(
+            job(stage).run(),
+            Outcome::Stopped(build::view(stage, &program).unwrap()),
+            "{stage:?}"
+        );
+    }
+}
+
+#[test]
+fn an_in_memory_check_job_does_not_apply_link_rules() {
+    let source =
+        "fn one() -> Int\n  pure\n  example \"one\"\n    -> 1\n  end\n\n  return 1\nend fn one\n";
+    let job = |stop| Job {
+        stop,
+        ..Job::memory("lib", source)
+    };
+    assert_eq!(job(Stage::Check).run(), Outcome::Stopped(String::new()));
+    assert!(matches!(
+        job(Stage::Program).run(),
+        Outcome::Failed(Error::Diagnostics(ref d)) if d.iter().any(|d| d.code == "L074")
+    ));
+}

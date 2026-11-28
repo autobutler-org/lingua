@@ -385,7 +385,10 @@ fn take_standing(
     jobs: &[build::Job],
 ) -> Result<Option<Vec<build::Outcome>>, build::serve::ServeError> {
     let job = &jobs[0];
-    let Ok((root, _, _)) = check::resolve(&job.paths, job.options.source_root.as_deref()) else {
+    let build::Input::Paths(paths) = &job.input else {
+        return Ok(None);
+    };
+    let Ok((root, _, _)) = check::resolve(paths, job.options.source_root.as_deref()) else {
         return Ok(None);
     };
     build::serve::submit(&root, jobs)
@@ -450,6 +453,12 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
                 }
             }
             build::Outcome::Stopped(text) => print!("{text}"),
+            build::Outcome::Program(_) => {
+                let _ = build_error(build::Error::Internal(
+                    "the CLI submitted a job that stops at the checked program".to_owned(),
+                ));
+                worst = worst.max(1);
+            }
             build::Outcome::Failed(build::Error::Usage(message)) => {
                 if !reported_usage {
                     let _ = usage_error(&message);

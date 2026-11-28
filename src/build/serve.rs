@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Job, Outcome, Profile, Runner, Stage};
+use super::{Error, Input, Job, Outcome, Profile, Runner, Stage};
 use crate::check::{Cache, Options};
 
 const VERSION: u8 = 1;
@@ -317,6 +317,12 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
     push_str(&mut body, cwd)?;
     push_u32(&mut body, jobs.len())?;
     for job in jobs {
+        let Input::Paths(paths) = &job.input else {
+            return Err(ServeError::Usage(
+                "an in-memory module cannot be sent to the standing runner; run the job in-process"
+                    .to_owned(),
+            ));
+        };
         body.push(match job.profile {
             Profile::Debug => 0,
             Profile::Release => 1,
@@ -332,14 +338,20 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             Stage::Lir => 2,
             Stage::Asm => 3,
             Stage::Write => 4,
+            Stage::Program => {
+                return Err(ServeError::Usage(
+                    "a checked program cannot cross the standing runner's socket; run the job in-process"
+                        .to_owned(),
+                ));
+            }
         });
         match &job.options.source_root {
             Some(root) => push_str(&mut body, path_text(root)?)?,
             None => push_str(&mut body, "")?,
         }
         push_str(&mut body, path_text(&job.output)?)?;
-        push_u32(&mut body, job.paths.len())?;
-        for path in &job.paths {
+        push_u32(&mut body, paths.len())?;
+        for path in paths {
             push_str(&mut body, path_text(path)?)?;
         }
     }
@@ -386,6 +398,14 @@ fn encode_outcomes(outcomes: &[Outcome]) -> Vec<u8> {
             Outcome::Stopped(text) => {
                 body.push(5);
                 push_str_lossy_text(&mut body, text);
+            }
+            // `encode_jobs` refuses `Stage::Program`, so a decoded job never produces this
+            Outcome::Program(_) => {
+                body.push(3);
+                push_str_lossy_text(
+                    &mut body,
+                    "a checked program cannot cross the standing runner's socket",
+                );
             }
         }
     }
@@ -614,7 +634,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ErrorKind, Job, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage, bind,
+        ErrorKind, Input, Job, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage, bind,
         decode_outcomes, decode_request, encode_jobs, encode_outcomes, read_message, socket_path,
         stop, submit, write_frame,
     };
@@ -665,7 +685,7 @@ mod tests {
             jobs[0].options.source_root.as_deref(),
             Some(std::path::Path::new("root"))
         );
-        assert_eq!(jobs[0].paths, vec![PathBuf::from("hello.lf")]);
+        assert_eq!(jobs[0].input, Input::Paths(vec![PathBuf::from("hello.lf")]));
         assert_eq!(jobs[0].output, PathBuf::from("lingua-out-release"));
 
         let diagnostic = Diagnostic::new("L020", "expected `Text`", "count.lf");
@@ -696,6 +716,30 @@ mod tests {
                 Outcome::Stopped("(fn main)\n".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn an_in_memory_job_or_a_program_stage_stays_off_the_wire() {
+        let memory = Job::memory(
+            "hello",
+            "fn main() -> Nothing\n  pure\n  return nothing\nend fn main\n",
+        );
+        let program = Job {
+            stop: Stage::Program,
+            ..Job::new(
+                vec![PathBuf::from("hello.lf")],
+                Options::default(),
+                Profile::Debug,
+                "lingua-out",
+            )
+        };
+        for (job, word) in [(memory, "in-memory"), (program, "checked program")] {
+            let Err(ServeError::Usage(message)) = encode_jobs("/tmp/work", &[job]) else {
+                panic!("expected a usage error for {word}");
+            };
+            assert!(message.contains(word), "{message}");
+            assert!(message.contains("in-process"), "{message}");
+        }
     }
 
     #[test]

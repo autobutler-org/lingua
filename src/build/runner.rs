@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use super::job::{Job, Outcome};
+use super::job::{Input, Job, Outcome};
 use crate::check;
 
 /// Holds compile jobs and runs them.
@@ -65,7 +65,10 @@ impl Runner {
 /// The source root `check` would use, or `None` when the paths do not resolve.
 /// `None` does not share a root with any other job.
 fn root_of(job: &Job) -> Option<PathBuf> {
-    check::resolve(&job.paths, job.options.source_root.as_deref())
+    let Input::Paths(paths) = &job.input else {
+        return None;
+    };
+    check::resolve(paths, job.options.source_root.as_deref())
         .ok()
         .map(|(root, _, _)| root)
 }
