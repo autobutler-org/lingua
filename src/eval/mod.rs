@@ -1146,8 +1146,6 @@ pub(crate) fn fold(
 ///
 /// # Errors
 /// The entry's fault, exception, or limit, as [`fold`] reports them.
-// ponytail: unused until `lingua build` runs `build.lf` (#78)
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn run_compile_program(
     symbols: &[Symbol],
     modules: &[TirModule],

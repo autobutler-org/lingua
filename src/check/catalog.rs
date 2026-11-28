@@ -177,6 +177,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L076",
         "Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap",
     ),
+    (
+        "L078",
+        "The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main`",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
