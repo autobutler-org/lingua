@@ -12,6 +12,7 @@ pub mod lower;
 pub mod prog;
 mod runner;
 pub mod runtime;
+#[cfg(unix)]
 pub mod serve;
 pub mod target {
     pub mod linux_amd64;
