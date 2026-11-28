@@ -93,6 +93,31 @@ fn no_main_is_l074() {
 }
 
 #[test]
+fn build_lf_is_not_linked() {
+    let dir = workdir("build_lf_skipped");
+    std::fs::write(dir.join("build.lf"), HELLO).unwrap();
+    std::fs::write(dir.join("main.lf"), HELLO).unwrap();
+    let output = lingua(&dir, &["build", "."]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        &std::fs::read(dir.join("lingua-out")).unwrap()[..4],
+        b"\x7fELF"
+    );
+}
+
+#[test]
+fn a_main_only_in_build_lf_is_l074() {
+    let dir = workdir("build_lf_only_main");
+    std::fs::write(dir.join("build.lf"), HELLO).unwrap();
+    let output = lingua(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.starts_with("L074: "), "{err}");
+    assert!(!err.contains("build.lf"), "{err}");
+    assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
 fn usage_errors_say_what_to_do() {
     let dir = workdir("usage");
     for (args, message) in [
