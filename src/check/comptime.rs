@@ -48,7 +48,9 @@ impl Checker<'_> {
     /// quietly when it calls a function whose check already failed.
     pub(super) fn fold(&mut self, m: usize, root: &TirExpr, what: &str) -> Option<TirExpr> {
         let v = self.eval_root(m, Root::Expr(root), what)?;
-        Some(self.reify(&v, &root.ty, root.span))
+        let value = self.reify(&v, &root.ty, root.span);
+        self.folded.push((m, root.span, value.clone()));
+        Some(value)
     }
 
     /// Evaluates the comptime root `root` in module `m` to a value; see [`Self::fold`].

@@ -1,36 +1,79 @@
-//! Lingua source for statements, expressions, and the declarations that hold them: what
-//! `lingua expand` prints for a spliced body, and how a comptime `Expr` renders and compares.
+//! Lingua source for declarations, statements, and expressions: what `lingua expand` prints
+//! for a module's residue, and how a comptime `Expr` renders and compares.
 //! Parentheses come from precedence, since the AST keeps none. Two-space indent, one
 //! statement per line, closers from the opener, no comments and no `broken` layout.
-// ponytail: a printer for spliced code only; lingua1.md's unparse (the formatter, #53)
+// ponytail: a printer for expand's residue only; lingua1.md's unparse (the formatter, #53)
 // should replace it once it lands.
 
 use std::fmt::Write;
 
+use crate::provider::{Generated, print};
+
 use super::{
     Arg, ArmBody, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody, Pattern, QuoteBody,
-    Span, Stmt, TextPart, TypeExpr,
+    ResourceEffect, Span, Stmt, TextPart, TypeExpr,
 };
 
 /// The splice at a call site, if one replaced it.
 pub type Spliced<'a> = &'a dyn Fn(Span) -> Option<&'a QuoteBody>;
 
-fn none(_: Span) -> Option<&'static QuoteBody> {
+/// The comptime root at a span, if one folded there: its value as a literal and its type.
+pub type Folded<'a> = &'a dyn Fn(Span) -> Option<(String, String)>;
+
+fn none<'a>(_: Span) -> Option<&'a QuoteBody> {
     None
 }
+
+fn unfolded(_: Span) -> Option<(String, String)> {
+    None
+}
+
+const PLAIN: Printer<'static> = Printer {
+    spliced: &none,
+    folded: &unfolded,
+};
 
 /// A quoted tree as the source inside `quote( )`, without the hygiene marks cleaned.
 #[must_use]
 pub fn quote_body(body: &QuoteBody) -> String {
-    Printer { spliced: &none }.quote(body, 0)
+    PLAIN.quote(body, 0)
 }
 
-/// `decl` as source, each call site `spliced` names replaced by its splice; `None` for a
-/// declaration kind that holds no body.
+/// `decl` as source, each call site `spliced` names replaced by its splice and each comptime
+/// root `folded` names by its value; an untyped `const` that folded gets its type. `None` for
+/// a generative type, a package `comptime` block, or a top-level `provide`.
 #[must_use]
-pub fn decl(decl: &Decl, spliced: Spliced<'_>) -> Option<String> {
-    let p = Printer { spliced };
+pub fn decl<'a>(decl: &Decl, spliced: Spliced<'a>, folded: Folded<'a>) -> Option<String> {
+    let p = Printer { spliced, folded };
     match decl {
+        Decl::Alias { name, ty, .. } => Some(format!("type {name} = {}\n", p.ty(ty))),
+        Decl::Product { name, fields, .. } => {
+            let fields = fields.iter().map(|f| (f.name.clone(), p.ty(&f.ty)));
+            Some(print(name, &Generated::Record(fields.collect())))
+        }
+        Decl::Sum { name, variants, .. } => {
+            let variants = variants
+                .iter()
+                .map(|v| (v.name.clone(), v.payload.as_ref().map(|t| p.ty(t))));
+            Some(print(name, &Generated::Sum(variants.collect())))
+        }
+        Decl::Resource { name, op, .. } => {
+            let params: Vec<String> = op
+                .params
+                .iter()
+                .map(|q| format!("{}: {}", q.name, p.ty(&q.ty)))
+                .collect();
+            let effect = match op.effect {
+                ResourceEffect::Read => "reads",
+                ResourceEffect::Write => "writes",
+            };
+            Some(format!(
+                "resource {name}\n  fn {}({}) -> {}\n    {effect}\nend resource {name}\n",
+                op.name,
+                params.join(", "),
+                p.ty(&op.ret)
+            ))
+        }
         Decl::Function {
             name,
             params,
@@ -57,14 +100,11 @@ pub fn decl(decl: &Decl, spliced: Spliced<'_>) -> Option<String> {
             Some(out + &format!("end fn {name}\n"))
         }
         Decl::PackageExample { example, .. } => Some(p.example(example, 0)),
-        Decl::Const { name, ty, init, .. } => {
-            let ty = ty.as_ref().map(|t| format!(": {}", p.ty(t)));
-            Some(format!(
-                "const {name}{} = {}\n",
-                ty.unwrap_or_default(),
-                p.expr(init, 0)
-            ))
-        }
+        Decl::Const { name, ty, init, .. } => Some(format!(
+            "const {name}{} = {}\n",
+            p.typed(ty.as_ref(), init),
+            p.expr(init, 0)
+        )),
         _ => None,
     }
 }
@@ -151,9 +191,18 @@ fn op_text(op: BinOp) -> &'static str {
 
 struct Printer<'a> {
     spliced: Spliced<'a>,
+    folded: Folded<'a>,
 }
 
 impl Printer<'_> {
+    // A const's `: T`: as written, else the type of its folded initializer, else none
+    fn typed(&self, ty: Option<&TypeExpr>, init: &Expr) -> String {
+        match ty {
+            Some(t) => format!(": {}", self.ty(t)),
+            None => (self.folded)(init.span()).map_or_default(|(_, t)| format!(": {t}")),
+        }
+    }
+
     fn example(&self, ex: &Example, indent: usize) -> String {
         let (at, inner) = (pad(indent), pad(indent + 1));
         let mut out = format!("{at}example {}\n", string(&ex.label));
@@ -201,7 +250,11 @@ impl Printer<'_> {
                 format!("{at}var {name}{} = {}\n", typed(ty), e(init))
             }
             Stmt::Const { name, ty, init, .. } => {
-                format!("{at}const {name}{} = {}\n", typed(ty), e(init))
+                format!(
+                    "{at}const {name}{} = {}\n",
+                    self.typed(ty.as_ref(), init),
+                    e(init)
+                )
             }
             Stmt::Set {
                 name, op, value, ..
@@ -248,7 +301,7 @@ impl Printer<'_> {
             } => self.block(&format!("{at}while {name} is {}", pattern(p)), body, indent),
             Stmt::Provide { name, init, .. } => format!("{at}provide {name} = {}\n", e(init)),
             Stmt::ExprStmt { expr, .. } => match (self.spliced)(expr.span()) {
-                Some(QuoteBody::QuotedStmt(s)) => Printer { spliced: &none }.stmt(s, indent),
+                Some(QuoteBody::QuotedStmt(s)) => PLAIN.stmt(s, indent),
                 _ => format!("{at}{}\n", e(expr)),
             },
         }
@@ -259,10 +312,19 @@ impl Printer<'_> {
     }
 
     // `e` at precedence `min` or tighter, else in parentheses; a spliced call site prints
-    // its splice
+    // its splice, and a folded root (a `comptime` expression's operand) its value
     fn operand(&self, e: &Expr, min: u8, indent: usize) -> String {
         if let Some(QuoteBody::QuotedExpr(spliced)) = (self.spliced)(e.span()) {
-            return Printer { spliced: &none }.operand(spliced, min, indent);
+            return PLAIN.operand(spliced, min, indent);
+        }
+        let root = match e {
+            Expr::Comptime(_, inner) => inner.span(),
+            _ => e.span(),
+        };
+        // A root folds where an operand of a binary operator or a bound may stand, so even a
+        // negative literal needs no parentheses there
+        if let Some((value, _)) = (self.folded)(root) {
+            return value;
         }
         let text = self.raw(e, indent);
         if precedence(e) < min {
@@ -426,9 +488,27 @@ mod tests {
         let printed: String = module
             .decls
             .iter()
-            .map(|d| decl(d, &none).unwrap())
+            .map(|d| decl(d, &none, &unfolded).unwrap())
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(printed, source);
+    }
+
+    // A folded root prints its value, and an untyped const gets the folded type
+    #[test]
+    fn prints_folded_roots_as_literals() {
+        let source = "const k = 1 - comptime f()\n";
+        let module = parse_source(source.as_bytes(), "m").unwrap();
+        let operand =
+            |span: Span| (span.start.column == 24).then(|| ("-3".to_owned(), "Int".to_owned()));
+        let whole =
+            |span: Span| (span.start.column == 11).then(|| ("4".to_owned(), "Int".to_owned()));
+        let printed = decl(&module.decls[0], &none, &operand).unwrap();
+        assert_eq!(printed, "const k = 1 - -3\n");
+        assert!(parse_source(printed.as_bytes(), "m").is_ok());
+        assert_eq!(
+            decl(&module.decls[0], &none, &whole).unwrap(),
+            "const k: Int = 4\n"
+        );
     }
 }

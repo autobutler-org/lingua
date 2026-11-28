@@ -107,6 +107,9 @@ pub(super) struct Checker<'a> {
     pub blocks_done: HashSet<(usize, usize, usize)>,
     /// Splices: module, the call site, and the tree that replaced it, for `lingua expand`.
     pub spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Comptime roots: module, the root's span, and its value as literal TIR, for
+    /// `lingua expand`.
+    pub folded: Vec<(usize, Span, crate::tir::TirExpr)>,
 }
 
 /// A work item on the comptime stack.
@@ -292,6 +295,7 @@ impl<'a> Checker<'a> {
             provider_failed: HashSet::new(),
             blocks_done: HashSet::new(),
             spliced: Vec::new(),
+            folded: Vec::new(),
         }
     }
 
@@ -1321,8 +1325,7 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
             examples,
         });
     }
-    let expanded = c.write_caches();
-    let spliced = c.spliced_text();
+    c.write_caches();
     let Checker {
         symbols,
         diags,
@@ -1330,6 +1333,9 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         tainted,
         consts,
         generated,
+        spliced,
+        folded,
+        fields,
         ..
     } = c;
     (
@@ -1339,10 +1345,11 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
             requested: loaded.requested.clone(),
             resource_calls,
             skip: tainted,
-            expanded,
             consts,
             generated,
             spliced,
+            folded,
+            fields,
         },
         diags,
     )

@@ -322,40 +322,4 @@ impl Checker<'_> {
         self.stack.pop();
         out
     }
-
-    /// Each module's declarations that hold a splice, printed with the splices in place, for
-    /// `lingua expand`.
-    // ponytail: a splice inside spliced code has the outer call site as its span, so it prints
-    // as its unspliced call; key splices by more than the span if nested macros need the view.
-    pub(super) fn spliced_text(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (m, source) in self.loaded.sources.iter().enumerate() {
-            let Some(module) = &source.module else {
-                continue;
-            };
-            let hit = std::cell::Cell::new(false);
-            let lookup = |span: Span| {
-                let found = self
-                    .spliced
-                    .iter()
-                    .find(|(sm, site, _)| *sm == m && *site == span)
-                    .map(|(.., body)| body);
-                hit.set(hit.get() || found.is_some());
-                found
-            };
-            let decls: Vec<String> = module
-                .decls
-                .iter()
-                .filter_map(|d| {
-                    hit.set(false);
-                    let text = crate::ast::print::decl(d, &lookup)?;
-                    hit.get().then(|| quote::clean(&text))
-                })
-                .collect();
-            if !decls.is_empty() {
-                out.push((source.key.clone(), decls.join("\n")));
-            }
-        }
-        out
-    }
 }

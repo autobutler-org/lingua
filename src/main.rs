@@ -17,8 +17,8 @@ commands:
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
                       rewrite modules in canonical layout; --check lists files that would change
-  expand [PATH ...]   print the types that generative types and `provide` expand to, and
-                      each declaration that holds a macro splice, spliced
+  expand [PATH ...]   print each module after comptime as source: consts and `comptime`
+                      folded to literals, generated types and macro splices in place
   pack FILE           print FILE for a prompt, its imports' declarations and signatures first
   build [PATH ...]    check, then build a static linux/amd64 executable at ./lingua-out
   tir PATH            print the typed IR of PATH as an S-expression
