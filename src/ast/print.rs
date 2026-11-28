@@ -191,11 +191,8 @@ impl Printer<'_> {
     fn stmt(&self, s: &Stmt, indent: usize) -> String {
         let at = pad(indent);
         let e = |e: &Expr| self.expr(e, indent);
-        let typed = |ty: &Option<TypeExpr>| {
-            ty.as_ref()
-                .map(|t| format!(": {}", self.ty(t)))
-                .unwrap_or_default()
-        };
+        let typed =
+            |ty: &Option<TypeExpr>| ty.as_ref().map_or_default(|t| format!(": {}", self.ty(t)));
         match s {
             Stmt::Let { name, ty, init, .. } => {
                 format!("{at}let {name}{} = {}\n", typed(ty), e(init))

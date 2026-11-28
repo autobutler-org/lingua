@@ -244,12 +244,7 @@ pub fn read_cache(root: &Path, key: &str) -> HashMap<String, Generated> {
             Decl::Sum { name, variants, .. } => {
                 let pairs: Vec<(String, String)> = variants
                     .iter()
-                    .map(|v| {
-                        (
-                            v.name.clone(),
-                            v.payload.as_ref().map(ty).unwrap_or_default(),
-                        )
-                    })
+                    .map(|v| (v.name.clone(), v.payload.as_ref().map_or_default(ty)))
                     .collect();
                 Some((name.clone(), sum_from_variants(&pairs).ok()?))
             }

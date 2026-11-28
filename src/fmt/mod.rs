@@ -157,7 +157,6 @@ fn put_back(
 /// canonical layout, or with `--check` lists the files that would change and writes nothing.
 /// Exit 0 when done or clean, 1 for a diagnostic or a file `--check` would change, 2 for a
 /// usage error.
-#[must_use]
 pub fn command(args: &[&str]) -> ExitCode {
     let mut check = false;
     let mut source_root = None;
