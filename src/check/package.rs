@@ -174,7 +174,11 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
     diagnostics
 }
 
-// The `*.lf` files directly in `root`, in lexicographic order
+/// The module key of `build.lf`, the compile program at the source root. It is not a module.
+const COMPILE_PROGRAM: &str = "build";
+const COMPILE_PROGRAM_HELP: &str = "build.lf is the compile program; `lingua build` runs it";
+
+// The `*.lf` files directly in `root` except `build.lf`, in lexicographic order
 fn root_files(root: &Path) -> Vec<String> {
     let mut keys: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
         entries
@@ -182,6 +186,7 @@ fn root_files(root: &Path) -> Vec<String> {
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lf"))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|k| k != COMPILE_PROGRAM)
             .collect()
     });
     keys.sort();
@@ -244,10 +249,18 @@ impl Loader {
         });
         for (target, span) in imports {
             let (path, text) = (self.sources[i].path.clone(), self.sources[i].text.clone());
-            let help = format!("the source root is {}", self.root.display());
+            let help = if target == COMPILE_PROGRAM {
+                COMPILE_PROGRAM_HELP.to_owned()
+            } else {
+                format!("the source root is {}", self.root.display())
+            };
             let problem = if !is_module_key(&target) {
                 Some(format!(
                     "`\"{target}\"` is not a module key; import a file directly in the source root by its stem"
+                ))
+            } else if target == COMPILE_PROGRAM {
+                Some(format!(
+                    "`\"{target}\"` is the compile program, not a module"
                 ))
             } else if target == key {
                 Some(format!("module `{key}` imports itself"))
@@ -338,6 +351,18 @@ pub fn resolve(
                     (shown, key)
                 })
                 .collect()
+        } else if path.parent() == Some(root.as_path())
+            && path.file_name() == Some(format!("{COMPILE_PROGRAM}.lf").as_ref())
+        {
+            diagnostics.push(
+                Diagnostic::new(
+                    "L016",
+                    format!("`{COMPILE_PROGRAM}.lf` is the compile program, not a module"),
+                    &given.display().to_string(),
+                )
+                .help(COMPILE_PROGRAM_HELP),
+            );
+            continue;
         } else if path.is_file()
             && path.extension().is_some_and(|e| e == "lf")
             && path.parent() == Some(root.as_path())
