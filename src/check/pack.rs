@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use super::body::effect_text;
+use super::types::show;
 use super::{Checked, Error, Options, decl, finish, package};
-use crate::ast::{Decl, Module, Span, Stmt, TypeExpr};
+use crate::ast::{Decl, Module, Span, Stmt, TypeExpr, print, quote};
 use crate::provider::{self, Generated};
 use crate::tir::{SymbolKind, TirExpr, TirKind};
 
@@ -228,6 +229,64 @@ fn entry(
     })
 }
 
+/// Module `m`'s residue as source, what `lingua expand` prints: its imports, then each
+/// declaration in source order, a blank line between. A generative type or a package
+/// `comptime` block stands as the types it expanded to, each splice is in place of its call,
+/// and each folded comptime root (a const initializer, a `comptime` operand, a bound) is its
+/// value as a literal; an untyped const gets its type. A root whose value has no literal
+/// (`Type`, `Expr`) prints as written.
+// ponytail: a splice inside spliced code has the outer call site as its span, so it prints
+// as its unspliced call; key splices by more than the span if nested macros need the view.
+pub(super) fn residue(checked: &Checked, m: usize, module: &Module) -> String {
+    let spliced = |span: Span| {
+        checked
+            .spliced
+            .iter()
+            .find(|(sm, site, _)| *sm == m && *site == span)
+            .map(|(.., body)| body)
+    };
+    let folded = |span: Span| {
+        let (.., e) = checked
+            .folded
+            .iter()
+            .find(|(fm, root, _)| *fm == m && *root == span)?;
+        Some((literal(checked, e)?, show(&checked.symbols, &e.ty)))
+    };
+    let generated = |name: &str| {
+        checked
+            .generated
+            .iter()
+            .find(|(gm, _, g, _)| *gm == m && g == name)
+            .map(|(.., g)| provider::print(name, g))
+    };
+    let imports = module.imports.iter().fold(String::new(), |out, i| {
+        format!("{out}import {} from \"{}\"\n", i.names.join(", "), i.path)
+    });
+    let decls: Vec<String> = module
+        .decls
+        .iter()
+        .flat_map(|d| match d {
+            Decl::Generative { name, .. } => generated(name).into_iter().collect(),
+            Decl::ComptimeBlock { body, .. } => body
+                .iter()
+                .filter_map(|stmt| match stmt {
+                    Stmt::Provide { name, .. } => generated(name),
+                    _ => None,
+                })
+                .collect(),
+            d => print::decl(d, &spliced, &folded)
+                .into_iter()
+                .collect::<Vec<_>>(),
+        })
+        .collect();
+    let text = if imports.is_empty() {
+        decls.join("\n")
+    } else {
+        format!("{imports}\n{}", decls.join("\n"))
+    };
+    quote::clean(&text)
+}
+
 // A folded value as a Lingua literal; record fields are named
 fn literal(checked: &Checked, e: &TirExpr) -> Option<String> {
     let symbol = |id: u32| &checked.symbols[id as usize];
@@ -241,16 +300,11 @@ fn literal(checked: &Checked, e: &TirExpr) -> Option<String> {
         TirKind::Nothing => "nothing".to_owned(),
         TirKind::List(items) => format!("[{}]", all(items)?.join(", ")),
         TirKind::Record(id, fields) => {
-            let names = checked.symbols.iter().filter_map(|s| match s.kind {
-                SymbolKind::Field { parent, index } if parent == *id => Some((index, &s.name)),
-                _ => None,
-            });
-            let mut names: Vec<(u32, &String)> = names.collect();
-            names.sort();
+            let names = checked.fields.get(id).map_or(&[][..], Vec::as_slice);
             let fields: Vec<String> = names
                 .iter()
                 .zip(all(fields)?)
-                .map(|((_, n), v)| format!("{n}: {v}"))
+                .map(|((n, _), v)| format!("{n}: {v}"))
                 .collect();
             format!("{}({})", symbol(*id).name, fields.join(", "))
         }

@@ -155,14 +155,16 @@ pub struct Checked {
     resource_calls: Vec<(String, Diagnostic)>,
     /// Functions whose examples do not run (see the module docs).
     skip: HashSet<SymbolId>,
-    /// Each module's generated declarations as source text, imports first.
-    pub expanded: Vec<(String, String)>,
+    /// Each product's fields in declaration order.
+    fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
     /// Folded consts as literal TIR.
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.
     generated: Vec<(usize, Span, String, crate::provider::Generated)>,
-    /// Each module's declarations that hold a splice, printed with the splices in place.
-    pub spliced: Vec<(String, String)>,
+    /// Splices: module index, the call site, and the tree that replaced it.
+    spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Comptime roots: module index, the root's span, and its value as literal TIR.
+    folded: Vec<(usize, Span, crate::tir::TirExpr)>,
 }
 
 /// `lingua check`: loads `paths` (default `.`) and their import closure and typechecks them.
@@ -197,9 +199,9 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
 }
 
 /// `lingua expand`: the same fixed point and cache policy as [`check`], without the examples.
-/// The expanded declarations of the requested modules as source text, then each declaration
-/// that holds a macro splice, printed with the splice in place, a blank line between; and
-/// every diagnostic, sorted. The text holds what expanded even when there are diagnostics.
+/// Each requested module's residue as source text (see [`pack::residue`]), a blank line
+/// between; and every diagnostic, sorted. The text holds what expanded even when there are
+/// diagnostics.
 ///
 /// # Errors
 /// A usage error.
@@ -209,11 +211,16 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
     let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
     diagnostics.extend(more);
     let text = checked
-        .expanded
+        .requested
         .iter()
-        .chain(&checked.spliced)
-        .filter(|(key, _)| checked.requested.contains(key))
-        .map(|(_, text)| text.as_str())
+        .filter_map(|key| {
+            let m = loaded.index(key)?;
+            Some(pack::residue(
+                &checked,
+                m,
+                loaded.sources[m].module.as_ref()?,
+            ))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Ok((text, finish(diagnostics)))
