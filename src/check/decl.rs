@@ -1292,39 +1292,46 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         c.resolve(m);
         c.mods[m].declared = true;
     }
-    let mut modules = Vec::new();
-    for (m, source) in loaded.sources.iter().enumerate() {
-        let Some(module) = &source.module else {
-            continue;
-        };
-        let mut ids = Vec::new();
-        let mut examples = Vec::new();
-        for (i, decl) in module.decls.iter().enumerate() {
-            match decl {
-                Decl::Function { .. } => {
-                    if let Some(&id) = c.decl_ids.get(&(m, i)) {
-                        c.body(id);
-                        ids.push(id);
+    // Every body is checked before any is moved out: a later module's comptime root may call
+    // an earlier module's function, and folding needs its body (#89)
+    let checked: Vec<_> = loaded
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(m, source)| Some((m, source, source.module.as_ref()?)))
+        .map(|(m, source, module)| {
+            let mut ids = Vec::new();
+            let mut examples = Vec::new();
+            for (i, decl) in module.decls.iter().enumerate() {
+                match decl {
+                    Decl::Function { .. } => {
+                        if let Some(&id) = c.decl_ids.get(&(m, i)) {
+                            c.body(id);
+                            ids.push(id);
+                        }
                     }
+                    Decl::PackageExample { example, .. } => {
+                        examples.extend(c.package_example(m, example));
+                    }
+                    _ => {}
                 }
-                Decl::PackageExample { example, .. } => {
-                    examples.extend(c.package_example(m, example));
-                }
-                _ => {}
             }
-        }
-        let functions = ids
-            .iter()
-            .filter_map(|id| c.bodies.remove(id).map(|(_, f)| f))
-            .collect();
-        modules.push(TirModule {
+            (source, ids, examples)
+        })
+        .collect();
+    let modules = checked
+        .into_iter()
+        .map(|(source, ids, examples)| TirModule {
             key: source.key.clone(),
             path: source.path.clone(),
             source: source.text.clone(),
-            functions,
+            functions: ids
+                .iter()
+                .filter_map(|id| c.bodies.remove(id).map(|(_, f)| f))
+                .collect(),
             examples,
-        });
-    }
+        })
+        .collect();
     c.write_caches();
     let Checker {
         symbols,
@@ -1338,6 +1345,12 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         fields,
         ..
     } = c;
+    // A tainted body is dropped from the program, which is only sound after a diagnostic says
+    // why; poison alone reports nothing
+    debug_assert!(
+        tainted.is_empty() || !diags.is_empty(),
+        "bodies were dropped without a diagnostic: {tainted:?}"
+    );
     (
         Checked {
             symbols,

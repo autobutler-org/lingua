@@ -53,6 +53,7 @@
         pure
         (examples)
         (statements
+          (let "other" (variant "Circle" (int 1 : int) : (nominal "Shape")))
           (expr
             (log
               (concat
@@ -65,4 +66,15 @@
                 text)
               :
               nothing))
+          (expr
+            (log
+              (concat
+                (text "area " : text)
+                (call "area" (local "other" : (nominal "Shape")) : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log (concat (text "nine " : text) (int 9 : int) : text) : nothing))
           (return (nothing : nothing)))))))
