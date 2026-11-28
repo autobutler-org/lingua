@@ -167,11 +167,11 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L074",
-        "`lingua build` found no file-level `main`, or more than one, in the modules it is linking. No binary is written. A `main` with the wrong signature still counts toward this code",
+        "`lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code",
     ),
     (
         "L075",
-        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
+        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
     ),
     (
         "L076",
