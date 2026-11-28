@@ -245,7 +245,7 @@ The string must be one `ident` spelling: a letter followed by letters, digits, o
 
 Every `PATH` must be that root directory, or a `*.lf` file directly in it. A file in a subdirectory, a directory that is not the root, or any path outside the root is `L016` with summary `path is outside the source root`. The `help:` line prints the root. The tool does not recurse. `provided/` is not scanned and its files are not modules.
 
-`lingua.toml` is optional. A present `version` other than `lingua1` is `L050`. Absence of `version` means `lingua1`. The other legal keys are `[db] url`, a string read by `catalog.columns`, and `[net] allow_non_public`, a boolean. Absence of that boolean means false. Any other key is `L050`.
+`lingua.toml` is optional. A present `version` other than `lingua1` is `L050`. Absence of `version` means `lingua1`. The other legal keys are `[db] url`, a string read by `catalog.columns`, and `[net] allow_non_public`, a boolean. Absence of that boolean means false. Any other key is `L050`. The [compile program](#compile-program) adds no key.
 
 ```toml
 version = "lingua1"
@@ -257,7 +257,7 @@ url = "postgres://localhost/shop"
 allow_non_public = false
 ```
 
-**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order. `build.lf` at the root is the compile program, not a module: the root scan skips it, and an explicit `build.lf` path or `import ... from "build"` is `L016`.
+**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order. `build.lf` at the root is the [compile program](#compile-program), not a module. The root scan skips it.
 
 **Exports.** Every file-level type name, variant constructor, function name, and file-level `const` is exported. Resource names are not exports. `import db from "fulfillment"` is `L010`, and the help list omits `db`. Package-level lookup does not see resources, so `L069` does not consider them. Same-module effects still see the resource declared in that module. `provide` names are exported types of the module that contains the comptime block. There is no private. Importing a sum type also binds its constructors. Importing a constructor by itself is legal (`import half_up from "money"`). Importing both `Rounding` and `half_up` binds the same constructor once and is not a duplicate. Importing the same name twice is `L017`.
 
@@ -281,6 +281,65 @@ flowchart LR
 ```
 
 `parse_discount` lives in `order.lf` with `Discount`, so the sample does not import `Discount`. `fulfillment.lf` does not share `Order` with `order.lf`. The two `Order` types are different nominal types in different modules. `CustomerId` in `fulfillment.lf` is not `CustomerId` anywhere else.
+
+### Compile program
+
+`{source_root}/build.lf` is the compile program. It chooses the jobs `lingua build` runs. The stem `build` is reserved. The root scan skips `build.lf`, so it is never a module and never in a link set, and its `main` is not a second `main` under `L074`. An explicit `build.lf` path, or `import ... from "build"`, is `L016`; the `help:` line says `lingua build` runs it. `build.lf` may import modules of the root. They are checked with it and stay modules.
+
+**Compile prelude.** The binder declares these in `build.lf` only, ahead of the file's own declarations:
+
+```lingua
+type Profile
+  Debug
+  Release
+end type Profile
+
+type Job
+  paths: List<Text>
+  profile: Profile
+  output: Text
+end type Job
+
+resource build
+  fn submit(job: Job) -> Nothing
+    writes
+end resource build
+```
+
+They are ordinary declarations of that file. Declaring `Profile`, `Job`, or `build` again in `build.lf` is `L017`. No other module sees them, so `writes build` in a module is `L011`. There is no new keyword and no new grammar. `Job` has no target field.
+
+**Entry.** The compile program's entry is `fn main() -> Nothing` with `writes build`. It may have zero examples, like any `main`. `build.lf` with no `main` is `L074`. A parameter, `Process` included, is `L075`, and so is a return type other than `Nothing`. Any effect other than `writes build` is `L025`. A second `main` in `build.lf` is a duplicate declaration, `L017`. `lingua check` of the source root checks `build.lf` and applies these rules. `check` of a file does not read it.
+
+**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile`, written to its `output`. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
+
+A program that records no job is `L078`, and so are two jobs whose `output` texts are equal. Either builds nothing and points at `main`.
+
+**Default program.** Without `build.lf`, and for `lingua build FILE.lf` even when the root has one, `lingua build` runs the default program. It submits one job: the given `PATH`s, `Debug`, and `lingua-out`. With `--profile`, it submits one job per named profile instead, written to `lingua-out` or `lingua-out-release`. For `lingua build` of a root, the default program is this `build.lf`:
+
+```lingua
+fn main() -> Nothing
+  writes build
+
+  build.submit(Job([], Debug, "lingua-out"))
+  return nothing
+end fn main
+```
+
+**Matrix.** A matrix is repeated `build.submit` in ordinary Lingua. Without `build.lf`, a root with two entry files, `cli.lf` and `server.lf`, cannot be built as a directory, because both define `main` (`L074`). This `build.lf` builds each file in both profiles:
+
+```lingua
+fn main() -> Nothing
+  writes build
+
+  build.submit(Job(["cli.lf"], Debug, "cli"))
+  build.submit(Job(["cli.lf"], Release, "cli-release"))
+  build.submit(Job(["server.lf"], Debug, "server"))
+  build.submit(Job(["server.lf"], Release, "server-release"))
+  return nothing
+end fn main
+```
+
+The jobs of one source root run one at a time, because they share its `provided/` cache.
 
 ### Name resolution
 
@@ -735,7 +794,7 @@ Exactly one effect line, immediately after the header and before examples.
 | `writes R` | `pure`, `reads R`, `writes R`, `log`, `reads` and `writes` operations of `R` | resource `R` |
 | `reads clock` | `pure`, other `reads clock`, `log`, `clock.now()` | keyword `clock` |
 
-`R` is a resource declared in the **same** module. Resources are not imported. `clock` is not a declarable resource (`clock` is a keyword). `writes clock` is a syntax error. A function cannot both read `db` and read `clock`. The `reads clock` function gets an `Int` and passes it down:
+`R` is a resource declared in the **same** module. Resources are not imported. `build` is a resource only in the [compile program](#compile-program). `clock` is not a declarable resource (`clock` is a keyword). `writes clock` is a syntax error. A function cannot both read `db` and read `clock`. The `reads clock` function gets an `Int` and passes it down:
 
 ```lingua
 type CustomerId = Text
@@ -1357,8 +1416,8 @@ L031: match on Discount is missing a variant
 | `L071` | `--offline` and one generated declaration has no entry in `provided/<module>.lf`. One diagnostic per missing name |
 | `L072` | A declared provider effect cannot be performed by the host at all, or `lingua build` sees a runtime resource operation with no backend (`open_orders`). A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable("timeout"))` or `Err(DbUnavailable("timeout"))`. Neither is this code |
 | `L073` | `types_from_openapi` returned a module `Type` where one record or sum is required |
-| `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking. No binary is written. A `main` with the wrong signature still counts toward this code |
-| `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
+| `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code |
+| `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
 | `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap |
 | `L078` | The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main` |
 
@@ -2080,7 +2139,7 @@ lingua build --stop [--source-root PATH]
 
 `check`, `expand`, `pack`, and the check inside `build` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
 
-`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type` or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root checks the compile program, runs its `main` on the interpreter, and builds each `Job` it passed to `build.submit`, one at a time. A job's paths are joined to the source root, its output is relative to the current directory, and `--source-root`, `--refresh`, and `--offline` apply to every job. Another path or `--profile` beside the compile program is a usage error, because the compile program chooses the jobs. An exception or fault in the program is its diagnostic and builds nothing. A program that submits no job, or two jobs with one output, is `L078`. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
+`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type` or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
 
 **Entry.** The process starts at a file-level function:
 
@@ -2089,7 +2148,7 @@ fn main() -> Nothing
 fn main(process: Process) -> Nothing
 ```
 
-The parameter list is empty, or one parameter of type `Process` with any name. The return type is `Nothing`. Any other parameter list, or any other return type, is `L075`. `main` may have zero examples (see [Example before body](#key-decisions)). The effect is `pure` or `reads clock`. Any other effect on `main` is `L025`. `lingua build FILE` links `FILE` and the modules in its import closure. The entry is `main` in `FILE`. A `main` in an imported module is a second `main`. `lingua build DIR` links every module directly in the source root, and `DIR` must be that root. A resource-operation call anywhere in that link set's runtime residue is `L072`, so building a directory that contains `fulfillment.lf` fails even when `main` does not call `open_orders`. Zero `main` functions, or more than one, is `L074`. A `main` with the wrong signature still counts toward `L074`. No binary is written.
+The parameter list is empty, or one parameter of type `Process` with any name. The return type is `Nothing`. Any other parameter list, or any other return type, is `L075`. `main` may have zero examples (see [Example before body](#key-decisions)). The effect is `pure` or `reads clock`. Any other effect on `main` is `L025`. `lingua build FILE` links `FILE` and the modules in its import closure. The entry is `main` in `FILE`. A `main` in an imported module is a second `main`. `lingua build DIR` links every module directly in the source root, and `DIR` must be that root. A resource-operation call anywhere in that link set's runtime residue is `L072`, so building a directory that contains `fulfillment.lf` fails even when `main` does not call `open_orders`. Zero `main` functions, or more than one, is `L074`. A `main` with the wrong signature still counts toward `L074`. No binary is written. The compile program's `main` is never in a link set and has its own rules (see [Compile program](#compile-program)).
 
 **`Process`.** The runtime fills it once, before `main` runs:
 
