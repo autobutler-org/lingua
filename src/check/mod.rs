@@ -169,8 +169,48 @@ pub struct Checked {
 ///
 /// # Errors
 /// A usage error, or every diagnostic.
+/// A source root's `build.lf` is checked too, as [`compile_program`].
 pub fn check(paths: &[PathBuf], options: &Options) -> Result<Checked, Error> {
-    check_loaded(&package::load(paths, options)?)
+    let checked = check_loaded(&package::load(paths, options)?);
+    match (checked, compile_program(paths, options)) {
+        (Err(Error::Diagnostics(mut a)), Err(Error::Diagnostics(b))) => {
+            a.extend(b);
+            Err(Error::Diagnostics(finish(a)))
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(checked), Ok(_)) => Ok(checked),
+    }
+}
+
+/// A checked `build.lf`: what the interpreter runs, and the names it decodes submissions by.
+#[derive(Debug)]
+pub struct CompileProgram {
+    pub symbols: Vec<crate::tir::Symbol>,
+    /// Imports before importers; `build` last.
+    pub modules: Vec<TirModule>,
+    /// The entry, `fn main() -> Nothing` with `writes build`.
+    pub main: SymbolId,
+    /// The `build.submit` operation.
+    pub submit: SymbolId,
+    pub job: SymbolId,
+    pub profile: SymbolId,
+}
+
+/// Checks the `build.lf` of the source root `paths` names, if it has one. It is checked, not
+/// linked: exactly one `main` (`L074`) with no parameters (`L075`) and `writes build` (`L025`).
+///
+/// # Errors
+/// A usage error, or every diagnostic.
+pub fn compile_program(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<Option<CompileProgram>, Error> {
+    let Some(loaded) = package::load_compile_program(paths, options)? else {
+        return Ok(None);
+    };
+    decl::compile_entry(check_loaded(&loaded)?)
+        .map(Some)
+        .map_err(|d| Error::Diagnostics(finish(d)))
 }
 
 /// Checks one module already in memory. Same rules as [`check`], including examples.
