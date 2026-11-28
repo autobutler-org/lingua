@@ -918,7 +918,7 @@ impl Checker<'_> {
                 .cloned()
         });
         if variants.is_some() && found.is_none() && !vname.is_empty() {
-            let shown = ty.as_ref().map(|t| self.show(t)).unwrap_or_default();
+            let shown = ty.as_ref().map_or_default(|t| self.show(t));
             let names: Vec<String> = variants
                 .iter()
                 .flatten()

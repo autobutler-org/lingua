@@ -176,16 +176,14 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
 
 // The `*.lf` files directly in `root`, in lexicographic order
 fn root_files(root: &Path) -> Vec<String> {
-    let mut keys: Vec<String> = std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lf"))
-                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut keys: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lf"))
+            .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .collect()
+    });
     keys.sort();
     keys
 }
@@ -238,16 +236,12 @@ impl Loader {
         self.state.insert(key.to_owned(), 1);
         self.stack.push(key.to_owned());
         let i = self.read(key);
-        let imports: Vec<(String, Span)> = self.sources[i]
-            .module
-            .as_ref()
-            .map(|m| {
-                m.imports
-                    .iter()
-                    .map(|im| (im.path.clone(), im.span))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let imports: Vec<(String, Span)> = self.sources[i].module.as_ref().map_or_default(|m| {
+            m.imports
+                .iter()
+                .map(|im| (im.path.clone(), im.span))
+                .collect()
+        });
         for (target, span) in imports {
             let (path, text) = (self.sources[i].path.clone(), self.sources[i].text.clone());
             let help = format!("the source root is {}", self.root.display());
@@ -349,8 +343,7 @@ pub fn resolve(
             && path.parent() == Some(root.as_path())
         {
             path.file_stem()
-                .map(|s| vec![(given.clone(), s.to_string_lossy().into_owned())])
-                .unwrap_or_default()
+                .map_or_default(|s| vec![(given.clone(), s.to_string_lossy().into_owned())])
         } else {
             diagnostics.push(
                 Diagnostic::new(
