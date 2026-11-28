@@ -40,7 +40,7 @@ pub fn quote_body(body: &QuoteBody) -> String {
 }
 
 /// `decl` as source, each call site `spliced` names replaced by its splice and each comptime
-/// root `folded` names by its value; an untyped `const` that folded gets its type. `None` for
+/// root `folded` names by its value; an untyped binding whose initializer folded gets its type. `None` for
 /// a generative type, a package `comptime` block, or a top-level `provide`.
 #[must_use]
 pub fn decl<'a>(decl: &Decl, spliced: Spliced<'a>, folded: Folded<'a>) -> Option<String> {
@@ -189,17 +189,26 @@ fn op_text(op: BinOp) -> &'static str {
     }
 }
 
+// Where `e`'s comptime root folds: a `comptime` expression's operand, else `e`
+fn root(e: &Expr) -> Span {
+    match e {
+        Expr::Comptime(_, inner) => inner.span(),
+        _ => e.span(),
+    }
+}
+
 struct Printer<'a> {
     spliced: Spliced<'a>,
     folded: Folded<'a>,
 }
 
 impl Printer<'_> {
-    // A const's `: T`: as written, else the type of its folded initializer, else none
+    // A binding's `: T`: as written, else the type of its folded initializer, else none. A
+    // literal may not synthesize the type it folded from (`Ok(42)`, a bound), so it carries it
     fn typed(&self, ty: Option<&TypeExpr>, init: &Expr) -> String {
         match ty {
             Some(t) => format!(": {}", self.ty(t)),
-            None => (self.folded)(init.span()).map_or_default(|(_, t)| format!(": {t}")),
+            None => (self.folded)(root(init)).map_or_default(|(_, t)| format!(": {t}")),
         }
     }
 
@@ -240,14 +249,20 @@ impl Printer<'_> {
     fn stmt(&self, s: &Stmt, indent: usize) -> String {
         let at = pad(indent);
         let e = |e: &Expr| self.expr(e, indent);
-        let typed =
-            |ty: &Option<TypeExpr>| ty.as_ref().map_or_default(|t| format!(": {}", self.ty(t)));
         match s {
             Stmt::Let { name, ty, init, .. } => {
-                format!("{at}let {name}{} = {}\n", typed(ty), e(init))
+                format!(
+                    "{at}let {name}{} = {}\n",
+                    self.typed(ty.as_ref(), init),
+                    e(init)
+                )
             }
             Stmt::Var { name, ty, init, .. } => {
-                format!("{at}var {name}{} = {}\n", typed(ty), e(init))
+                format!(
+                    "{at}var {name}{} = {}\n",
+                    self.typed(ty.as_ref(), init),
+                    e(init)
+                )
             }
             Stmt::Const { name, ty, init, .. } => {
                 format!(
@@ -317,13 +332,9 @@ impl Printer<'_> {
         if let Some(QuoteBody::QuotedExpr(spliced)) = (self.spliced)(e.span()) {
             return PLAIN.operand(spliced, min, indent);
         }
-        let root = match e {
-            Expr::Comptime(_, inner) => inner.span(),
-            _ => e.span(),
-        };
         // A root folds where an operand of a binary operator or a bound may stand, so even a
         // negative literal needs no parentheses there
-        if let Some((value, _)) = (self.folded)(root) {
+        if let Some((value, _)) = (self.folded)(root(e)) {
             return value;
         }
         let text = self.raw(e, indent);
