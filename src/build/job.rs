@@ -1,14 +1,15 @@
 //! One compilation of a package: the modules to check, the profile, and the file the
 //! executable is written to.
 //!
-//! The runner accepts these and executes them. `lingua build` submits one debug job, or one
-//! job per `--profile`.
+//! The runner accepts these and executes them. `lingua build` submits one debug job, one job
+//! per `--profile`, or the jobs the source root's `build.lf` submits ([`compile_jobs`]).
 
 use std::path::{Path, PathBuf};
 
 use super::{Error, check, view, write_image};
-use crate::check::{self as checker, Options};
-use crate::tir::TirProgram;
+use crate::check::{self as checker, Diagnostic, Options};
+use crate::eval::Value;
+use crate::tir::{Symbol, SymbolId, TirProgram};
 
 /// Where a job stops. `Write` links the executable and writes it; the others return a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +162,120 @@ impl Job {
             },
         }
     }
+}
+
+/// The jobs the source root's `build.lf` submits, when `paths` name a root that has one (as
+/// [`checker::compile_program`] decides); `None` otherwise, and the caller builds `paths`.
+/// Each job's paths are joined to the source root, its output is as written (relative to the
+/// current directory), and every job takes `options`.
+///
+/// # Errors
+/// A usage error for another path or any `profiles` beside the program, the program's
+/// diagnostics, its exception or fault, or `L078` for no job or two jobs with one output.
+pub fn compile_jobs(
+    paths: &[PathBuf],
+    options: &Options,
+    profiles: &[Profile],
+) -> Result<Option<Vec<Job>>, Error> {
+    let program = checker::compile_program(paths, options);
+    let found = !matches!(program, Ok(None) | Err(checker::Error::Usage(_)));
+    if found && (paths.len() > 1 || !profiles.is_empty()) {
+        return Err(Error::Usage(
+            "the compile program chooses the jobs; run `lingua build` with no path or `--profile`, or name a file to build it alone"
+                .to_owned(),
+        ));
+    }
+    let Some(program) = program? else {
+        return Ok(None);
+    };
+    let (root, _, _) = checker::resolve(paths, options.source_root.as_deref())?;
+    let submitted = crate::eval::on_big_stack(|| {
+        crate::eval::run_compile_program(
+            &program.symbols,
+            &program.modules,
+            program.main,
+            program.submit,
+        )
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| decode(&program.symbols, program.job, value))
+                .collect::<Option<Vec<_>>>()
+        })
+    });
+    let Some(submitted) = submitted.map_err(|d| Error::Diagnostics(vec![*d]))? else {
+        return Err(Error::Internal(
+            "the compile program submitted a value that is not a `Job`".to_owned(),
+        ));
+    };
+    let main = |summary: String, help: &str| {
+        let module = program.modules.last();
+        let span = module.and_then(|m| m.functions.iter().find(|f| f.id == program.main));
+        let d = match (module, span) {
+            (Some(m), Some(f)) => Diagnostic::new("L078", summary, &m.path).at(&m.source, f.span),
+            _ => Diagnostic::new("L078", summary, "build.lf"),
+        };
+        Err(Error::Diagnostics(vec![d.help(help)]))
+    };
+    if submitted.is_empty() {
+        return main(
+            "the compile program submitted no job".to_owned(),
+            "call `build.submit(Job(paths, profile, output))` in `main` for each executable to build",
+        );
+    }
+    let outputs: Vec<&String> = submitted.iter().map(|(_, _, output)| output).collect();
+    if let Some(output) = outputs
+        .iter()
+        .enumerate()
+        .find_map(|(i, output)| outputs[..i].contains(output).then_some(output))
+    {
+        return main(
+            format!("two jobs write `{output}`"),
+            "give each submitted `Job` its own output",
+        );
+    }
+    Ok(Some(
+        submitted
+            .into_iter()
+            .map(|(paths, profile, output)| {
+                // No paths is the root, as `lingua build` with none is `.`
+                let paths = if paths.is_empty() {
+                    vec![root.clone()]
+                } else {
+                    paths.iter().map(|p| root.join(p)).collect()
+                };
+                Job::new(paths, options.clone(), profile, output)
+            })
+            .collect(),
+    ))
+}
+
+// A submitted `Job` record as its paths, profile, and output
+fn decode(
+    symbols: &[Symbol],
+    job: SymbolId,
+    value: &Value,
+) -> Option<(Vec<String>, Profile, String)> {
+    let Value::Record(id, fields) = value else {
+        return None;
+    };
+    let [
+        Value::List(paths),
+        Value::Variant(profile, None),
+        Value::Text(output),
+    ] = &fields[..]
+    else {
+        return None;
+    };
+    let paths = paths
+        .iter()
+        .map(|p| match p {
+            Value::Text(text) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let profile = Profile::parse(&symbols.get(*profile as usize)?.name.to_lowercase())?;
+    (*id == job).then(|| (paths, profile, output.to_string()))
 }
 
 /// What [`Job::run`] produced.

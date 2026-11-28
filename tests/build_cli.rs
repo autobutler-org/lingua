@@ -102,22 +102,151 @@ fn build_lf_is_not_linked() {
     std::fs::write(dir.join("main.lf"), HELLO).unwrap();
     let output = lingua(&dir, &["build", "."]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        &std::fs::read(dir.join("lingua-out")).unwrap()[..4],
-        b"\x7fELF"
-    );
+    assert_eq!(&std::fs::read(dir.join("app")).unwrap()[..4], b"\x7fELF");
+    assert!(!dir.join("lingua-out").exists());
 }
 
 #[test]
 fn a_main_only_in_build_lf_is_l074() {
     let dir = workdir("build_lf_only_main");
-    std::fs::write(dir.join("build.lf"), COMPILE).unwrap();
+    std::fs::write(
+        dir.join("build.lf"),
+        COMPILE.replace("\"main.lf\"", "\".\""),
+    )
+    .unwrap();
     let output = lingua(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let err = stderr(&output);
     assert!(err.starts_with("L074: "), "{err}");
     assert!(!err.contains("build.lf"), "{err}");
+    assert!(!dir.join("app").exists());
+}
+
+// A root with `main.lf` and a compile program whose `main` body is `body`
+fn compile_program(name: &str, body: &str) -> PathBuf {
+    let dir = workdir(name);
+    std::fs::write(
+        dir.join("build.lf"),
+        format!("fn main() -> Nothing\n  writes build\n\n{body}  return nothing\nend fn main\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.lf"), HELLO).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    dir
+}
+
+const EACH_PROFILE: &str = "  for profile in [Debug, Release]
+    match profile
+      Debug -> build.submit(Job([\"main.lf\"], profile, \"out/debug\"))
+      Release -> build.submit(Job([\"main.lf\"], profile, \"out/release\"))
+    end
+  end
+";
+
+#[test]
+fn a_compile_program_writes_each_submitted_job() {
+    let dir = compile_program("compile_each_profile", EACH_PROFILE);
+    let output = lingua(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for file in ["out/debug", "out/release"] {
+        assert_eq!(&std::fs::read(dir.join(file)).unwrap()[..4], b"\x7fELF");
+    }
     assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
+fn a_compile_program_that_drops_a_cell_writes_one() {
+    let body = EACH_PROFILE.replace(
+        "Release -> build.submit(Job([\"main.lf\"], profile, \"out/release\"))",
+        "Release -> nothing",
+    );
+    let dir = compile_program("compile_drop_cell", &body);
+    let output = lingua(&dir, &["build", "."]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        &std::fs::read(dir.join("out/debug")).unwrap()[..4],
+        b"\x7fELF"
+    );
+    assert!(!dir.join("out/release").exists());
+}
+
+#[test]
+fn a_compile_program_that_submits_nothing_is_l078() {
+    let dir = compile_program("compile_no_jobs", "");
+    let output = lingua(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("L078: the compile program submitted no job\n  --> build.lf:1:1\n"),
+        "{err}"
+    );
+    assert!(err.contains("help: "), "{err}");
+    assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
+fn two_jobs_with_one_output_is_l078() {
+    let body = EACH_PROFILE.replace("out/release", "out/debug");
+    let dir = compile_program("compile_same_output", &body);
+    let output = lingua(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("L078: two jobs write `out/debug`\n  --> build.lf:1:1\n"),
+        "{err}"
+    );
+    assert!(!dir.join("out/debug").exists());
+}
+
+#[test]
+fn paths_or_profile_beside_a_compile_program_are_usage_errors() {
+    let dir = compile_program("compile_usage", EACH_PROFILE);
+    for args in [
+        &["build", "--profile", "release"][..],
+        &["build", ".", "--profile", "debug"][..],
+        &["build", ".", "main.lf"][..],
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).starts_with(
+                "error: the compile program chooses the jobs; run `lingua build` with no path or `--profile`, or name a file to build it alone\n"
+            ),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    assert!(!dir.join("out/debug").exists());
+}
+
+#[test]
+fn a_file_beside_a_compile_program_builds_alone() {
+    let dir = compile_program("compile_one_file", EACH_PROFILE);
+    let output = lingua(&dir, &["build", "--profile", "release", "main.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        &std::fs::read(dir.join("lingua-out-release")).unwrap()[..4],
+        b"\x7fELF"
+    );
+    assert!(!dir.join("out/debug").exists());
+    assert!(!dir.join("out/release").exists());
+}
+
+#[test]
+fn an_exception_in_the_compile_program_writes_nothing() {
+    // The first job is submitted before the exception, and still is not built
+    let body = "  for name in [\"debug\", \"release\"]
+    build.submit(Job([\"main.lf\"], Debug, \"out/debug\"))
+    assert name == \"debug\", \"boom\"
+  end
+";
+    let dir = compile_program("compile_exception", body);
+    let output = lingua(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.starts_with("L058: "), "{err}");
+    assert!(!dir.join("out/debug").exists());
+    assert!(!dir.join("out/release").exists());
 }
 
 #[test]
