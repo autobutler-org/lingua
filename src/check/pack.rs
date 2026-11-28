@@ -10,7 +10,7 @@ use super::types::show;
 use super::{Checked, Error, Options, decl, finish, package};
 use crate::ast::{Decl, Module, Span, Stmt, TypeExpr, print, quote};
 use crate::provider::{self, Generated};
-use crate::tir::{SymbolKind, TirExpr, TirKind};
+use crate::tir::{SymbolKind, TirExpr, TirKind, Type};
 
 /// `lingua pack FILE`: the header and the file's bytes, and whether the header is free of
 /// diagnostics (an import that does not resolve).
@@ -233,8 +233,9 @@ fn entry(
 /// declaration in source order, a blank line between. A generative type or a package
 /// `comptime` block stands as the types it expanded to, each splice is in place of its call,
 /// and each folded comptime root (a const initializer, a `comptime` operand, a bound) is its
-/// value as a literal; an untyped const gets its type. A root whose value has no literal
-/// (`Type`, `Expr`) prints as written.
+/// value as a literal; an untyped binding gets its type. A root whose value has no literal
+/// (`Type`, `Expr`), or whose literal or type names what `m` does not import (qualified paths
+/// are not lingua1), prints as written.
 // ponytail: a splice inside spliced code has the outer call site as its span, so it prints
 // as its unspliced call; key splices by more than the span if nested macros need the view.
 pub(super) fn residue(checked: &Checked, m: usize, module: &Module) -> String {
@@ -250,6 +251,7 @@ pub(super) fn residue(checked: &Checked, m: usize, module: &Module) -> String {
             .folded
             .iter()
             .find(|(fm, root, _)| *fm == m && *root == span)?;
+        visible(checked, module, e).then_some(())?;
         Some((literal(checked, e)?, show(&checked.symbols, &e.ty)))
     };
     let generated = |name: &str| {
@@ -312,6 +314,42 @@ fn literal(checked: &Checked, e: &TirExpr) -> Option<String> {
         TirKind::Variant(id, Some(p)) => format!("{}({})", symbol(*id).name, literal(checked, p)?),
         _ => return None,
     })
+}
+
+// Whether each nominal type and constructor in `e`'s value and type resolves in `module`:
+// its own, the prelude's, or imported (a constructor also through its type)
+fn visible(checked: &Checked, module: &Module, e: &TirExpr) -> bool {
+    fn typed(ty: &Type, sees: &dyn Fn(u32) -> bool) -> bool {
+        match ty {
+            Type::Nominal(id) => sees(*id),
+            Type::List(t) => typed(t, sees),
+            Type::Result(t, e) => typed(t, sees) && typed(e, sees),
+            _ => true,
+        }
+    }
+    fn valued(e: &TirExpr, sees: &dyn Fn(u32) -> bool) -> bool {
+        match &e.kind {
+            TirKind::List(items) => items.iter().all(|i| valued(i, sees)),
+            TirKind::Record(id, fields) => sees(*id) && fields.iter().all(|f| valued(f, sees)),
+            TirKind::Variant(id, p) => sees(*id) && p.as_deref().is_none_or(|p| valued(p, sees)),
+            _ => true,
+        }
+    }
+    let sees = |id: u32| {
+        let s = &checked.symbols[id as usize];
+        let imported = |name: &str| {
+            module
+                .imports
+                .iter()
+                .any(|i| i.path == s.module && i.names.iter().any(|n| n == name))
+        };
+        s.module == module.key
+            || s.module == "prelude"
+            || imported(&s.name)
+            || matches!(s.kind, SymbolKind::Variant { parent, .. }
+                if imported(&checked.symbols[parent as usize].name))
+    };
+    typed(&e.ty, &sees) && valued(e, &sees)
 }
 
 // The source text `span` covers, across lines

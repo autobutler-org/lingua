@@ -1,0 +1,91 @@
+(program
+  (main "main")
+  (module "comptime_let" "comptime_let.lf"
+    (types
+      (type "Coin" sum)
+      (variant "Heads" "Coin" 0 nil)
+      (variant "Tails" "Coin" 1 nil))
+    (functions
+      (fn "flip"
+        (params (param "n#41" int))
+        (nominal "Coin")
+        pure
+        (examples
+          (example "even is heads" function
+            (inputs (input "n#41" (int 2 : int)))
+            (value (variant "Heads" : (nominal "Coin")))))
+        (statements
+          (if
+            (cmp eq
+              (rem (local "n#41" : int) (int 2 : int) : (bound -1 1))
+              (int 0 : int)
+              :
+              bool)
+            (then (return (variant "Heads" : (nominal "Coin"))))
+            (else))
+          (return (variant "Tails" : (nominal "Coin")))))
+      (fn "parsed"
+        (params (param "raw" text))
+        (result (bound 1 100) (nominal "BoundsError"))
+        pure
+        (examples
+          (example "forty two" function
+            (inputs (input "raw" (text "42" : text)))
+            (value
+              (variant "Ok"
+                (int 42 : (bound 1 100))
+                :
+                (result (bound 1 100) (nominal "BoundsError"))))))
+        (statements
+          (return
+            (int-in
+              (local "raw" : text)
+              1
+              100
+              :
+              (result (bound 1 100) (nominal "BoundsError"))))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "coin" (variant "Tails" : (nominal "Coin")))
+          (expr
+            (match
+              (local "coin" : (nominal "Coin"))
+              (arms
+                (arm
+                  (variant "Heads")
+                  (expr (log (text "heads" : text) : nothing)))
+                (arm
+                  (variant "Tails")
+                  (expr (log (text "tails" : text) : nothing))))
+              :
+              nothing))
+          (let "n#44"
+            (variant "Ok"
+              (int 42 : (bound 1 100))
+              :
+              (result (bound 1 100) (nominal "BoundsError"))))
+          (expr
+            (match
+              (local "n#44" : (result (bound 1 100) (nominal "BoundsError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "v"))
+                  (expr
+                    (log
+                      (concat
+                        (text "parsed " : text)
+                        (local "v" : (bound 1 100))
+                        :
+                        text)
+                      :
+                      nothing)))
+                (arm
+                  (variant "Err" wild)
+                  (expr (log (text "parse failed" : text) : nothing))))
+              :
+              nothing))
+          (return (nothing : nothing)))))))

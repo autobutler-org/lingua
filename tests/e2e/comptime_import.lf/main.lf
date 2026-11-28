@@ -1,0 +1,10 @@
+import unit, area from "shapes"
+
+const one = unit()
+
+fn main() -> Nothing
+  pure
+
+  log("area {area(one)}")
+  return nothing
+end fn main

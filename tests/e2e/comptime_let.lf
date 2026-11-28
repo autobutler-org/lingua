@@ -1,0 +1,43 @@
+type Coin
+  Heads
+  Tails
+end type Coin
+
+fn flip(n: Int) -> Coin
+  pure
+  example "even is heads"
+    n: 2
+    -> Heads
+  end
+
+  if n % 2 == 0
+    return Heads
+  end
+  return Tails
+end fn flip
+
+fn parsed(raw: Text) -> Result<Int in 1 through 100, BoundsError>
+  pure
+  example "forty two"
+    raw: "42"
+    -> Ok(42)
+  end
+
+  return int_in(raw, 1 through 100)
+end fn parsed
+
+fn main() -> Nothing
+  pure
+
+  let coin = comptime flip(3)
+  match coin
+    Heads -> log("heads")
+    Tails -> log("tails")
+  end
+  let n = comptime parsed("42")
+  match n
+    Ok(v) -> log("parsed {v}")
+    Err(_) -> log("parse failed")
+  end
+  return nothing
+end fn main

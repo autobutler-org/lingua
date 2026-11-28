@@ -1,0 +1,68 @@
+(program
+  (main "main")
+  (module "shapes" "shapes.lf"
+    (types
+      (type "Shape" sum)
+      (variant "Circle" "Shape" 0 int)
+      (variant "Square" "Shape" 1 int))
+    (functions
+      (fn "unit"
+        (params)
+        (nominal "Shape")
+        pure
+        (examples
+          (example "a unit circle" function
+            (inputs)
+            (value (variant "Circle" (int 1 : int) : (nominal "Shape")))))
+        (statements
+          (return (variant "Circle" (int 1 : int) : (nominal "Shape")))))
+      (fn "area"
+        (params (param "shape" (nominal "Shape")))
+        int
+        pure
+        (examples
+          (example "a square of two" function
+            (inputs
+              (input "shape"
+                (variant "Square" (int 2 : int) : (nominal "Shape"))))
+            (value (int 4 : int))))
+        (statements
+          (return
+            (match
+              (local "shape" : (nominal "Shape"))
+              (arms
+                (arm
+                  (variant "Circle" (bind "r"))
+                  (expr
+                    (mul
+                      (mul (int 3 : int) (local "r" : int) : int)
+                      (local "r" : int)
+                      :
+                      int)))
+                (arm
+                  (variant "Square" (bind "s"))
+                  (expr (mul (local "s" : int) (local "s" : int) : int))))
+              :
+              int))))))
+  (module "main" "main.lf"
+    (types (const "one" (nominal "Shape")))
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (text "area " : text)
+                (call "area"
+                  (variant "Circle" (int 1 : int) : (nominal "Shape"))
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))
