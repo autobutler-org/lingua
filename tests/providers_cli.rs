@@ -77,9 +77,14 @@ fn provide_writes_each_name_in_source_order() {
 #[test]
 fn expand_prints_the_promo_and_offer_fixtures_and_their_cache() {
     let dir = workdir("promo", &["money.lf", "promo.lf"]);
+    // The residue: the import, then each generated type where its generative one stood
+    let residue = format!(
+        "import Cents from \"money\"\n\n{}",
+        fixture("promo.expanded")
+    );
     let output = lingua(&dir, &["expand", "promo.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output), fixture("promo.expanded"));
+    assert_eq!(stdout(&output), residue);
     assert_eq!(
         cache(&dir, "promo").as_deref(),
         Some(&*fixture("promo.expanded"))
@@ -94,7 +99,7 @@ fn expand_prints_the_promo_and_offer_fixtures_and_their_cache() {
     let output = lingua(&dir, &["check", "--offline"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let output = lingua(&dir, &["expand", "--offline", "promo.lf"]);
-    assert_eq!(stdout(&output), fixture("promo.expanded"));
+    assert_eq!(stdout(&output), residue);
 }
 
 // What a cache hit stands for: the body's result, here a different record than the body
@@ -198,18 +203,23 @@ fn expand_usage_is_self_guiding() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(stderr(&output).starts_with(message), "{}", stderr(&output));
     }
-    // A package with no generative type expands to nothing
-    std::fs::write(dir.join("plain.lf"), "const one = 1\n").unwrap();
+    // A package with no generative type still prints its residue, the const folded and typed
+    std::fs::write(dir.join("plain.lf"), "const one = 1 + 2\n").unwrap();
     let output = lingua(&dir, &["expand"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "");
+    assert_eq!(stdout(&output), "const one: Int at least 0 = 3\n");
 }
 
-// `lingua expand` also prints each declaration that holds a macro splice, with the splice in
-// place, as source that parses again; a splice writes no cache
+// `lingua expand` prints each requested module after the fixed point: consts and `comptime`
+// as literals, comptime bounds folded, and each splice in place of its call. That residue
+// re-parses, checks clean, and expands to itself; a splice writes no cache
 #[test]
-fn expand_prints_spliced_declarations_as_source() {
-    for (from, name) in [("tests/corpus", "assert"), ("tests/e2e", "splice")] {
+fn expand_prints_the_residue_as_source() {
+    for (from, name) in [
+        ("tests/corpus", "assert"),
+        ("tests/e2e", "splice"),
+        ("tests/e2e", "comptime_const"),
+    ] {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join(from);
         let dir = workdir(name, &[]);
         let source = format!("{name}.lf");
@@ -218,10 +228,78 @@ fn expand_prints_spliced_declarations_as_source() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let golden = std::fs::read_to_string(from.join(format!("{name}.expanded"))).unwrap();
         assert_eq!(stdout(&output), golden);
-        assert!(
-            lingua::parse::parse_source(golden.as_bytes(), name).is_ok(),
-            "{golden}"
-        );
         assert!(cache(&dir, name).is_none());
+        assert_fixed_point(&format!("{name}_residue"), &[(name.to_owned(), golden)]);
+    }
+}
+
+// Every end-to-end program, one file or a source root of several: each module's residue
+// re-parses, the residues check clean together, and each expands to itself
+#[test]
+fn every_e2e_residue_rechecks_and_is_a_fixed_point() {
+    let e2e = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e");
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(&e2e)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "lf"))
+        .collect();
+    programs.sort();
+    for program in programs {
+        let label = program.file_stem().unwrap().to_string_lossy().into_owned();
+        // A source root expands where it is, offline on its committed cache; a lone file
+        // expands in a fresh root, so no cache lands in the repository
+        let (dir, names) = if program.is_dir() {
+            let names = modules(&program);
+            (program.clone(), names)
+        } else {
+            let dir = workdir(&format!("e2e_{label}"), &[]);
+            std::fs::copy(&program, dir.join(format!("{label}.lf"))).unwrap();
+            (dir, vec![label.clone()])
+        };
+        let residues: Vec<(String, String)> = names
+            .iter()
+            .map(|name| {
+                let output = lingua(&dir, &["expand", "--offline", &format!("{name}.lf")]);
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{label}/{name}: {}",
+                    stderr(&output)
+                );
+                (name.clone(), stdout(&output))
+            })
+            .collect();
+        assert_fixed_point(&format!("e2e_{label}_residue"), &residues);
+    }
+}
+
+// The module keys of the `.lf` files directly in `dir`
+fn modules(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lf"))
+        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// Each `(name, residue)` re-parses; written as modules of a fresh root they check clean, and
+// each expands to itself
+fn assert_fixed_point(root: &str, residues: &[(String, String)]) {
+    let dir = workdir(root, &[]);
+    for (name, residue) in residues {
+        assert!(
+            lingua::parse::parse_source(residue.as_bytes(), name).is_ok(),
+            "{name}:\n{residue}"
+        );
+        std::fs::write(dir.join(format!("{name}.lf")), residue).unwrap();
+    }
+    let output = lingua(&dir, &["check"]);
+    assert_eq!(output.status.code(), Some(0), "{root}: {}", stderr(&output));
+    for (name, residue) in residues {
+        let output = lingua(&dir, &["expand", &format!("{name}.lf")]);
+        assert_eq!(stdout(&output), *residue, "{root}: {name}");
     }
 }

@@ -298,34 +298,33 @@ impl Checker<'_> {
         out
     }
 
-    /// Each module's expanded declarations as source text, in source order; and the cache
-    /// file of each, written unless `--offline` or one of its providers failed.
-    pub(super) fn write_caches(&mut self) -> Vec<(String, String)> {
+    /// Writes each module's cache file, its expanded declarations in source order, unless
+    /// `--offline` or one of its providers failed.
+    pub(super) fn write_caches(&mut self) {
         let mut generated = self.generated.clone();
         generated.sort_by_key(|(m, span, ..)| (*m, span.start.line, span.start.column));
-        let mut out = Vec::new();
         for m in 0..self.loaded.sources.len() {
             let decls: Vec<(&str, &Generated)> = generated
                 .iter()
                 .filter(|(gm, ..)| *gm == m)
                 .map(|(.., name, g)| (name.as_str(), g))
                 .collect();
-            if decls.is_empty() {
+            if decls.is_empty()
+                || self.loaded.cache == Cache::Offline
+                || self.provider_failed.contains(&m)
+            {
                 continue;
             }
-            let text = provider::print_all(&decls);
-            if self.loaded.cache != Cache::Offline && !self.provider_failed.contains(&m) {
-                let key = self.key(m);
-                if let Err(err) = provider::write_cache(&self.loaded.root, key, &text) {
-                    let summary = format!(
-                        "cannot write provided/{key}.lf: {err}; check that the source root is writable"
-                    );
-                    let d = super::Diagnostic::new(super::NOT_YET, summary, self.path(m));
-                    self.diags.push(d);
-                }
+            let key = self.key(m);
+            if let Err(err) =
+                provider::write_cache(&self.loaded.root, key, &provider::print_all(&decls))
+            {
+                let summary = format!(
+                    "cannot write provided/{key}.lf: {err}; check that the source root is writable"
+                );
+                let d = super::Diagnostic::new(super::NOT_YET, summary, self.path(m));
+                self.diags.push(d);
             }
-            out.push((self.key(m).to_owned(), text));
         }
-        out
     }
 }
