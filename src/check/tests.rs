@@ -689,6 +689,24 @@ fn consts_and_comptime_fold() {
 }
 
 #[test]
+fn a_body_folds_a_call_into_an_earlier_module() {
+    // `a` is checked first, so its bodies are done before `b`'s `main` folds `double`
+    let body = "  const six = double(3)\n  let x = comptime double(4)\n  log(\"{six} {x}\")";
+    let root = package(&[
+        ("a.lf", DOUBLE),
+        (
+            "b.lf",
+            &format!("import double from \"a\"\n\n{}", main(body)),
+        ),
+    ]);
+    let program = link(&[root], &Options::default()).unwrap();
+    let dump = crate::tir::dump(&program);
+    let main_fn = &dump[dump.find("(fn \"main\"").unwrap()..];
+    assert!(main_fn.contains("(let \"x\" (int 8 : int))"), "{main_fn}");
+    assert!(main_fn.contains("(log"), "{main_fn}");
+}
+
+#[test]
 fn l025_const_effects() {
     rejects("const x\n  reads clock\n  = 1\n", "L025");
     rejects("const x\n  writes db\n  = 1\n", "L025");

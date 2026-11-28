@@ -127,72 +127,168 @@ LABEL L9
   JMP   rt.fault(SB)
 
 TEXT main.main(SB)
-  LEAQ  -144(SP), R11
+  LEAQ  -304(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L1
   PUSHQ BP
   MOVQ  SP, BP
-  SUBQ  $128, SP
-  LEAQ  str.0(SB), AX
-  MOVQ  AX, -8(BP)
+  SUBQ  $288, SP
   MOVQ  $1, AX
-  MOVQ  AX, -16(BP)
+  MOVQ  AX, -8(BP)
   MOVQ  $0, AX
-  MOVQ  AX, -24(BP)
+  MOVQ  AX, -16(BP)
   MOVQ  $16, AX
+  MOVQ  AX, -24(BP)
+  MOVQ  -24(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
   MOVQ  AX, -32(BP)
   MOVQ  -32(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  rt.alloc(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -40(BP)
-  MOVQ  -40(BP), AX
-  MOVQ  -24(BP), CX
-  MOVQ  CX, 0(AX)
-  MOVQ  -40(BP), AX
   MOVQ  -16(BP), CX
-  MOVQ  CX, 8(AX)
-  MOVQ  -40(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  shapes.area(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -48(BP)
-  MOVQ  -48(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -56(BP)
-  MOVQ  $24, AX
-  MOVQ  AX, -64(BP)
-  MOVQ  -64(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  rt.alloc(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -72(BP)
-  MOVQ  $2, AX
-  MOVQ  AX, -80(BP)
-  MOVQ  -72(BP), AX
-  MOVQ  -80(BP), CX
   MOVQ  CX, 0(AX)
-  MOVQ  -72(BP), AX
+  MOVQ  -32(BP), AX
   MOVQ  -8(BP), CX
   MOVQ  CX, 8(AX)
-  MOVQ  -72(BP), AX
-  MOVQ  -56(BP), CX
-  MOVQ  CX, 16(AX)
+  MOVQ  -32(BP), AX
+  MOVQ  AX, -40(BP)
+  LEAQ  str.0(SB), AX
+  MOVQ  AX, -48(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -56(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -64(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -72(BP)
   MOVQ  -72(BP), AX
   MOVQ  AX, 0(SP)
-  CALL  rt.text_concat(SB)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -80(BP), AX
+  MOVQ  -64(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -80(BP), AX
+  MOVQ  -56(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -80(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  shapes.area(SB)
   MOVQ  8(SP), AX
   MOVQ  AX, -88(BP)
   MOVQ  -88(BP), AX
   MOVQ  AX, 0(SP)
-  CALL  rt.log(SB)
+  CALL  rt.int_to_text(SB)
   MOVQ  8(SP), AX
   MOVQ  AX, -96(BP)
-  MOVQ  $0, AX
+  MOVQ  $24, AX
   MOVQ  AX, -104(BP)
   MOVQ  -104(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -112(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -112(BP), AX
+  MOVQ  -120(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -112(BP), AX
+  MOVQ  -48(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -112(BP), AX
+  MOVQ  -96(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -112(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  -128(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -136(BP)
+  LEAQ  str.0(SB), AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -40(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  shapes.area(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -152(BP)
+  MOVQ  -152(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -160(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -168(BP)
+  MOVQ  -168(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -176(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -184(BP)
+  MOVQ  -176(BP), AX
+  MOVQ  -184(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -176(BP), AX
+  MOVQ  -144(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -176(BP), AX
+  MOVQ  -160(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -176(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -192(BP)
+  MOVQ  -192(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -200(BP)
+  LEAQ  str.1(SB), AX
+  MOVQ  AX, -208(BP)
+  MOVQ  $9, AX
+  MOVQ  AX, -216(BP)
+  MOVQ  -216(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -224(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -232(BP)
+  MOVQ  -232(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -240(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -248(BP)
+  MOVQ  -240(BP), AX
+  MOVQ  -248(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -240(BP), AX
+  MOVQ  -208(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -240(BP), AX
+  MOVQ  -224(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -240(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -256(BP)
+  MOVQ  -256(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -264(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -272(BP)
+  MOVQ  -272(BP), AX
   MOVQ  AX, 16(BP)
   MOVQ  BP, SP
   POPQ  BP
