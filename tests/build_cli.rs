@@ -92,10 +92,13 @@ fn no_main_is_l074() {
     assert!(!dir.join("lingua-out").exists());
 }
 
+// A well-formed compile program: its `main` is checked, not linked
+const COMPILE: &str = "fn main() -> Nothing\n  writes build\n\n  build.submit(Job([\"main.lf\"], Debug, \"app\"))\n  return nothing\nend fn main\n";
+
 #[test]
 fn build_lf_is_not_linked() {
     let dir = workdir("build_lf_skipped");
-    std::fs::write(dir.join("build.lf"), HELLO).unwrap();
+    std::fs::write(dir.join("build.lf"), COMPILE).unwrap();
     std::fs::write(dir.join("main.lf"), HELLO).unwrap();
     let output = lingua(&dir, &["build", "."]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -108,7 +111,7 @@ fn build_lf_is_not_linked() {
 #[test]
 fn a_main_only_in_build_lf_is_l074() {
     let dir = workdir("build_lf_only_main");
-    std::fs::write(dir.join("build.lf"), HELLO).unwrap();
+    std::fs::write(dir.join("build.lf"), COMPILE).unwrap();
     let output = lingua(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let err = stderr(&output);

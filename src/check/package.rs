@@ -175,7 +175,7 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
 }
 
 /// The module key of `build.lf`, the compile program at the source root. It is not a module.
-const COMPILE_PROGRAM: &str = "build";
+pub(super) const COMPILE_PROGRAM: &str = "build";
 const COMPILE_PROGRAM_HELP: &str = "build.lf is the compile program; `lingua build` runs it";
 
 // The `*.lf` files directly in `root` except `build.lf`, in lexicographic order
@@ -191,6 +191,30 @@ fn root_files(root: &Path) -> Vec<String> {
     });
     keys.sort();
     keys
+}
+
+/// What the binder declares only in `build.lf`, ahead of its own declarations.
+const COMPILE_PRELUDE: &str = "type Profile
+  Debug
+  Release
+end type Profile
+
+type Job
+  paths: List<Text>
+  profile: Profile
+  output: Text
+end type Job
+
+resource build
+  fn submit(job: Job) -> Nothing
+    writes
+end resource build
+";
+
+fn compile_prelude() -> Vec<crate::ast::Decl> {
+    parse_source(COMPILE_PRELUDE.as_bytes(), COMPILE_PROGRAM)
+        .expect("the compile prelude parses")
+        .decls
 }
 
 struct Loader {
@@ -213,6 +237,10 @@ impl Loader {
         let bytes = std::fs::read(self.root.join(&path)).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let module = match parse_source(&bytes, key) {
+            Ok(mut module) if key == COMPILE_PROGRAM => {
+                module.decls.splice(0..0, compile_prelude());
+                Some(module)
+            }
             Ok(module) => Some(module),
             Err(errors) => {
                 self.diagnostics.extend(
@@ -426,6 +454,47 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
         requested,
         diagnostics,
     })
+}
+
+/// `build.lf` and its import closure, when `paths` (default `.`) names a source root that has
+/// one. It is loaded apart from the modules, so it is never in their link set.
+///
+/// # Errors
+/// As [`load`].
+pub(super) fn load_compile_program(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<Option<Loaded>, Error> {
+    let (root, _, _) = resolve(paths, options.source_root.as_deref())?;
+    let names_root =
+        paths.is_empty() || paths.iter().any(|p| canonical(p).is_ok_and(|p| p == root));
+    if !names_root || !root.join(format!("{COMPILE_PROGRAM}.lf")).is_file() {
+        return Ok(None);
+    }
+    let mut loader = Loader {
+        root: root.clone(),
+        sources: Vec::new(),
+        index: HashMap::new(),
+        state: HashMap::new(),
+        stack: Vec::new(),
+        order: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    loader.visit(COMPILE_PROGRAM);
+    let Loader {
+        mut sources,
+        order,
+        diagnostics,
+        ..
+    } = loader;
+    sources.sort_by_key(|s| order.iter().position(|k| *k == s.key));
+    Ok(Some(Loaded {
+        root,
+        cache: options.cache,
+        sources,
+        requested: vec![COMPILE_PROGRAM.to_owned()],
+        diagnostics,
+    }))
 }
 
 /// Not a directory. A provider-cache read misses, and `--offline` does not write one.

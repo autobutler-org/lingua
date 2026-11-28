@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Diagnostic, Error, Options, check, link};
+use super::{Diagnostic, Error, Options, check, compile_program, link};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -230,19 +230,114 @@ fn l016_bad_missing_and_self_imports_and_paths_outside_the_root() {
 #[test]
 fn l016_build_lf_is_the_compile_program() {
     let help = "build.lf is the compile program; `lingua build` runs it";
-    // The root scan skips it, so a bad `build.lf` breaks nothing
-    assert_eq!(
-        codes_of(&[("build.lf", "not lingua"), ("m.lf", "")]),
-        Vec::<&str>::new()
-    );
     let root = package(&[("build.lf", "")]);
     let d = diagnostics(check(&[root.join("build.lf")], &Options::default()).map(|_| ()));
     assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
     assert_eq!(d[0].help.as_deref(), Some(help));
-    let root = package(&[("build.lf", ""), ("m.lf", "import b from \"build\"\n")]);
+    let root = package(&[
+        ("build.lf", &compile("fn main() -> Nothing\n  writes build")),
+        ("m.lf", "import b from \"build\"\n"),
+    ]);
     let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
     assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
     assert_eq!(d[0].help.as_deref(), Some(help));
+}
+
+// A `build.lf` whose `main` starts with `head`, its signature and effect, and submits one job
+fn compile(head: &str) -> String {
+    format!(
+        "{head}\n\n  build.submit(Job([\"main.lf\"], Release, \"app\"))\n  return nothing\nend fn main\n"
+    )
+}
+
+const ENTRY: &str = "fn main() -> Nothing\n  writes build";
+
+#[test]
+fn the_compile_program_checks_clean_and_the_root_still_builds() {
+    let files = [("build.lf", compile(ENTRY)), ("main.lf", main(""))];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    assert_eq!(codes_of(&files), Vec::<&str>::new());
+    // Checked, not linked: its `main` is not a second `main`, and `build.submit` is not `L072`
+    assert_eq!(build_codes(&files), Vec::<&str>::new());
+    let program = compile_program(&[package(&files)], &Options::default())
+        .unwrap()
+        .expect("the root has a build.lf");
+    let symbol = |id: u32| {
+        let s = &program.symbols[id as usize];
+        (s.name.as_str(), s.module.as_str())
+    };
+    assert_eq!(symbol(program.main), ("main", "build"));
+    assert_eq!(symbol(program.submit), ("submit", "build"));
+    assert_eq!(symbol(program.job), ("Job", "build"));
+    assert_eq!(symbol(program.profile), ("Profile", "build"));
+    // No build.lf, or a path that is not the root: nothing to check
+    let root = package(&files[1..]);
+    assert!(
+        compile_program(&[root], &Options::default())
+            .unwrap()
+            .is_none()
+    );
+    let root = package(&files);
+    assert!(
+        compile_program(&[root.join("main.lf")], &Options::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_compile_program_entry_rules() {
+    let program = |text: &str| codes_of(&[("build.lf", text), ("main.lf", &main(""))]);
+    assert_eq!(
+        program(&compile("fn main(n: Int) -> Nothing\n  writes build")),
+        ["L075"]
+    );
+    assert_eq!(
+        program(&compile(
+            "fn main(process: Process) -> Nothing\n  writes build"
+        )),
+        ["L075"]
+    );
+    assert_eq!(
+        program(
+            "fn main() -> Int\n  writes build\n\n  build.submit(Job([], Debug, \"app\"))\n  return 1\nend fn main\n"
+        ),
+        ["L075"]
+    );
+    assert_eq!(
+        program("fn main() -> Nothing\n  pure\n\n  return nothing\nend fn main\n"),
+        ["L025"]
+    );
+    assert_eq!(program("type A = Int\n"), ["L074"]);
+    // Two `main`s in one file are two declarations of one name
+    assert_eq!(
+        program(&format!("{}\n{}", compile(ENTRY), compile(ENTRY))),
+        ["L017"]
+    );
+}
+
+#[test]
+fn build_is_declared_only_in_the_compile_program() {
+    let submit = "fn main() -> Nothing\n  writes build\n\n  return nothing\nend fn main\n";
+    assert_eq!(codes_of(&[("m.lf", submit)]), ["L011"]);
+    assert_eq!(
+        codes_of(&[("build.lf", &compile(ENTRY)), ("m.lf", submit)]),
+        ["L011"]
+    );
+}
+
+#[test]
+fn a_diagnostic_in_the_compile_program_fails_the_root() {
+    let root = package(&[("build.lf", "not lingua"), ("m.lf", "")]);
+    let d = diagnostics(check(std::slice::from_ref(&root), &Options::default()).map(|_| ()));
+    assert_ne!(d, []);
+    assert!(d.iter().all(|d| d.path == "build.lf"), "{d:?}");
+    assert!(matches!(
+        link(std::slice::from_ref(&root), &Options::default()),
+        Err(Error::Diagnostics(_))
+    ));
+    // Naming a module checks only that module
+    assert!(check(&[root.join("m.lf")], &Options::default()).is_ok());
 }
 
 #[test]

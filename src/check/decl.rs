@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::body::FnCx;
 use super::package::Loaded;
 use super::types::{self, FULL};
-use super::{Checked, Diagnostic, NOT_YET};
+use super::{Checked, CompileProgram, Diagnostic, NOT_YET};
 use crate::ast::{Decl, Effect, Expr, FnBody, Span, TypeExpr};
 use crate::lex::Location;
 use crate::tir::{
@@ -1394,4 +1394,74 @@ pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnost
         );
     }
     out
+}
+
+/// The entry rules for `build.lf`, the last module of `checked`: a `main` (`L074`)
+/// with no parameters returning `Nothing` (`L075`) and `writes build` (`L025`).
+pub(super) fn compile_entry(checked: Checked) -> Result<CompileProgram, Vec<Diagnostic>> {
+    let key = super::package::COMPILE_PROGRAM;
+    let Some(module) = checked.modules.last().filter(|m| m.key == key) else {
+        return Err(vec![Diagnostic::new(
+            "L074",
+            "no `main` function to run",
+            "build.lf",
+        )]);
+    };
+    let symbols = &checked.symbols;
+    let at = |code, span, summary: &str| {
+        Diagnostic::new(code, summary, &module.path)
+            .at(&module.source, span)
+            .help("use `fn main() -> Nothing` with `writes build`")
+    };
+    // A second `main` in the one file is `L017`, so the check already failed
+    let Some(main) = module
+        .functions
+        .iter()
+        .find(|f| symbols[f.id as usize].name == "main")
+    else {
+        let start = Location { line: 1, column: 1 };
+        return Err(vec![at(
+            "L074",
+            Span { start, end: start },
+            "no `main` function to run",
+        )]);
+    };
+    let mut out = Vec::new();
+    if let Some(&p) = main.params.first() {
+        let span = symbols[p as usize].span;
+        out.push(at(
+            "L075",
+            span,
+            "the compile program's `main` takes no parameters",
+        ));
+    }
+    if main.ret != Type::Nothing {
+        out.push(at("L075", main.span, "`main` must return `Nothing`"));
+    }
+    if main.effect != Effect::Writes(key.to_owned()) {
+        out.push(at(
+            "L025",
+            main.span,
+            "the compile program's `main` must be `writes build`",
+        ));
+    }
+    if !out.is_empty() {
+        return Err(out);
+    }
+    let find = |name: &str| {
+        symbols
+            .iter()
+            .position(|s| s.module == key && s.name == name)
+            .and_then(|i| SymbolId::try_from(i).ok())
+            .unwrap_or_default()
+    };
+    let (main, submit, job, profile) = (main.id, find("submit"), find("Job"), find("Profile"));
+    Ok(CompileProgram {
+        symbols: checked.symbols,
+        modules: checked.modules,
+        main,
+        submit,
+        job,
+        profile,
+    })
 }
