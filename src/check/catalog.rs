@@ -36,7 +36,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L015", "Import cycle"),
     (
         "L016",
-        "Module not found, bad module key, self-import, or a `PATH` outside the source root",
+        "Module not found, bad module key, self-import, a `PATH` outside the source root, or `build.lf` (the compile program) as a path or import",
     ),
     (
         "L017",

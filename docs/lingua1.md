@@ -257,7 +257,7 @@ url = "postgres://localhost/shop"
 allow_non_public = false
 ```
 
-**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order.
+**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order. `build.lf` at the root is the compile program, not a module: the root scan skips it, and an explicit `build.lf` path or `import ... from "build"` is `L016`.
 
 **Exports.** Every file-level type name, variant constructor, function name, and file-level `const` is exported. Resource names are not exports. `import db from "fulfillment"` is `L010`, and the help list omits `db`. Package-level lookup does not see resources, so `L069` does not consider them. Same-module effects still see the resource declared in that module. `provide` names are exported types of the module that contains the comptime block. There is no private. Importing a sum type also binds its constructors. Importing a constructor by itself is legal (`import half_up from "money"`). Importing both `Rounding` and `half_up` binds the same constructor once and is not a duplicate. Importing the same name twice is `L017`.
 
@@ -1310,7 +1310,7 @@ L031: match on Discount is missing a variant
 | `L013` | Duplicate binding, or a binding that shadows |
 | `L014` | `set` on a `let`, parameter, or pattern binding |
 | `L015` | Import cycle |
-| `L016` | Module not found, bad module key, self-import, or a `PATH` outside the source root |
+| `L016` | Module not found, bad module key, self-import, a `PATH` outside the source root, or `build.lf` (the compile program) as a path or import |
 | `L017` | Duplicate declaration, duplicate import, or clash with the prelude |
 | `L018` | Unreachable statement |
 | `L020` | Type mismatch that is not specifically narrowing |

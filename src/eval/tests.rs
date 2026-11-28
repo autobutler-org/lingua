@@ -621,3 +621,69 @@ const p = picky(2)
         ["L058: exception \"not one\" aborted the comptime evaluation of `p` at m.lf:8:3"]
     );
 }
+
+const SUBMITS: &str = "resource sink
+  fn submit(name: Text) -> Nothing
+    writes
+end resource sink
+
+fn build() -> Nothing
+  writes sink
+  example \"two\"
+    sink: [nothing, nothing]
+    -> nothing
+  end
+
+  for name in [\"debug\", \"release\"]
+    sink.submit(name)
+  end
+  return nothing
+end fn build
+";
+
+// Runs `build` in `source`, recording what its `submit` op receives
+fn compile(source: &str) -> Result<Vec<super::Value>, Box<Diagnostic>> {
+    let checked = crate::check::check_source("build", source).expect("the program checks");
+    let id = |name: &str, op: bool| {
+        let at = checked
+            .symbols
+            .iter()
+            .position(|s| {
+                s.name == name && op == matches!(s.kind, crate::tir::SymbolKind::ResourceOp { .. })
+            })
+            .unwrap_or_else(|| panic!("no `{name}`"));
+        crate::tir::SymbolId::try_from(at).unwrap()
+    };
+    super::run_compile_program(
+        &checked.symbols,
+        &checked.modules,
+        id("build", false),
+        id("submit", true),
+    )
+}
+
+#[test]
+fn a_compile_program_records_each_submission_in_order() {
+    assert_eq!(
+        compile(SUBMITS),
+        Ok(vec![
+            super::Value::Text("debug".into()),
+            super::Value::Text("release".into()),
+        ])
+    );
+}
+
+#[test]
+fn a_compile_program_exception_is_its_diagnostic() {
+    let source = SUBMITS
+        .replace("    -> nothing", "    -> exception \"boom\"")
+        .replace(
+            "    sink.submit(name)",
+            "    sink.submit(name)\n    fail \"boom\"",
+        );
+    let failed = compile(&source).expect_err("an exception");
+    assert_eq!(
+        format!("{}: {}", failed.code, failed.summary),
+        "L058: exception \"boom\" aborted the comptime evaluation of `build` at build.lf:15:5"
+    );
+}

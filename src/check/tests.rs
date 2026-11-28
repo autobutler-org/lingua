@@ -228,6 +228,24 @@ fn l016_bad_missing_and_self_imports_and_paths_outside_the_root() {
 }
 
 #[test]
+fn l016_build_lf_is_the_compile_program() {
+    let help = "build.lf is the compile program; `lingua build` runs it";
+    // The root scan skips it, so a bad `build.lf` breaks nothing
+    assert_eq!(
+        codes_of(&[("build.lf", "not lingua"), ("m.lf", "")]),
+        Vec::<&str>::new()
+    );
+    let root = package(&[("build.lf", "")]);
+    let d = diagnostics(check(&[root.join("build.lf")], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
+    assert_eq!(d[0].help.as_deref(), Some(help));
+    let root = package(&[("build.lf", ""), ("m.lf", "import b from \"build\"\n")]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
+    assert_eq!(d[0].help.as_deref(), Some(help));
+}
+
+#[test]
 fn l017_duplicates_and_prelude_clashes() {
     accepts(&with(CENTS, "  let c: Cents = 1"));
     rejects(&format!("{CENTS}{CENTS}"), "L017");
