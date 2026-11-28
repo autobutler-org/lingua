@@ -5,6 +5,10 @@ const one = unit()
 fn main() -> Nothing
   pure
 
+  let other = comptime unit()
+  const nine = area(unit()) * 3
   log("area {area(one)}")
+  log("area {area(other)}")
+  log("nine {nine}")
   return nothing
 end fn main
