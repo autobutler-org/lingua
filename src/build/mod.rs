@@ -24,7 +24,7 @@ use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
 use arch::amd64;
-pub use job::{Input, Job, Outcome, Profile, Stage};
+pub use job::{Input, Job, Outcome, Profile, Stage, compile_jobs};
 use link::elf;
 use lir::LirProgram;
 pub use runner::Runner;

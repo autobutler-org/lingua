@@ -41,6 +41,10 @@ flags for build:
   --serve             listen in this source root until `lingua build --stop`
   --stop              stop the runner listening in this source root
 
+In a source root with `build.lf`, `lingua build` (no path, or the root) checks and runs its
+`main` and builds each job it passes to `build.submit`; it takes no other path and no
+`--profile`. `lingua build FILE.lf` still builds that file alone.
+
 A build in a source root where `--serve` is listening submits its jobs there. With no
 runner, it builds in this process. A failed job does not stop the runner.
 
@@ -395,22 +399,28 @@ fn take_standing(
 }
 
 fn build_paths(paths: &[PathBuf], options: &Options, profiles: &[build::Profile]) -> ExitCode {
-    let profiles = if profiles.is_empty() {
-        vec![build::Profile::Debug]
-    } else {
-        profiles.to_vec()
+    let jobs = match build::compile_jobs(paths, options, profiles) {
+        Ok(Some(jobs)) => jobs,
+        Ok(None) => {
+            let profiles = if profiles.is_empty() {
+                &[build::Profile::Debug][..]
+            } else {
+                profiles
+            };
+            profiles
+                .iter()
+                .map(|profile| {
+                    build::Job::new(
+                        paths.to_vec(),
+                        options.clone(),
+                        *profile,
+                        profile.output_name(),
+                    )
+                })
+                .collect()
+        }
+        Err(err) => return build_error(err),
     };
-    let jobs: Vec<build::Job> = profiles
-        .iter()
-        .map(|profile| {
-            build::Job::new(
-                paths.to_vec(),
-                options.clone(),
-                *profile,
-                profile.output_name(),
-            )
-        })
-        .collect();
     let outputs: Vec<PathBuf> = jobs.iter().map(|job| job.output.clone()).collect();
     match take_standing(&jobs) {
         Ok(Some(outcomes)) => report_outcomes(&outputs, outcomes),
