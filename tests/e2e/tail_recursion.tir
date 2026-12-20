@@ -1,0 +1,71 @@
+(program
+  (main "main")
+  (module "tail_recursion" "tail_recursion.lf"
+    (functions
+      (fn "depth"
+        (params (param "n#42" int) (param "acc#43" int))
+        int
+        pure
+        (examples
+          (example "three levels" function
+            (inputs (input "n#42" (int 3 : int)) (input "acc#43" (int 0 : int)))
+            (value (int 3 : int))))
+        (statements
+          (if
+            (cmp eq (local "n#42" : int) (int 0 : int) : bool)
+            (then (return (local "acc#43" : int)))
+            (else))
+          (return
+            (call "depth"
+              (sub (local "n#42" : int) (int 1 : int) : int)
+              (add (local "acc#43" : int) (int 1 : int) : int)
+              :
+              int))))
+      (fn "count"
+        (params (param "n#44" int) (param "acc#45" int))
+        int
+        pure
+        (examples
+          (example "named arguments out of order" function
+            (inputs (input "n#44" (int 3 : int)) (input "acc#45" (int 0 : int)))
+            (value (int 3 : int))))
+        (statements
+          (if
+            (cmp eq (local "n#44" : int) (int 0 : int) : bool)
+            (then (return (local "acc#45" : int)))
+            (else))
+          (return
+            (let
+              (bindings
+                (binding "arg#46"
+                  (add (local "acc#45" : int) (int 1 : int) : int))
+                (binding "arg#47"
+                  (sub (local "n#44" : int) (int 1 : int) : int)))
+              (call "count" (local "arg#47" : int) (local "arg#46" : int) : int)
+              :
+              int))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (text "deep " : text)
+                (call "depth" (int 100000000 : int) (int 0 : int) : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "count " : text)
+                (call "count" (int 100000000 : int) (int 0 : int) : int)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

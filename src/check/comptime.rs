@@ -1,6 +1,6 @@
 //! Comptime roots (docs/lingua1.md, Compile-time execution, Examples): folding a `const`
 //! initializer, a bound, or a `comptime` expression on `crate::eval`, the bodies those roots
-//! call, and package examples. The splice step is empty until macros land.
+//! call, and package examples. Splicing a macro call is `splice.rs`.
 
 use super::body::FnCx;
 use super::decl::{Checker, Item, find_word};
@@ -48,7 +48,9 @@ impl Checker<'_> {
     /// quietly when it calls a function whose check already failed.
     pub(super) fn fold(&mut self, m: usize, root: &TirExpr, what: &str) -> Option<TirExpr> {
         let v = self.eval_root(m, Root::Expr(root), what)?;
-        Some(self.reify(&v, &root.ty, root.span))
+        let value = self.reify(&v, &root.ty, root.span);
+        self.folded.push((m, root.span, value.clone()));
+        Some(value)
     }
 
     /// Evaluates the comptime root `root` in module `m` to a value; see [`Self::fold`].
@@ -104,7 +106,8 @@ impl Checker<'_> {
     fn reify(&self, v: &Value, ty: &Type, span: Span) -> TirExpr {
         let kind = match v {
             Value::Int(n) => TirKind::Int(*n),
-            Value::Type(record) => TirKind::TypeValue(record.as_ref().clone()),
+            Value::Type(generated) => TirKind::TypeValue(generated.as_ref().clone()),
+            Value::Expr(ast) => TirKind::Quote(Box::new(ast.0.as_ref().clone()), Vec::new()),
             Value::Text(t) => TirKind::Text(t.to_string()),
             Value::Bool(b) => TirKind::Bool(*b),
             Value::Nothing => TirKind::Nothing,

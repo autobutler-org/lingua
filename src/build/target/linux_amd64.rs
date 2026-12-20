@@ -1,10 +1,11 @@
-//! linux/amd64 process entry, the fault stub, and raw system-call shims, written as `Prog`
-//! lists (docs/build.md, Per-target layer).
+//! linux/amd64 process entry, the fault stub, the raw system-call shims, and the C shims for
+//! `--dynamic`, written as `Prog` lists (docs/build.md, Per-target layer).
 
 use crate::build::arch::amd64::{
-    ADDQ, ANDQ, AX, CMPQ, CX, DI, DX, JCS, JEQ, LEAQ, MOVQ, R8, R9, R10, SI, SP, SUBQ, SYSCALL,
-    TESTQ,
+    ADDQ, ANDQ, AX, BX, CMPQ, CX, DI, DX, JCS, JEQ, JNE, LEAQ, MOVQ, R8, R9, R10, SHLQ, SHRQ, SI,
+    SP, SUBQ, SYSCALL, TESTQ,
 };
+use crate::build::link::slot;
 use crate::build::lir::{RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, LABEL, Prog, RET, TEXT};
 use crate::build::runtime::OOM;
@@ -178,6 +179,124 @@ pub fn shims() -> Vec<Vec<Prog>> {
             SYS_SCHED_GETAFFINITY,
             &[imm(0), imm(AFFINITY_BYTES), sp(8)],
             Some(16),
+        ),
+    ]
+}
+
+/// The `libc.so.6` functions the C shims call, one import slot ([`slot`]) each.
+pub const IMPORTS: [&str; 7] = [
+    "write",
+    "_exit",
+    "mmap",
+    "clock_gettime",
+    "getpid",
+    "gettid",
+    "sched_getaffinity",
+];
+
+// A C shim: Lingua arguments at 8+8i(SP) into the C argument registers, `SP` saved in BX
+// (callee-saved in C, scratch in Lingua) and aligned to 16 for the C ABI, a call through
+// `symbol`'s import slot, and `SP` restored. `tail` adapts the result in AX and returns.
+fn c_shim(name: &str, symbol: &str, args: &[Addr], tail: Vec<Prog>) -> Vec<Prog> {
+    let registers = [DI, SI, DX, CX, R8, R9];
+    let mut out = vec![Prog::new(TEXT, Addr::sym(name), Addr::None)];
+    out.extend(
+        args.iter()
+            .zip(registers)
+            .map(|(arg, r)| mov(arg.clone(), reg(r))),
+    );
+    out.extend([
+        mov(reg(SP), reg(BX)),
+        op(ANDQ, Addr::Imm(-16), reg(SP)),
+        mov(Addr::sym(&slot(symbol)), reg(AX)),
+        op(CALL, Addr::None, reg(AX)),
+        mov(reg(BX), reg(SP)),
+    ]);
+    out.extend(tail);
+    out
+}
+
+fn ret() -> Prog {
+    op(RET, Addr::None, Addr::None)
+}
+
+// Stores AX in the result slot and returns
+fn result(slot: i32) -> Vec<Prog> {
+    vec![mov(reg(AX), sp(slot)), ret()]
+}
+
+// A C `int` in EAX, zero-extended into AX: the upper half is undefined after the call
+fn zero_extend_int() -> Vec<Prog> {
+    vec![
+        mov(Addr::Imm(32), reg(CX)),
+        op(SHLQ, reg(CX), reg(AX)),
+        op(SHRQ, reg(CX), reg(AX)),
+    ]
+}
+
+/// The C shims for `--dynamic`: the raw shims' contract, through `libc.so.6`. libc's `-1`
+/// becomes the raw shims' failure value. `write`'s `-1` reads as an error other than `EINTR`,
+/// which the kernel does not return to a program with no signal handlers.
+#[must_use]
+pub fn c_shims() -> Vec<Vec<Prog>> {
+    let imm = Addr::Imm;
+    // MAP_FAILED (-1) is 0
+    let mmap = vec![
+        op(CMPQ, reg(AX), imm(-1)),
+        Prog::new(JNE, Addr::None, Addr::Label(0)),
+        mov(imm(0), reg(AX)),
+        Prog::new(LABEL, Addr::Label(0), Addr::None),
+        mov(reg(AX), sp(16)),
+        ret(),
+    ];
+    // sched_getaffinity returns 0 and zero-fills the rest of the mask, so success is every byte
+    let mut affinity = zero_extend_int();
+    affinity.extend([
+        op(TESTQ, reg(AX), reg(AX)),
+        Prog::new(JNE, Addr::None, Addr::Label(0)),
+        mov(imm(AFFINITY_BYTES), reg(AX)),
+        mov(reg(AX), sp(16)),
+        ret(),
+        Prog::new(LABEL, Addr::Label(0), Addr::None),
+        mov(imm(-1), reg(AX)),
+        mov(reg(AX), sp(16)),
+        ret(),
+    ]);
+    let pid = || [zero_extend_int(), result(8)].concat();
+    vec![
+        c_shim(
+            "rt.sys_write",
+            "write",
+            &[sp(8), sp(16), sp(24)],
+            result(32),
+        ),
+        c_shim("rt.sys_exit", "_exit", &[sp(8)], vec![ret()]),
+        c_shim(
+            "rt.sys_mmap",
+            "mmap",
+            &[
+                imm(0),
+                sp(8),
+                imm(PROT_READ_WRITE),
+                imm(MAP_PRIVATE_ANONYMOUS),
+                imm(-1),
+                imm(0),
+            ],
+            mmap,
+        ),
+        c_shim(
+            "rt.sys_clock",
+            "clock_gettime",
+            &[imm(CLOCK_REALTIME), sp(8)],
+            vec![ret()],
+        ),
+        c_shim("rt.sys_getpid", "getpid", &[], pid()),
+        c_shim("rt.sys_gettid", "gettid", &[], pid()),
+        c_shim(
+            "rt.sys_getaffinity",
+            "sched_getaffinity",
+            &[imm(0), imm(AFFINITY_BYTES), sp(8)],
+            affinity,
         ),
     ]
 }

@@ -10,8 +10,8 @@ use lingua::build;
 #[test]
 fn every_case_builds() {
     for case in support::cases::all() {
-        let image =
-            build::build_tir(&case.program).unwrap_or_else(|err| panic!("{}: {err:?}", case.name));
+        let image = build::build_tir(&case.program, build::Link::Static)
+            .unwrap_or_else(|err| panic!("{}: {err:?}", case.name));
         assert_eq!(&image[..4], b"\x7fELF", "{}", case.name);
     }
 }
@@ -26,7 +26,7 @@ fn every_case_runs_natively() {
     std::fs::create_dir_all(&root).unwrap();
     let mut failures = Vec::new();
     for case in support::cases::all() {
-        let image = build::build_tir(&case.program).unwrap();
+        let image = build::build_tir(&case.program, build::Link::Static).unwrap();
         let dir = root.join(case.name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

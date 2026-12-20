@@ -31,10 +31,15 @@ const FUEL: u64 = 100_000;
 // `L047` while holding little; count live bytes (drop of `Rc`s) if a real example trips it.
 const HEAP: usize = 64 << 20;
 /// Nested user calls per example, reported as `L047`. Fuel alone would allow about 33 000.
+/// wasm32 has no thread to give the interpreter a 256 MiB stack, so the cap stays inside a
+/// browser call stack. `factorial(20)` fits; a deeper recursion is `L047`.
+#[cfg(target_arch = "wasm32")]
+const DEPTH: usize = 256;
 // ponytail: a fixed cap instead of a stack probe; raise it with `STACK` if examples recurse
 // deeper.
+#[cfg(not(target_arch = "wasm32"))]
 const DEPTH: usize = 10_000;
-/// The runner's thread stack, sized so `DEPTH` nested calls fit.
+/// The runner's thread stack, sized so `DEPTH` nested calls fit. Unused on wasm32.
 const STACK: usize = 256 << 20;
 
 /// A runtime value. The checker turns a folded comptime value back into literal TIR.
@@ -48,7 +53,20 @@ pub(crate) enum Value {
     Record(SymbolId, Rc<[Value]>),
     Variant(SymbolId, Option<Rc<Value>>),
     /// A comptime `Type`.
-    Type(Rc<crate::provider::Record>),
+    Type(Rc<crate::provider::Generated>),
+    /// A comptime `Expr`: a quoted tree, `unquote` already applied.
+    Expr(Ast),
+}
+
+/// A quoted tree. Equality is structural over the tree as source, so spans and layout do
+/// not count (lingua1.md, Typed IR: `Expr` equality is not the user `==`).
+#[derive(Debug, Clone)]
+pub(crate) struct Ast(pub Rc<crate::ast::QuoteBody>);
+
+impl PartialEq for Ast {
+    fn eq(&self, other: &Self) -> bool {
+        crate::ast::print::quote_body(&self.0) == crate::ast::print::quote_body(&other.0)
+    }
 }
 
 /// Where a node is: a module index and a span in its source.
@@ -78,6 +96,8 @@ enum Stop {
     Depth(At),
     /// `L047` with its summary.
     Limit(At, String),
+    /// `L064`: a statement filled an `unquote` hole in expression position.
+    Splice(At),
     /// A call of a function this run was not given: unchecked, or skipped because its check
     /// had a diagnostic.
     Missing(SymbolId),
@@ -113,6 +133,9 @@ struct Machine<'a> {
     depth: usize,
     script: VecDeque<Value>,
     logs: Vec<String>,
+    /// The submit op and the values it received, in order. A call of that op records its
+    /// argument instead of popping a script.
+    sink: Option<(SymbolId, Vec<Value>)>,
     /// The module whose code is running.
     module: usize,
     /// The last expression entered, which a statement or back-edge out of fuel points at.
@@ -153,6 +176,7 @@ impl<'a> Machine<'a> {
             depth: 0,
             script: VecDeque::new(),
             logs: Vec::new(),
+            sink: None,
             module: 0,
             last: NOWHERE,
         }
@@ -363,8 +387,13 @@ impl<'a> Machine<'a> {
             TirKind::IntAtLeast(source, lo) => self.int_in(e.span, source, *lo, i64::MAX, env),
             TirKind::ClockNow => self.pop(e.span, "clock"),
             TirKind::ResourceCall(op, args) => {
-                for a in args {
-                    self.eval(a, env)?;
+                let values = args
+                    .iter()
+                    .map(|a| self.eval(a, env))
+                    .collect::<Eval<Vec<_>>>()?;
+                if let Some((_, submitted)) = self.sink.as_mut().filter(|(sink, _)| sink == op) {
+                    submitted.extend(values);
+                    return Ok(Value::Nothing);
                 }
                 let resource = match self.symbols.get(*op as usize).map(|s| &s.kind) {
                     Some(SymbolKind::ResourceOp { resource }) => *resource,
@@ -390,6 +419,23 @@ impl<'a> Machine<'a> {
                 self.fs_read(e.span, &path)
             }
             TirKind::TypeValue(record) => Ok(Value::Type(Rc::new(record.clone()))),
+            TirKind::Quote(template, holes) => {
+                let values = holes
+                    .iter()
+                    .map(|h| match self.eval(h, env)? {
+                        Value::Expr(ast) => Ok(ast.0),
+                        v => Err(internal(&format!("`unquote` of {v:?}"))),
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                let mut body = template.as_ref().clone();
+                if !values.is_empty() {
+                    let values: Vec<&crate::ast::QuoteBody> =
+                        values.iter().map(Rc::as_ref).collect();
+                    crate::ast::quote::fill(&mut body, &values)
+                        .map_err(|_| Stop::Splice(self.at(e.span)))?;
+                }
+                Ok(Value::Expr(Ast(Rc::new(body))))
+            }
             TirKind::CatalogColumns(_) => {
                 Err(internal("a comptime-only operation reached an example"))
             }
@@ -421,21 +467,25 @@ impl<'a> Machine<'a> {
         self.variant(span, prelude::ERR, Some(error))
     }
 
-    // `record_from_columns(columns)`; a bad list is the prelude's `fail`
-    fn record_from_columns(&self, span: Span, columns: &[Value]) -> Eval<Value> {
-        let pairs = columns
+    // `record_from_columns`, `record_from_fields`, or `sum_from_variants` of `items`, a list
+    // of a two-text prelude product; a bad list is the prelude's `fail`
+    fn build_type(
+        &self,
+        span: Span,
+        items: &[Value],
+        build: fn(&[(String, String)]) -> crate::provider::Built,
+    ) -> Eval<Value> {
+        let pairs = items
             .iter()
             .map(|c| match c {
                 Value::Record(_, f) => match &f[..] {
-                    [Value::Text(name), Value::Text(sql)] => {
-                        Ok((name.to_string(), sql.to_string()))
-                    }
-                    _ => Err(internal("a `Column` without two texts")),
+                    [Value::Text(a), Value::Text(b)] => Ok((a.to_string(), b.to_string())),
+                    _ => Err(internal("a builder item without two texts")),
                 },
-                v => Err(internal(&format!("expected a `Column`, found {v:?}"))),
+                v => Err(internal(&format!("expected a builder item, found {v:?}"))),
             })
             .collect::<Eval<Vec<_>>>()?;
-        crate::provider::record_from_columns(&pairs)
+        build(&pairs)
             .map(|r| Value::Type(Rc::new(r)))
             .map_err(|message| Stop::Exception {
                 message: message.to_owned(),
@@ -523,7 +573,15 @@ impl<'a> Machine<'a> {
             prelude::LENGTH => Ok(Value::Int(
                 i64::try_from(list(arg(0)?)?.len()).unwrap_or(i64::MAX),
             )),
-            prelude::RECORD_FROM_COLUMNS => self.record_from_columns(span, &list(arg(0)?)?),
+            prelude::RECORD_FROM_COLUMNS => {
+                self.build_type(span, &list(arg(0)?)?, crate::provider::record_from_columns)
+            }
+            prelude::RECORD_FROM_FIELDS => {
+                self.build_type(span, &list(arg(0)?)?, crate::provider::record_from_fields)
+            }
+            prelude::SUM_FROM_VARIANTS => {
+                self.build_type(span, &list(arg(0)?)?, crate::provider::sum_from_variants)
+            }
             _ => self.call_fn(span, id, args),
         }
     }
@@ -691,7 +749,18 @@ impl<'a> Machine<'a> {
             Value::Record(id, fields) => format!("{}({})", name(*id), all(fields)),
             Value::Variant(id, None) => name(*id).to_owned(),
             Value::Variant(id, Some(p)) => format!("{}({})", name(*id), self.render(p)),
-            Value::Type(record) => format!("type with {} fields", record.fields.len()),
+            Value::Type(generated) => match generated.as_ref() {
+                crate::provider::Generated::Record(fields) => {
+                    format!("type with {} fields", fields.len())
+                }
+                crate::provider::Generated::Sum(variants) => {
+                    format!("type with {} variants", variants.len())
+                }
+            },
+            Value::Expr(ast) => crate::ast::quote::clean(&format!(
+                "quote({})",
+                crate::ast::print::quote_body(&ast.0)
+            )),
         }
     }
 }
@@ -755,7 +824,7 @@ fn snippet(source: &str, span: Span) -> String {
 }
 
 // A text value as a Lingua literal
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::from('"');
     for c in text.chars() {
         match c {
@@ -948,6 +1017,35 @@ impl Machine<'_> {
         self.call_fn(f.span, f.id, args)
     }
 
+    // The diagnostic for a comptime root, `what`, that stopped at `at`
+    fn comptime_failed(&self, what: &str, at: At, stop: Stop) -> Diagnostic {
+        match stop {
+            Stop::Exception {
+                message,
+                at: raised,
+            } => {
+                let summary = format!(
+                    "exception \"{message}\" aborted the comptime evaluation of {what} at {}",
+                    self.place(raised)
+                );
+                self.diagnostic("L058", at, summary)
+            }
+            Stop::Heap(at) => self.diagnostic(
+                "L047",
+                at,
+                format!("the comptime evaluation of {what} exceeded the 64 MiB heap limit"),
+            ),
+            Stop::Depth(at) => self.diagnostic(
+                "L047",
+                at,
+                format!(
+                    "the comptime evaluation of {what} exceeded the call depth limit of {DEPTH}"
+                ),
+            ),
+            stop => self.stopped(what, at, stop),
+        }
+    }
+
     // A fault, an exhausted script, a limit, or a bug, as the example's diagnostic
     fn stopped(&self, label: &str, arrow: At, stop: Stop) -> Diagnostic {
         match stop {
@@ -971,6 +1069,11 @@ impl Machine<'_> {
                 format!("example \"{label}\" exceeded the call depth limit of {DEPTH}"),
             ),
             Stop::Limit(at, summary) => self.diagnostic("L047", at, summary),
+            Stop::Splice(at) => self.diagnostic(
+                "L064",
+                at,
+                "the splice is not a node the grammar can parse: an `unquote` in expression position holds a statement".into(),
+            ),
             Stop::Exception { .. } | Stop::Return(_) | Stop::Missing(_) => self.diagnostic(
                 crate::check::NOT_YET,
                 arrow,
@@ -1064,79 +1167,125 @@ pub(crate) fn fold(
             span,
         ),
     };
-    let at = machine.at(span);
-    let failed = match ran {
-        Ok(v) => return Ok(v),
-        Err(Stop::Missing(id)) => return Err(Unfolded::Missing(id)),
-        Err(Stop::Exception {
-            message,
-            at: raised,
-        }) => {
-            let summary = format!(
-                "exception \"{message}\" aborted the comptime evaluation of {what} at {}",
-                machine.place(raised)
-            );
-            machine.diagnostic("L058", at, summary)
+    match ran {
+        Ok(v) => Ok(v),
+        Err(Stop::Missing(id)) => Err(Unfolded::Missing(id)),
+        Err(stop) => Err(Unfolded::Failed(Box::new(machine.comptime_failed(
+            what,
+            machine.at(span),
+            stop,
+        )))),
+    }
+}
+
+/// Runs the function `entry` with no arguments as a comptime root with fuel `100_000`,
+/// recording each argument passed to the resource op `submit`. Call it from [`on_big_stack`].
+///
+/// # Errors
+/// The entry's fault, exception, or limit, as [`fold`] reports them.
+pub(crate) fn run_compile_program(
+    symbols: &[Symbol],
+    modules: &[TirModule],
+    entry: SymbolId,
+    submit: SymbolId,
+) -> Result<Vec<Value>, Box<Diagnostic>> {
+    let mut machine = Machine::new(symbols, modules, &HashSet::new());
+    let (m, span) = machine
+        .functions
+        .get(&entry)
+        .map_or((0, NOWHERE), |&(m, f)| (m, f.span));
+    machine.reset(m, FUEL);
+    machine.sink = Some((submit, Vec::new()));
+    match machine.call_fn(span, entry, Vec::new()) {
+        Ok(_) => Ok(machine
+            .sink
+            .take()
+            .map_or_default(|(_, submitted)| submitted)),
+        Err(stop) => {
+            let what = format!("`{}`", symbols[entry as usize].name);
+            Err(Box::new(machine.comptime_failed(
+                &what,
+                machine.at(span),
+                stop,
+            )))
         }
-        Err(Stop::Heap(at)) => machine.diagnostic(
-            "L047",
-            at,
-            format!("the comptime evaluation of {what} exceeded the 64 MiB heap limit"),
-        ),
-        Err(Stop::Depth(at)) => machine.diagnostic(
-            "L047",
-            at,
-            format!("the comptime evaluation of {what} exceeded the call depth limit of {DEPTH}"),
-        ),
-        Err(stop) => machine.stopped(what, at, stop),
-    };
-    Err(Unfolded::Failed(Box::new(failed)))
+    }
 }
 
 /// Runs `f` on a thread with a stack deep enough for the interpreter's `DEPTH` nested calls.
+/// wasm32 has no such thread, so `f` runs on the caller.
 pub(crate) fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(STACK)
-            .spawn_scoped(scope, f)
-            .expect("the interpreter's thread starts")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = STACK;
+        f()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(scope, f)
+                .expect("the interpreter's thread starts")
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
 }
 
 /// Runs `main` with no arguments on the interpreter with `fuel` steps, and returns what the
-/// native binary would write to stderr; `None` when `main` takes a `Process`.
-#[cfg(test)]
+/// native binary would write to stderr; `None` when `main` takes parameters.
 pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
-    let run = || {
-        let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
-        let &(m, f) = machine.functions.get(&program.main)?;
-        if !f.params.is_empty() {
-            return None;
+    on_big_stack(|| interpret_main(program, fuel))
+}
+
+/// `50_000_000`, matching the `100_000` spelling in the `L042` catalog line.
+fn fuel_digits(fuel: u64) -> String {
+    let raw = fuel.to_string();
+    let mut out = String::new();
+    for (index, ch) in raw.chars().enumerate() {
+        if index > 0 && (raw.len() - index).is_multiple_of(3) {
+            out.push('_');
         }
-        machine.reset(m, fuel);
-        let result = machine.call_fn(f.span, f.id, Vec::new());
-        let module = |at: At| &program.modules[at.module];
-        let tail = match result {
-            Ok(_) => String::new(),
-            Err(Stop::Exception { message, at }) => {
-                crate::report::exception(&message, &module(at).path, &module(at).source, at.span)
+        out.push(ch);
+    }
+    out
+}
+
+fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
+    let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
+    let &(m, f) = machine.functions.get(&program.main)?;
+    if !f.params.is_empty() {
+        return None;
+    }
+    machine.reset(m, fuel);
+    let result = machine.call_fn(f.span, f.id, Vec::new());
+    let module = |at: At| &program.modules[at.module];
+    let tail = match result {
+        Ok(_) => String::new(),
+        Err(Stop::Exception { message, at }) => {
+            crate::report::exception(&message, &module(at).path, &module(at).source, at.span)
+        }
+        Err(Stop::Fault { code, at }) => {
+            let file = module(at);
+            if code == "L042" {
+                // Examples and comptime roots use the catalog's 100_000. `main` is given
+                // its own budget, and the native binary has none.
+                let header = format!("fault L042: fuel exceeded ({} steps)", fuel_digits(fuel));
+                crate::report::block(
+                    &header,
+                    &file.path,
+                    Some((at.span, crate::report::line_of(&file.source, at.span))),
+                    Some(
+                        "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap",
+                    ),
+                )
+            } else {
+                crate::report::fault(code, &file.path, &file.source, Some(at.span))
             }
-            Err(Stop::Fault { code, at }) => {
-                crate::report::fault(code, &module(at).path, &module(at).source, Some(at.span))
-            }
-            Err(stop) => format!("{stop:?}\n"),
-        };
-        let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
-        Some(logs + &tail)
+        }
+        Err(stop) => format!("{stop:?}\n"),
     };
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(STACK)
-            .spawn_scoped(scope, run)
-            .unwrap()
-            .join()
-            .unwrap()
-    })
+    let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
+    Some(logs + &tail)
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Diagnostic, Error, Options, check, link};
+use super::{Diagnostic, Error, Options, check, compile_program, link};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -225,6 +225,119 @@ fn l016_bad_missing_and_self_imports_and_paths_outside_the_root() {
             .unwrap()
             .starts_with("the source root is ")
     );
+}
+
+#[test]
+fn l016_build_lf_is_the_compile_program() {
+    let help = "build.lf is the compile program; `lingua build` runs it";
+    let root = package(&[("build.lf", "")]);
+    let d = diagnostics(check(&[root.join("build.lf")], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
+    assert_eq!(d[0].help.as_deref(), Some(help));
+    let root = package(&[
+        ("build.lf", &compile("fn main() -> Nothing\n  writes build")),
+        ("m.lf", "import b from \"build\"\n"),
+    ]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L016"]);
+    assert_eq!(d[0].help.as_deref(), Some(help));
+}
+
+// A `build.lf` whose `main` starts with `head`, its signature and effect, and submits one job
+fn compile(head: &str) -> String {
+    format!(
+        "{head}\n\n  build.submit(Job([\"main.lf\"], Release, \"app\"))\n  return nothing\nend fn main\n"
+    )
+}
+
+const ENTRY: &str = "fn main() -> Nothing\n  writes build";
+
+#[test]
+fn the_compile_program_checks_clean_and_the_root_still_builds() {
+    let files = [("build.lf", compile(ENTRY)), ("main.lf", main(""))];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    assert_eq!(codes_of(&files), Vec::<&str>::new());
+    // Checked, not linked: its `main` is not a second `main`, and `build.submit` is not `L072`
+    assert_eq!(build_codes(&files), Vec::<&str>::new());
+    let program = compile_program(&[package(&files)], &Options::default())
+        .unwrap()
+        .expect("the root has a build.lf");
+    let symbol = |id: u32| {
+        let s = &program.symbols[id as usize];
+        (s.name.as_str(), s.module.as_str())
+    };
+    assert_eq!(symbol(program.main), ("main", "build"));
+    assert_eq!(symbol(program.submit), ("submit", "build"));
+    assert_eq!(symbol(program.job), ("Job", "build"));
+    assert_eq!(symbol(program.profile), ("Profile", "build"));
+    // No build.lf, or a path that is not the root: nothing to check
+    let root = package(&files[1..]);
+    assert!(
+        compile_program(&[root], &Options::default())
+            .unwrap()
+            .is_none()
+    );
+    let root = package(&files);
+    assert!(
+        compile_program(&[root.join("main.lf")], &Options::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_compile_program_entry_rules() {
+    let program = |text: &str| codes_of(&[("build.lf", text), ("main.lf", &main(""))]);
+    assert_eq!(
+        program(&compile("fn main(n: Int) -> Nothing\n  writes build")),
+        ["L075"]
+    );
+    assert_eq!(
+        program(&compile(
+            "fn main(process: Process) -> Nothing\n  writes build"
+        )),
+        ["L075"]
+    );
+    assert_eq!(
+        program(
+            "fn main() -> Int\n  writes build\n\n  build.submit(Job([], Debug, \"app\"))\n  return 1\nend fn main\n"
+        ),
+        ["L075"]
+    );
+    assert_eq!(
+        program("fn main() -> Nothing\n  pure\n\n  return nothing\nend fn main\n"),
+        ["L025"]
+    );
+    assert_eq!(program("type A = Int\n"), ["L074"]);
+    // Two `main`s in one file are two declarations of one name
+    assert_eq!(
+        program(&format!("{}\n{}", compile(ENTRY), compile(ENTRY))),
+        ["L017"]
+    );
+}
+
+#[test]
+fn build_is_declared_only_in_the_compile_program() {
+    let submit = "fn main() -> Nothing\n  writes build\n\n  return nothing\nend fn main\n";
+    assert_eq!(codes_of(&[("m.lf", submit)]), ["L011"]);
+    assert_eq!(
+        codes_of(&[("build.lf", &compile(ENTRY)), ("m.lf", submit)]),
+        ["L011"]
+    );
+}
+
+#[test]
+fn a_diagnostic_in_the_compile_program_fails_the_root() {
+    let root = package(&[("build.lf", "not lingua"), ("m.lf", "")]);
+    let d = diagnostics(check(std::slice::from_ref(&root), &Options::default()).map(|_| ()));
+    assert_ne!(d, []);
+    assert!(d.iter().all(|d| d.path == "build.lf"), "{d:?}");
+    assert!(matches!(
+        link(std::slice::from_ref(&root), &Options::default()),
+        Err(Error::Diagnostics(_))
+    ));
+    // Naming a module checks only that module
+    assert!(check(&[root.join("m.lf")], &Options::default()).is_ok());
 }
 
 #[test]
@@ -573,6 +686,24 @@ fn consts_and_comptime_fold() {
     );
     // The declared type checks the initializer
     rejects("const t: Text = 1\n", "L020");
+}
+
+#[test]
+fn a_body_folds_a_call_into_an_earlier_module() {
+    // `a` is checked first, so its bodies are done before `b`'s `main` folds `double`
+    let body = "  const six = double(3)\n  let x = comptime double(4)\n  log(\"{six} {x}\")";
+    let root = package(&[
+        ("a.lf", DOUBLE),
+        (
+            "b.lf",
+            &format!("import double from \"a\"\n\n{}", main(body)),
+        ),
+    ]);
+    let program = link(&[root], &Options::default()).unwrap();
+    let dump = crate::tir::dump(&program);
+    let main_fn = &dump[dump.find("(fn \"main\"").unwrap()..];
+    assert!(main_fn.contains("(let \"x\" (int 8 : int))"), "{main_fn}");
+    assert!(main_fn.contains("(log"), "{main_fn}");
 }
 
 #[test]
@@ -984,4 +1115,391 @@ fn the_cache_policy() {
     std::fs::write(root.join("m.lf"), failing).unwrap();
     assert_eq!(check_with(&root, super::Cache::Refresh), ["L058"]);
     assert_eq!(cache_of(&root, "m").as_deref(), Some(expanded));
+}
+
+// ---- `sum_from_variants` and `record_from_fields`
+
+// `type Name` built by `builder` over `items` (the list's elements, comma-separated)
+fn built(name: &str, builder: &str, items: &str) -> String {
+    format!(
+        "type {name}\n  pure\n  comptime\n    return {builder}([{items}])\n  end\nend type {name}\n\n"
+    )
+}
+
+fn variant(name: &str, payload: &str) -> String {
+    format!("SumVariant(name: \"{name}\", payload: \"{payload}\")")
+}
+
+fn field(name: &str, type_text: &str) -> String {
+    format!("RecordField(name: \"{name}\", type_text: \"{type_text}\")")
+}
+
+fn promo() -> String {
+    let variants = [
+        variant("NoPromo", ""),
+        variant("PercentOff", "Int in 1 through 100"),
+        variant("AmountOff", "Cents"),
+    ];
+    built("Promo", "sum_from_variants", &variants.join(", "))
+}
+
+fn offer() -> String {
+    let fields = [
+        field("id", "Int"),
+        field("price", "Cents"),
+        field("quantity", "Int in 1 through 100"),
+        field("promo", "Promo"),
+    ];
+    built("Offer", "record_from_fields", &fields.join(", "))
+}
+
+const OFF: &str = "fn off(p: Promo) -> Text\n  pure\n  example \"none\"\n    p: NoPromo\n    -> \"none\"\n  end\n  example \"percent\"\n    p: PercentOff(5)\n    -> \"5%\"\n  end\n\n  return match p\n    NoPromo -> \"none\"\n    PercentOff(n) -> \"{n}%\"\n    AmountOff(c) -> \"{c}\"\n  end\nend fn off\n";
+
+#[test]
+fn the_promo_and_offer_fixtures_are_an_ordinary_sum_and_product() {
+    let promo_lf = format!("import Cents from \"money\"\n\n{}{}{OFF}", promo(), offer());
+    let importer = "import Offer, Promo from \"promo\"\n\nfn label(o: Offer) -> Text\n  pure\n  example \"amount\"\n    o: Offer(id: 1, price: 50, quantity: 2, promo: AmountOff(7))\n    -> \"2 x 50 less 7\"\n  end\n\n  let off = match o.promo\n    NoPromo -> \"0\"\n    PercentOff(n) -> \"{n}%\"\n    AmountOff(c) -> \"{c}\"\n  end\n  return \"{o.quantity} x {o.price} less {off}\"\nend fn label\n";
+    let root = package(&[
+        ("money.lf", CENTS),
+        ("promo.lf", &promo_lf),
+        ("use.lf", importer),
+    ]);
+    assert_eq!(check_with(&root, super::Cache::Default), Vec::<&str>::new());
+    assert_eq!(
+        cache_of(&root, "promo").as_deref(),
+        Some(
+            "type Promo\n  NoPromo\n  PercentOff(Int in 1 through 100)\n  AmountOff(Cents)\nend type Promo\n\ntype Offer\n  id: Int\n  price: Cents\n  quantity: Int in 1 through 100\n  promo: Promo\nend type Offer\n"
+        )
+    );
+    // The same from the cache, without running a body
+    assert_eq!(check_with(&root, super::Cache::Offline), Vec::<&str>::new());
+    // A match missing a generated variant is the usual `L030`
+    let partial = "import Promo from \"promo\"\n\nfn f(p: Promo) -> Int\n  pure\n  example \"e\"\n    p: NoPromo\n    -> 0\n  end\n\n  return match p\n    NoPromo -> 0\n    PercentOff(_) -> 1\n  end\nend fn f\n";
+    std::fs::write(root.join("use.lf"), partial).unwrap();
+    let missing = check_with(&root, super::Cache::Default);
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_ne!(missing[0], "L011");
+}
+
+#[test]
+fn the_builders_fail_with_l058_and_the_spec_messages() {
+    let cases = [
+        ("sum_from_variants", String::new(), "no variants"),
+        ("sum_from_variants", variant("Ok", ""), "bad variant name"),
+        (
+            "sum_from_variants",
+            format!("{}, {}", variant("A", ""), variant("A", "Int")),
+            "duplicate variant",
+        ),
+        (
+            "sum_from_variants",
+            variant("A", "Int Int"),
+            "bad payload type",
+        ),
+        ("record_from_fields", String::new(), "no fields"),
+        ("record_from_fields", field("end", "Int"), "bad field name"),
+        (
+            "record_from_fields",
+            format!("{}, {}", field("a", "Int"), field("a", "Text")),
+            "duplicate field",
+        ),
+        ("record_from_fields", field("a", ""), "bad field type"),
+        ("record_from_fields", field("a", "List<"), "bad field type"),
+    ];
+    for (builder, items, message) in cases {
+        let root = package(&[("m.lf", &built("T", builder, &items))]);
+        let Err(Error::Diagnostics(d)) = check(std::slice::from_ref(&root), &Options::default())
+        else {
+            panic!("{items} checked clean")
+        };
+        assert_eq!(
+            d.iter().map(|d| d.code).collect::<Vec<_>>(),
+            ["L058"],
+            "{items}"
+        );
+        assert!(
+            d[0].summary.contains(&format!("\"{message}\"")),
+            "{}",
+            d[0].summary
+        );
+        assert_eq!(cache_of(&root, "m"), None);
+    }
+}
+
+// The one diagnostic of `source`, which must point at `type T`'s name on line 1
+#[track_caller]
+fn at_the_generated_name(source: &str, code: &str) {
+    let root = package(&[("m.lf", source)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(
+        d.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [code],
+        "{source}"
+    );
+    let text = d[0].to_string();
+    assert!(text.contains("m.lf:1:6\n"), "{text}");
+}
+
+#[test]
+fn type_text_resolves_in_the_module_at_the_generated_name() {
+    // The code of the same text in a written field. A file-level bound has no runtime
+    // local, so a bound that does not fold is `L025` or `L076` here, not `L060`
+    let rest = "fn f() -> Int\n  pure\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n\nfn now() -> Int\n  reads clock\n  example \"e\"\n    clock: [1]\n    -> 1\n  end\n\n  let t = clock.now()\n  return t\nend fn now\n";
+    for (text, code) in [
+        ("Centz", "L011"),
+        ("List<Centz>", "L011"),
+        ("f", "L020"),
+        ("Int at least now()", "L025"),
+        ("Int in 1 through 1 / 0", "L076"),
+    ] {
+        rejects(&format!("type T\n  x: {text}\nend type T\n\n{rest}"), code);
+        at_the_generated_name(
+            &format!(
+                "{}{rest}",
+                built("T", "record_from_fields", &field("x", text))
+            ),
+            code,
+        );
+        at_the_generated_name(
+            &format!(
+                "{}{rest}",
+                built("T", "sum_from_variants", &variant("X", text))
+            ),
+            code,
+        );
+    }
+    // A bound folds in the module: consts, functions
+    accepts(&format!(
+        "const top = 9\n\n{}",
+        built(
+            "T",
+            "record_from_fields",
+            &field("x", "Int in 1 through top + 1")
+        )
+    ));
+}
+
+#[test]
+fn a_generated_variant_that_clashes_is_l017() {
+    for name in ["OutOfRange", "Column", "f", "T"] {
+        at_the_generated_name(
+            &format!(
+                "{}fn f() -> Int\n  pure\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+                built("T", "sum_from_variants", &variant(name, ""))
+            ),
+            "L017",
+        );
+    }
+    // ...and so does one of another generated sum
+    let a = built("A", "sum_from_variants", &variant("X", ""));
+    let b = built("B", "sum_from_variants", &variant("X", ""));
+    rejects(&format!("{a}{b}"), "L017");
+}
+
+#[test]
+fn generated_types_may_be_recursive_and_name_each_other() {
+    let tree = built(
+        "Tree",
+        "sum_from_variants",
+        &[variant("Leaf", "Int"), variant("Node", "List<Tree>")].join(", "),
+    );
+    let forest = built(
+        "Forest",
+        "record_from_fields",
+        &field("trees", "List<Tree>"),
+    );
+    let sum = "fn total(t: Tree) -> Int\n  pure\n  example \"leaf\"\n    t: Leaf(3)\n    -> 3\n  end\n\n  return match t\n    Leaf(n) -> n\n    Node(_) -> 0\n  end\nend fn total\n";
+    accepts(&format!("{tree}{forest}{sum}"));
+    // A record that refers to itself through a list, and a block that provides two types,
+    // one naming the other
+    accepts(&built(
+        "Node",
+        "record_from_fields",
+        &[field("v", "Int"), field("kids", "List<Node>")].join(", "),
+    ));
+    accepts(&format!(
+        "comptime\n  pure\n  provide A = sum_from_variants([{}])\n  provide B = record_from_fields([{}])\nend\n\nconst b = B(a: Hit(1))\n",
+        variant("Hit", "Int"),
+        field("a", "A")
+    ));
+}
+
+#[test]
+fn the_builders_are_comptime_only() {
+    rejects(
+        &main(&format!(
+            "  let t = sum_from_variants([{}])",
+            variant("A", "")
+        )),
+        "L063",
+    );
+    rejects(
+        &main(&format!(
+            "  let t = record_from_fields([{}])",
+            field("a", "Int")
+        )),
+        "L063",
+    );
+    // `SumVariant` and `RecordField` have two `Text` fields, so construction is named
+    rejects(
+        &built("T", "sum_from_variants", "SumVariant(\"A\", \"\")"),
+        "L021",
+    );
+}
+
+// ---- macros: `quote`, `unquote`, and the splice
+
+fn corpus(name: &str) -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus")
+            .join(name),
+    )
+    .unwrap()
+}
+
+// `assert_nonzero` from the normative `assert.lf`: a statement macro
+fn nonzero() -> String {
+    let assert = corpus("assert.lf");
+    let end = assert.find("end fn assert_nonzero\n").unwrap();
+    format!("{}end fn assert_nonzero\n\n", &assert[..end])
+}
+
+// An expression macro
+const TWICE: &str = "fn twice(value: Expr) -> Expr\n  pure\n  example \"doubles\"\n    value: quote(2)\n    -> quote(2 + 2)\n  end\n\n  return quote(unquote(value) + unquote(value))\nend fn twice\n\n";
+
+#[test]
+fn assert_lf_checks_clean() {
+    assert_eq!(
+        codes_of(&[("assert.lf", &corpus("assert.lf"))]),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn the_function_example_compares_trees() {
+    // A wrong expected tree fails the example
+    let wrong = corpus("assert.lf").replacen("assert 1 != 0", "assert 2 != 0", 1);
+    assert_eq!(codes_of(&[("assert.lf", &wrong)]), ["L043"]);
+    accepts(TWICE);
+    rejects(&TWICE.replace("-> quote(2 + 2)", "-> quote(2 + 3)"), "L043");
+}
+
+#[test]
+fn a_package_example_splices_its_comptime_call() {
+    let nonzero = nonzero();
+    accepts(&format!(
+        "{nonzero}example \"one\"\n  comptime assert_nonzero(1)\n  -> true\nend\n"
+    ));
+    // The marker is redundant in a comptime context
+    accepts(&format!(
+        "{nonzero}example \"one\"\n  assert_nonzero(1)\n  -> true\nend\n"
+    ));
+    rejects(
+        &format!(
+            "{nonzero}example \"one\"\n  comptime assert_nonzero(1)\n  -> exception \"nonzero\"\nend\n"
+        ),
+        "L059",
+    );
+}
+
+#[test]
+fn a_splice_runs_in_a_runtime_body() {
+    let nonzero = nonzero();
+    // The argument is the caller's AST: `n`, not its value
+    accepts(&format!(
+        "{nonzero}{TWICE}fn f(n: Int) -> Int\n  pure\n  example \"three\"\n    n: 3\n    -> 6\n  end\n  example \"zero\"\n    n: 0\n    -> exception \"nonzero\"\n  end\n\n  comptime assert_nonzero(n)\n  let d = comptime twice(n)\n  return d\nend fn f\n"
+    ));
+}
+
+#[test]
+fn l063_expr_and_type_are_comptime_only() {
+    let nonzero = nonzero();
+    // A runtime call without `comptime`
+    rejects(&with(&nonzero, "  assert_nonzero(1)"), "L063");
+    // `Expr` as a runtime type, and `quote` in a runtime body
+    rejects(
+        "fn f(e: Expr) -> Int\n  pure\n  example \"e\"\n    e: quote(1)\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+        "L063",
+    );
+    rejects(&main("  let e = quote(1)"), "L063");
+    // A function that returns `Type` is a comptime context too
+    let mk = format!(
+        "fn mk() -> Type\n  pure\n  example \"e\"\n    -> record_from_columns({COLUMNS})\n  end\n\n  return record_from_columns({COLUMNS})\nend fn mk\n\n"
+    );
+    accepts(&format!("{mk}{}", generative("pure", "    return mk()")));
+    rejects(&with(&mk, "  let t = mk()"), "L063");
+}
+
+#[test]
+fn l062_let_in_a_macro_body() {
+    rejects(
+        "fn m() -> Expr\n  pure\n  example \"e\"\n    -> quote(1)\n  end\n\n  let x = quote(1)\n  return x\nend fn m\n",
+        "L062",
+    );
+}
+
+#[test]
+fn l064_a_statement_in_an_expression_slot() {
+    rejects(
+        "fn bad() -> Expr\n  pure\n  example \"e\"\n    -> quote(1)\n  end\n\n  const s = quote(\n    fail \"x\"\n  )\n  return quote(1 + unquote(s))\nend fn bad\n",
+        "L064",
+    );
+}
+
+#[test]
+fn l065_splice_kind_mismatch() {
+    let nonzero = nonzero();
+    rejects(
+        &with(&nonzero, "  let x = comptime assert_nonzero(1)"),
+        "L065",
+    );
+    rejects(&with(TWICE, "  comptime twice(1)"), "L065");
+}
+
+#[test]
+fn l066_unquote_outside_quote() {
+    rejects(
+        "fn m(value: Expr) -> Expr\n  pure\n  example \"e\"\n    value: quote(1)\n    -> quote(1)\n  end\n\n  return unquote(value)\nend fn m\n",
+        "L066",
+    );
+}
+
+#[test]
+fn splices_are_hygienic() {
+    // The quote's `t` is a fresh binder: it does not clash with, or capture, the caller's
+    // `t`, and two splices get two binders
+    let positive = "fn positive(value: Expr) -> Expr\n  pure\n  example \"loops\"\n    value: quote(1)\n    -> quote(\n      for t in 0 until 1\n        assert 1 > t, \"positive\"\n      end\n    )\n  end\n\n  return quote(\n    for t in 0 until 1\n      assert unquote(value) > t, \"positive\"\n    end\n  )\nend fn positive\n\n";
+    accepts(&format!(
+        "{positive}fn f(t: Int) -> Int\n  pure\n  example \"five\"\n    t: 5\n    -> 5\n  end\n  example \"zero\"\n    t: 0\n    -> exception \"positive\"\n  end\n\n  comptime positive(t)\n  comptime positive(t)\n  return t\nend fn f\n"
+    ));
+}
+
+#[test]
+fn a_quoted_free_name_resolves_on_the_macros_scope() {
+    let lib = "fn helper() -> Int\n  pure\n  example \"one\"\n    -> 1\n  end\n\n  return 1\nend fn helper\n\nfn call_helper() -> Expr\n  pure\n  example \"quotes\"\n    -> quote(helper())\n  end\n\n  return quote(helper())\nend fn call_helper\n";
+    // `helper` is not imported here, and the caller's `helper` is a local
+    let user = "import call_helper from \"lib\"\n\nfn g(helper: Int) -> Int\n  pure\n  example \"e\"\n    helper: 5\n    -> 1\n  end\n\n  return comptime call_helper()\nend fn g\n";
+    assert_eq!(
+        codes_of(&[("lib.lf", lib), ("user.lf", user)]),
+        Vec::<&str>::new()
+    );
+    // An unresolved name is `L011` on the macro
+    rejects(
+        "fn m() -> Expr\n  pure\n  example \"e\"\n    -> quote(1)\n  end\n\n  return quote(nope())\nend fn m\n",
+        "L011",
+    );
+}
+
+#[test]
+fn a_macro_is_not_emitted() {
+    let source = format!("{}{}", nonzero(), main("  comptime assert_nonzero(1)"));
+    let program = link(&[package(&[("m.lf", &source)])], &Options::default()).unwrap();
+    let names: Vec<&str> = program
+        .modules
+        .iter()
+        .flat_map(|m| &m.functions)
+        .map(|f| program.symbols[f.id as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["main"]);
 }

@@ -1,15 +1,20 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
 //! the checker, lowering to LIR, the runtime, amd64
-//! selection, encoding, and the ELF linker. The only target so far is static linux/amd64.
+//! selection, encoding, and the ELF linker. The only target so far is linux/amd64, static or
+//! `--dynamic`.
 
 pub mod arch;
+mod job;
 pub mod link;
 pub mod lir;
 #[cfg(test)]
 mod lir_eval;
 pub mod lower;
 pub mod prog;
+mod runner;
 pub mod runtime;
+#[cfg(unix)]
+pub mod serve;
 pub mod target {
     pub mod linux_amd64;
 }
@@ -17,10 +22,13 @@ pub mod target {
 use std::path::{Path, PathBuf};
 
 use crate::check::{self, Diagnostic};
+
 use crate::tir::TirProgram;
 use arch::amd64;
+pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
 use link::elf;
 use lir::LirProgram;
+pub use runner::Runner;
 use target::linux_amd64;
 
 /// Why a build wrote nothing.
@@ -32,6 +40,8 @@ pub enum Error {
     Diagnostics(Vec<Diagnostic>),
     /// A bug in the backend.
     Internal(String),
+    /// Diagnostics a standing runner already rendered. Printed as the runner sent them.
+    Rendered(String),
 }
 
 impl From<check::Error> for Error {
@@ -71,12 +81,41 @@ pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
         .collect())
 }
 
-/// Builds a checked TIR program into a static linux/amd64 executable image. This is the
-/// typechecker's entry into the backend.
+/// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
+/// print, and the playground's TIR, LIR, and assembly panels.
+///
+/// # Errors
+/// As [`lower`], or `Error::Internal` for [`Stage::Check`], [`Stage::Program`], and
+/// [`Stage::Write`], which have no text view of a checked program.
+pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
+    match stage {
+        Stage::Tir => Ok(crate::tir::dump(program)),
+        Stage::Lir => {
+            let lowered = lower(program)?;
+            Ok(lir::dump(&lowered.functions, &lowered.sites))
+        }
+        Stage::Asm => Ok(select(program)?
+            .iter()
+            .map(|progs| amd64::dump(progs))
+            .collect::<Vec<_>>()
+            .join("\n")),
+        Stage::Check | Stage::Program | Stage::Write => Err(Error::Internal(format!(
+            "{stage:?} has no view of a checked program"
+        ))),
+    }
+}
+
+/// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
+/// shims, or dynamic with the C shims and `libc.so.6` imports. This is the typechecker's
+/// entry into the backend.
 ///
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
-pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
+pub fn build_tir(program: &TirProgram, link: Link) -> Result<Vec<u8>, Error> {
+    let (shims, imports) = match link {
+        Link::Static => (linux_amd64::shims(), &[][..]),
+        Link::Dynamic => (linux_amd64::c_shims(), &linux_amd64::IMPORTS[..]),
+    };
     let program = lower::lower(program).map_err(Error::Internal)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions: Vec<Vec<prog::Prog>> = std::iter::once(linux_amd64::rt0())
@@ -89,7 +128,7 @@ pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
                 .map(amd64::select),
         )
         .chain([linux_amd64::fault()])
-        .chain(linux_amd64::shims())
+        .chain(shims)
         .collect();
     let encoded = functions
         .iter()
@@ -102,7 +141,7 @@ pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
         .chain(runtime::rodata())
         .chain(linux_amd64::rodata())
         .collect();
-    elf::link(&encoded, &rodata, &runtime::bss()).map_err(Error::Internal)
+    elf::link(&encoded, &rodata, &runtime::bss(), imports).map_err(Error::Internal)
 }
 
 /// Writes `image` to `dir/lingua-out.tmp`, makes it executable, and renames it to
@@ -111,12 +150,28 @@ pub fn build_tir(program: &TirProgram) -> Result<Vec<u8>, Error> {
 /// # Errors
 /// The I/O error from writing, setting the mode, or renaming.
 pub fn write_output(dir: &Path, image: &[u8]) -> std::io::Result<PathBuf> {
-    let tmp = dir.join("lingua-out.tmp");
     let out = dir.join("lingua-out");
+    write_image(&out, image)?;
+    Ok(out)
+}
+
+/// Writes `image` to `path.tmp`, makes it executable, and renames it to `path`.
+/// A failed write leaves no partial binary. Creates `path`'s parent when it is missing.
+///
+/// # Errors
+/// The I/O error from creating the directory, writing, setting the mode, or renaming.
+fn write_image(path: &Path, image: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp = PathBuf::from(tmp_name);
     elf::write_executable(&tmp, image)
-        .and_then(|()| std::fs::rename(&tmp, &out))
+        .and_then(|()| std::fs::rename(&tmp, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        })?;
-    Ok(out)
+        })
 }

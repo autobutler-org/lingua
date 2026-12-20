@@ -1,0 +1,59 @@
+fn assert_positive(value: Expr) -> Expr
+  pure
+  example "wraps a check"
+    value: quote(1)
+    -> quote(
+      assert 1 > 0, "not positive"
+    )
+  end
+
+  return quote(
+    assert unquote(value) > 0, "not positive"
+  )
+end fn assert_positive
+
+fn twice(value: Expr) -> Expr
+  pure
+  example "adds a tree to itself"
+    value: quote(2)
+    -> quote(2 + 2)
+  end
+
+  return quote(unquote(value) + unquote(value))
+end fn twice
+
+fn count_down(n: Expr) -> Expr
+  pure
+  example "loops"
+    n: quote(2)
+    -> quote(
+      for i in 0 until 2
+        log("{2 - i}")
+      end
+    )
+  end
+
+  return quote(
+    for i in 0 until unquote(n)
+      log("{unquote(n) - i}")
+    end
+  )
+end fn count_down
+
+fn main() -> Nothing
+  pure
+
+  let i = 3
+  assert i > 0, "not positive"
+  let d = i - 1 + (i - 1)
+  log("{d}")
+  for i_2 in 0 until i
+    log("{i - i_2}")
+  end
+  for i_3 in 0 until d - i
+    log("{d - i - i_3}")
+  end
+  assert d - 7 > 0, "not positive"
+  log("unreachable")
+  return nothing
+end fn main

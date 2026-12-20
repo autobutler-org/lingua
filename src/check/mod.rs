@@ -8,19 +8,24 @@
 //! Generative types and package `comptime` blocks expand first in each module
 //! (`generative.rs`), under the `provided/` cache policy, to ordinary product declarations.
 //!
+//! A macro call (a function that returns `Expr`) splices into the caller's body before the
+//! caller's check goes on (`splice.rs`); the macro itself is comptime only and is not linked.
+//!
 //! Out of scope until their PRs, and reported per declaration as
 //! `error: ... not supported yet` rather than guessed at: `http_get`, `catalog.columns`,
-//! `schema`, `types_from_openapi`, and `quote` / `unquote`. Such a diagnostic does not stop the
-//! module's examples, only those of functions whose check had a diagnostic or met the
-//! unsupported declaration, and of examples that call them.
+//! `schema`, and `types_from_openapi`. Such a diagnostic does not stop the module's examples,
+//! only those of functions whose check had a diagnostic or met the unsupported declaration, and
+//! of examples that call them.
 
 mod body;
 mod catalog;
 mod comptime;
 mod decl;
 mod generative;
+mod pack;
 mod package;
 mod pattern;
+mod splice;
 mod types;
 
 #[cfg(test)]
@@ -34,7 +39,8 @@ use crate::report;
 use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 
 pub use catalog::explain;
-pub use package::{Cache, Options, is_module_key};
+pub use pack::pack;
+pub use package::{Cache, Options, is_module_key, resolve};
 
 /// The code for a construct that is legal Lingua but that this checker cannot handle yet.
 /// Not an `L` code.
@@ -149,21 +155,73 @@ pub struct Checked {
     resource_calls: Vec<(String, Diagnostic)>,
     /// Functions whose examples do not run (see the module docs).
     skip: HashSet<SymbolId>,
-    /// Each module's generated declarations as source text, imports first.
-    pub expanded: Vec<(String, String)>,
+    /// Each product's fields in declaration order.
+    fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
+    /// Folded consts as literal TIR.
+    consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
+    /// Expansions: module index, the generated name's span, the name, and what it expanded to.
+    generated: Vec<(usize, Span, String, crate::provider::Generated)>,
+    /// Splices: module index, the call site, and the tree that replaced it.
+    spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Comptime roots: module index, the root's span, and its value as literal TIR.
+    folded: Vec<(usize, Span, crate::tir::TirExpr)>,
 }
 
 /// `lingua check`: loads `paths` (default `.`) and their import closure and typechecks them.
 ///
 /// # Errors
 /// A usage error, or every diagnostic.
+/// A source root's `build.lf` is checked too, as [`compile_program`].
 pub fn check(paths: &[PathBuf], options: &Options) -> Result<Checked, Error> {
-    let loaded = package::load(paths, options)?;
+    let checked = check_loaded(&package::load(paths, options)?);
+    match (checked, compile_program(paths, options)) {
+        (Err(Error::Diagnostics(mut a)), Err(Error::Diagnostics(b))) => {
+            a.extend(b);
+            Err(Error::Diagnostics(finish(a)))
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(checked), Ok(_)) => Ok(checked),
+    }
+}
+
+/// A checked `build.lf`: what the interpreter runs, and the names it decodes submissions by.
+#[derive(Debug)]
+pub struct CompileProgram {
+    pub symbols: Vec<crate::tir::Symbol>,
+    /// Imports before importers; `build` last.
+    pub modules: Vec<TirModule>,
+    /// The entry, `fn main() -> Nothing` with `writes build`.
+    pub main: SymbolId,
+    /// The `build.submit` operation.
+    pub submit: SymbolId,
+    pub job: SymbolId,
+    pub profile: SymbolId,
+}
+
+/// Checks the `build.lf` of the source root `paths` names, if it has one. It is checked, not
+/// linked: exactly one `main` (`L074`) with no parameters (`L075`) and `writes build` (`L025`).
+///
+/// # Errors
+/// A usage error, or every diagnostic.
+pub fn compile_program(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<Option<CompileProgram>, Error> {
+    let Some(loaded) = package::load_compile_program(paths, options)? else {
+        return Ok(None);
+    };
+    decl::compile_entry(check_loaded(&loaded)?)
+        .map(Some)
+        .map_err(|d| Error::Diagnostics(finish(d)))
+}
+
+/// Checks one module already in memory. Same rules as [`check`], including examples.
+fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
     let mut diagnostics = loaded.diagnostics.clone();
     // Comptime roots and examples may recurse deeper than the main thread's stack allows
     let (checked, more) = crate::eval::on_big_stack(|| {
-        let (checked, mut more) = decl::check_package(&loaded);
-        let runnable = runnable(&loaded, &more);
+        let (checked, mut more) = decl::check_package(loaded);
+        let runnable = runnable(loaded, &more);
         more.extend(crate::eval::run_examples(
             &checked.symbols,
             &checked.modules,
@@ -181,8 +239,8 @@ pub fn check(paths: &[PathBuf], options: &Options) -> Result<Checked, Error> {
 }
 
 /// `lingua expand`: the same fixed point and cache policy as [`check`], without the examples.
-/// The expanded declarations of the requested modules as source text, a blank line between,
-/// and every diagnostic, sorted. The text holds what expanded even when there are
+/// Each requested module's residue as source text (see [`pack::residue`]), a blank line
+/// between; and every diagnostic, sorted. The text holds what expanded even when there are
 /// diagnostics.
 ///
 /// # Errors
@@ -193,10 +251,16 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
     let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
     diagnostics.extend(more);
     let text = checked
-        .expanded
+        .requested
         .iter()
-        .filter(|(key, _)| checked.requested.contains(key))
-        .map(|(_, text)| text.as_str())
+        .filter_map(|key| {
+            let m = loaded.index(key)?;
+            Some(pack::residue(
+                &checked,
+                m,
+                loaded.sources[m].module.as_ref()?,
+            ))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Ok((text, finish(diagnostics)))
@@ -231,7 +295,20 @@ fn runnable(loaded: &package::Loaded, diagnostics: &[Diagnostic]) -> HashSet<Str
 /// # Errors
 /// As [`check`], plus the link-set diagnostics.
 pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
-    let checked = check(paths, options)?;
+    link_checked(check(paths, options)?)
+}
+
+/// [`check`] for one source buffer, as [`link_source`] loads it.
+pub(crate) fn check_source(key: &str, source: &str) -> Result<Checked, Error> {
+    check_loaded(&package::load_memory(key, source))
+}
+
+/// [`link`] for one source buffer. Used by the playground, which has no source root.
+pub(crate) fn link_source(key: &str, source: &str) -> Result<TirProgram, Error> {
+    link_checked(check_loaded(&package::load_memory(key, source))?)
+}
+
+fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
     let mut diagnostics: Vec<Diagnostic> = checked
         .resource_calls
         .iter()
@@ -280,9 +357,16 @@ pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
     }
     let (m, i) = mains[0];
     let main = checked.modules[m].functions[i].id;
+    // A function that returns `Expr` or `Type` lives on only as its splices
+    let mut modules = checked.modules;
+    for module in &mut modules {
+        module
+            .functions
+            .retain(|f| !matches!(f.ret, Type::ExprAst | Type::TypeAst));
+    }
     Ok(TirProgram {
         symbols: checked.symbols,
-        modules: checked.modules,
+        modules,
         main,
     })
 }

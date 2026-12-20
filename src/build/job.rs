@@ -1,0 +1,321 @@
+//! One compilation of a package: the modules to check, the profile, and the file the
+//! executable is written to.
+//!
+//! The runner accepts these and executes them. `lingua build` submits one debug job, one job
+//! per `--profile`, or the jobs the source root's `build.lf` submits ([`compile_jobs`]).
+
+use std::path::{Path, PathBuf};
+
+use super::{Error, check, view, write_image};
+use crate::check::{self as checker, Diagnostic, Options};
+use crate::eval::Value;
+use crate::tir::{Symbol, SymbolId, TirProgram};
+
+/// Where a job stops. `Write` links the executable and writes it; the others return a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// `lingua check`: the fixed point, without the link-set rules. Its view is empty.
+    Check,
+    /// `lingua tir`: the checked link set as typed IR.
+    Tir,
+    /// `lingua lir`: the LIR the link set lowers to.
+    Lir,
+    /// `lingua asm`: the amd64 instructions selected for each user function.
+    Asm,
+    /// The checked link set itself, for a caller that shows more than one view of one
+    /// check (the playground). It cannot cross the standing runner's socket.
+    Program,
+    /// `lingua build`: link and write `output`. The default.
+    Write,
+}
+
+/// `debug` or `release`. Check does not read this.
+///
+/// Both profiles emit the same image until a later change makes release differ. The field is
+/// on the job so that change has a place to look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// The default job. `lingua build` writes `lingua-out`.
+    Debug,
+    /// Writes `lingua-out-release`.
+    Release,
+}
+
+impl Profile {
+    /// `debug` or `release`. Anything else is `None`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "debug" => Some(Self::Debug),
+            "release" => Some(Self::Release),
+            _ => None,
+        }
+    }
+
+    /// The file one-shot `lingua build` writes for this profile.
+    #[must_use]
+    pub const fn output_name(self) -> &'static str {
+        match self {
+            Self::Debug => "lingua-out",
+            Self::Release => "lingua-out-release",
+        }
+    }
+}
+
+/// How the executable reaches the kernel. Check does not read this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Raw system calls, no dynamic linker. The default.
+    Static,
+    /// `--dynamic`: calls `libc.so.6` through import slots the system dynamic linker fills.
+    Dynamic,
+}
+
+/// What a job checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Files and directories, as `lingua build` takes them, and their import closure.
+    Paths(Vec<PathBuf>),
+    /// One module already in memory, checked as `{module}.lf`. Imports are not loaded and
+    /// provider effects do not run, whatever the job's options say. The playground's input.
+    Memory { module: String, source: String },
+}
+
+/// A compile job. The output path belongs to the job, so two jobs do not share `lingua-out`.
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub input: Input,
+    pub options: Options,
+    /// `debug` or `release`. The backend emits the same image for both until release differs.
+    pub profile: Profile,
+    /// Static or `--dynamic`. [`Job::new`] makes a [`Link::Static`] job.
+    pub link: Link,
+    /// Where the executable is written. One-shot `lingua build` uses [`Profile::output_name`].
+    /// Only [`Stage::Write`] writes it.
+    pub output: PathBuf,
+    /// The last stage this job runs. [`Job::new`] makes a [`Stage::Write`] job.
+    pub stop: Stage,
+}
+
+impl Job {
+    #[must_use]
+    pub fn new(
+        paths: Vec<PathBuf>,
+        options: Options,
+        profile: Profile,
+        output: impl AsRef<Path>,
+    ) -> Self {
+        Self {
+            input: Input::Paths(paths),
+            options,
+            profile,
+            link: Link::Static,
+            output: output.as_ref().to_path_buf(),
+            stop: Stage::Write,
+        }
+    }
+
+    /// A [`Stage::Write`] job of one in-memory module. It has no output path; set `stop` to
+    /// get a view or the checked program.
+    #[must_use]
+    pub fn memory(module: &str, source: &str) -> Self {
+        Self {
+            input: Input::Memory {
+                module: module.to_owned(),
+                source: source.to_owned(),
+            },
+            ..Self::new(Vec::new(), Options::default(), Profile::Debug, "")
+        }
+    }
+
+    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a linux/amd64
+    /// executable in the job's `link` mode and writes it to `output`; any other stage returns its view and
+    /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
+    #[must_use]
+    pub fn run(&self) -> Outcome {
+        if self.stop == Stage::Check {
+            let checked = match &self.input {
+                Input::Paths(paths) => checker::check(paths, &self.options),
+                Input::Memory { module, source } => checker::check_source(module, source),
+            };
+            return match checked {
+                Ok(_) => Outcome::Stopped(String::new()),
+                Err(err) => Outcome::Failed(err.into()),
+            };
+        }
+        let linked = match &self.input {
+            Input::Paths(paths) => check(paths, &self.options),
+            Input::Memory { module, source } => {
+                checker::link_source(module, source).map_err(Error::from)
+            }
+        };
+        let program = match linked {
+            Ok(program) => program,
+            Err(err) => return Outcome::Failed(err),
+        };
+        if self.stop == Stage::Program {
+            return Outcome::Program(Box::new(program));
+        }
+        if self.stop != Stage::Write {
+            return match view(self.stop, &program) {
+                Ok(text) => Outcome::Stopped(text),
+                Err(err) => Outcome::Failed(err),
+            };
+        }
+        let image = match super::build_tir(&program, self.link) {
+            Ok(image) => image,
+            Err(err) => return Outcome::Failed(err),
+        };
+        match write_image(&self.output, &image) {
+            Ok(()) => Outcome::Wrote(self.output.clone()),
+            Err(err) => Outcome::Unwritten {
+                path: self.output.clone(),
+                error: err.to_string(),
+            },
+        }
+    }
+}
+
+/// The jobs the source root's `build.lf` submits, when `paths` name a root that has one (as
+/// [`checker::compile_program`] decides); `None` otherwise, and the caller builds `paths`.
+/// Each job's paths are joined to the source root, its output is as written (relative to the
+/// current directory), and every job takes `options`.
+///
+/// # Errors
+/// A usage error for another path or any `profiles` beside the program, the program's
+/// diagnostics, its exception or fault, or `L078` for no job or two jobs with one output.
+pub fn compile_jobs(
+    paths: &[PathBuf],
+    options: &Options,
+    profiles: &[Profile],
+) -> Result<Option<Vec<Job>>, Error> {
+    let program = checker::compile_program(paths, options);
+    let found = !matches!(program, Ok(None) | Err(checker::Error::Usage(_)));
+    if found && (paths.len() > 1 || !profiles.is_empty()) {
+        return Err(Error::Usage(
+            "the compile program chooses the jobs; run `lingua build` with no path or `--profile`, or name a file to build it alone"
+                .to_owned(),
+        ));
+    }
+    let Some(program) = program? else {
+        return Ok(None);
+    };
+    let (root, _, _) = checker::resolve(paths, options.source_root.as_deref())?;
+    let submitted = crate::eval::on_big_stack(|| {
+        crate::eval::run_compile_program(
+            &program.symbols,
+            &program.modules,
+            program.main,
+            program.submit,
+        )
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| decode(&program.symbols, program.job, value))
+                .collect::<Option<Vec<_>>>()
+        })
+    });
+    let Some(submitted) = submitted.map_err(|d| Error::Diagnostics(vec![*d]))? else {
+        return Err(Error::Internal(
+            "the compile program submitted a value that is not a `Job`".to_owned(),
+        ));
+    };
+    let main = |summary: String, help: &str| {
+        let module = program.modules.last();
+        let span = module.and_then(|m| m.functions.iter().find(|f| f.id == program.main));
+        let d = match (module, span) {
+            (Some(m), Some(f)) => Diagnostic::new("L078", summary, &m.path).at(&m.source, f.span),
+            _ => Diagnostic::new("L078", summary, "build.lf"),
+        };
+        Err(Error::Diagnostics(vec![d.help(help)]))
+    };
+    if submitted.is_empty() {
+        return main(
+            "the compile program submitted no job".to_owned(),
+            "call `build.submit(Job(paths, profile, output))` in `main` for each executable to build",
+        );
+    }
+    let outputs: Vec<&String> = submitted.iter().map(|(_, _, output)| output).collect();
+    if let Some(output) = outputs
+        .iter()
+        .enumerate()
+        .find_map(|(i, output)| outputs[..i].contains(output).then_some(output))
+    {
+        return main(
+            format!("two jobs write `{output}`"),
+            "give each submitted `Job` its own output",
+        );
+    }
+    Ok(Some(
+        submitted
+            .into_iter()
+            .map(|(paths, profile, output)| {
+                // No paths is the root, as `lingua build` with none is `.`
+                let paths = if paths.is_empty() {
+                    vec![root.clone()]
+                } else {
+                    paths.iter().map(|p| root.join(p)).collect()
+                };
+                Job::new(paths, options.clone(), profile, output)
+            })
+            .collect(),
+    ))
+}
+
+// A submitted `Job` record as its paths, profile, and output
+fn decode(
+    symbols: &[Symbol],
+    job: SymbolId,
+    value: &Value,
+) -> Option<(Vec<String>, Profile, String)> {
+    let Value::Record(id, fields) = value else {
+        return None;
+    };
+    let [
+        Value::List(paths),
+        Value::Variant(profile, None),
+        Value::Text(output),
+    ] = &fields[..]
+    else {
+        return None;
+    };
+    let paths = paths
+        .iter()
+        .map(|p| match p {
+            Value::Text(text) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let profile = Profile::parse(&symbols.get(*profile as usize)?.name.to_lowercase())?;
+    (*id == job).then(|| (paths, profile, output.to_string()))
+}
+
+/// What [`Job::run`] produced.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// The executable is at this path.
+    Wrote(PathBuf),
+    /// The job stopped before [`Stage::Write`]. This is that stage's view; nothing was written.
+    Stopped(String),
+    /// The job stopped at [`Stage::Program`]. Nothing was written.
+    Program(Box<TirProgram>),
+    /// Check or link failed. The output path was not written.
+    Failed(Error),
+    /// The image was built and the write failed. No partial file was left at `path`.
+    Unwritten { path: PathBuf, error: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Profile;
+
+    #[test]
+    fn parse_and_output_names() {
+        assert_eq!(Profile::parse("debug"), Some(Profile::Debug));
+        assert_eq!(Profile::parse("release"), Some(Profile::Release));
+        assert_eq!(Profile::parse("Debug"), None);
+        assert_eq!(Profile::parse("fast"), None);
+        assert_eq!(Profile::Debug.output_name(), "lingua-out");
+        assert_eq!(Profile::Release.output_name(), "lingua-out-release");
+    }
+}

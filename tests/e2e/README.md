@@ -7,12 +7,13 @@
 | `NAME.stderr` | exact stderr bytes (`log` output, then any exception or fault report) | empty |
 | `NAME.stdout` | exact stdout bytes. lingua1 never writes stdout, so no case has one | empty |
 | `NAME.exit` | the exit code | `0` |
+| `NAME.tir` | exact `lingua tir` output | test fails |
 | `NAME.lir` | exact `lingua lir` output | test fails |
 | `NAME.amd64.asm` | exact `lingua asm` output | test fails |
 
 Each case builds in a fresh `target/tmp/e2e/NAME/`. The binaries are linux/amd64. On any other host, run `make e2e`, which uses Docker.
 
-The two dump goldens are checked by `lir_and_asm_dumps_match_goldens` in `tests/build_cli.rs`, not by `tests/e2e.rs`. The dumps are text, so that test runs on every host. They show changes to lowering and instruction selection as diffs in review. After an intended change, regenerate them and read the diff before committing it:
+The three dump goldens are checked by `stage_dumps_match_goldens` in `tests/build_cli.rs`, not by `tests/e2e.rs`. The dumps are text, so that test runs on every host. They show changes to typed IR, lowering, and instruction selection as diffs in review. After an intended change, regenerate them and read the diff before committing it:
 
 ```sh
 LINGUA_BLESS=1 cargo test --test build_cli
@@ -113,9 +114,10 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `text_equality` | `==`/`!=` on text, case sensitivity, no Unicode normalization |
 | `process_fields` | `main(process: Process)`: `os`, `arch`, no `args`, `program` base name, `thread.name`, `pid`, `thread.id`, `parallelism` |
 | `main_param_name` | the `Process` parameter can have any name |
-| `comptime_const` | file-level consts folded at check time and emitted as literals (`Int`, `Text`, `List<Int>`, a record, a `Result`), an inner `const`, a `comptime` call, a `comptime` bound |
+| `comptime_const` | file-level consts folded at check time and emitted as literals (`Int`, `Text`, `List<Int>`, a record, a `Result`), an inner `const`, a `comptime` call, a `comptime` bound. `comptime_const.expanded` is the `lingua expand` golden: each fold as a literal, checked by `tests/providers_cli.rs` |
+| `splice` | macros (functions that return `Expr`) spliced into `main` with `comptime`: a statement splice (`assert`), an expression splice (`twice`), and a quoted `for` spliced twice, whose binder is fresh beside the caller's `i`. An argument is the caller's AST (`d - i`), not its value. The failing spliced `assert` reports at the `comptime` call site. `splice.expanded` is the `lingua expand` golden, checked by `tests/providers_cli.rs` |
 | `layout` | comments, blank lines, multi-line calls with trailing commas, an example on `main`, `//` inside a string |
 | `order_total` | **package**: end-state corpus `money.lf` (the `percent` primitive, `next_pow2`, `page_cap`, `Batch`) and `order.lf` (with its package example), imported by `main.lf`; order totals, `percent` rounding, `parse_discount` |
 | `geometry` | **package**: three modules, transitive imports, importing a sum also binds its constructors |
-| `generated_types` | **package**: a generative `type OrderRow` and a `provide`d `Point`, both built by `record_from_columns`, constructed (with named args out of order), read field by field, and logged from `main.lf`. `provided/shapes.lf` is their checked-in cache: a build reuses it and writes nothing into the repository, and the harness ignores the `provided/` directory inside the case |
+| `generated_types` | **package**: a generative `type OrderRow` and a `provide`d `Point`, both built by `record_from_columns`, constructed (with named args out of order), read field by field, and logged from `main.lf`. The spec's `Promo` sum (`sum_from_variants`) and `Offer` record (`record_from_fields`, fields typed `Int`, `Cents` from `money.lf`, `Int in 1 through 100`, and `Promo`): `Offer`s with each `Promo` constructor are built in `main.lf`, matched exhaustively, and logged. `provided/shapes.lf` is their checked-in cache: a build reuses it and writes nothing into the repository, and the harness ignores the `provided/` directory inside the case |
 | `config` | **package**: imported nominal types and error sum, bare `or return` across modules, `Host(...)` wrap, `int_in` adopting `Port` |

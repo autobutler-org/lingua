@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::body::FnCx;
 use super::package::Loaded;
 use super::types::{self, FULL};
-use super::{Checked, Diagnostic, NOT_YET};
+use super::{Checked, CompileProgram, Diagnostic, NOT_YET};
 use crate::ast::{Decl, Effect, Expr, FnBody, Span, TypeExpr};
 use crate::lex::Location;
 use crate::tir::{
@@ -98,13 +98,18 @@ pub(super) struct Checker<'a> {
     /// Set when a use meets a poisoned name, which reports nothing more.
     pub hit_poison: Cell<bool>,
     /// Each module's `provided/` cache, read on first use.
-    pub caches: HashMap<usize, HashMap<String, crate::provider::Record>>,
-    /// Expanded declarations: module, the generated name's span, and the AST.
-    pub generated: Vec<(usize, Span, Decl)>,
+    pub caches: HashMap<usize, HashMap<String, crate::provider::Generated>>,
+    /// Expansions: module, the generated name's span, the name, and what it expanded to.
+    pub generated: Vec<(usize, Span, String, crate::provider::Generated)>,
     /// Modules where a provider failed: their cache is left as it was.
     pub provider_failed: HashSet<usize>,
     /// Package `comptime` blocks already run: module and the block's start.
     pub blocks_done: HashSet<(usize, usize, usize)>,
+    /// Splices: module, the call site, and the tree that replaced it, for `lingua expand`.
+    pub spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Comptime roots: module, the root's span, and its value as literal TIR, for
+    /// `lingua expand`.
+    pub folded: Vec<(usize, Span, crate::tir::TirExpr)>,
 }
 
 /// A work item on the comptime stack.
@@ -112,9 +117,11 @@ pub(super) struct Checker<'a> {
 pub(super) enum Item {
     Decl(SymbolId),
     Body(SymbolId),
+    /// A macro call being spliced and its result checked.
+    Splice(SymbolId),
 }
 
-const COMPTIME_PRELUDE: [&str; 19] = [
+const COMPTIME_PRELUDE: [&str; 23] = [
     "Expr",
     "Type",
     "http_get",
@@ -128,7 +135,11 @@ const COMPTIME_PRELUDE: [&str; 19] = [
     "types_from_openapi",
     "schema",
     "Column",
+    "SumVariant",
+    "RecordField",
     "record_from_columns",
+    "record_from_fields",
+    "sum_from_variants",
     "DbMetaError",
     "NotConfigured",
     "DbUnavailable",
@@ -169,7 +180,11 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "EscapesRoot" => Binding::Variant(prelude::ESCAPES_ROOT),
                     "BadEncoding" => Binding::Variant(prelude::BAD_ENCODING),
                     "Column" => Binding::Type(prelude::COLUMN),
+                    "SumVariant" => Binding::Type(prelude::SUM_VARIANT),
+                    "RecordField" => Binding::Type(prelude::RECORD_FIELD),
                     "record_from_columns" => Binding::PreludeFn(prelude::RECORD_FROM_COLUMNS),
+                    "record_from_fields" => Binding::PreludeFn(prelude::RECORD_FROM_FIELDS),
+                    "sum_from_variants" => Binding::PreludeFn(prelude::SUM_FROM_VARIANTS),
                     _ => Binding::Comptime,
                 };
                 (*n, binding)
@@ -227,15 +242,6 @@ pub(super) fn word_at(span: Span, len: usize) -> Span {
     }
 }
 
-pub(super) fn type_span(ty: &TypeExpr) -> Span {
-    match ty {
-        TypeExpr::Named(span, _)
-        | TypeExpr::Apply(span, ..)
-        | TypeExpr::AtLeast(span, ..)
-        | TypeExpr::Range(span, ..) => *span,
-    }
-}
-
 /// A list of names for a `help:` line, capped at 64.
 pub(super) fn alternatives<S: AsRef<str>>(names: &[S]) -> String {
     let shown: Vec<&str> = names.iter().take(64).map(AsRef::as_ref).collect();
@@ -259,7 +265,9 @@ impl<'a> Checker<'a> {
         };
         fields.insert(prelude::PROCESS, field_list(prelude::PROCESS));
         fields.insert(prelude::THREAD, field_list(prelude::THREAD));
-        fields.insert(prelude::COLUMN, field_list(prelude::COLUMN));
+        for product in [prelude::COLUMN, prelude::SUM_VARIANT, prelude::RECORD_FIELD] {
+            fields.insert(product, field_list(product));
+        }
         let mut variants = HashMap::new();
         variants.insert(
             prelude::BOUNDS_ERROR,
@@ -298,6 +306,8 @@ impl<'a> Checker<'a> {
             generated: Vec::new(),
             provider_failed: HashSet::new(),
             blocks_done: HashSet::new(),
+            spliced: Vec::new(),
+            folded: Vec::new(),
         }
     }
 
@@ -314,6 +324,13 @@ impl<'a> Checker<'a> {
     }
 
     pub fn diag(&self, m: usize, code: &'static str, span: Span, summary: String) -> Diagnostic {
+        // A name from a splice prints as its source spelling
+        let summary = if summary.contains([crate::ast::quote::QUALIFIED, crate::ast::quote::BINDER])
+        {
+            crate::ast::quote::clean(&summary)
+        } else {
+            summary
+        };
         Diagnostic::new(code, summary, self.path(m)).at(self.source(m), span)
     }
 
@@ -341,6 +358,27 @@ impl<'a> Checker<'a> {
             None => format!("{what} is not supported yet"),
         };
         self.report(m, NOT_YET, span, summary);
+    }
+
+    /// `L063` unless `ty` can exist at runtime: `Expr` and `Type`, alone or inside a list or
+    /// a result, cannot.
+    pub fn runtime_type(&mut self, m: usize, ty: &Type, span: Span) -> bool {
+        fn comptime(ty: &Type) -> bool {
+            match ty {
+                Type::ExprAst | Type::TypeAst => true,
+                Type::List(t) => comptime(t),
+                Type::Result(a, b) => comptime(a) || comptime(b),
+                _ => false,
+            }
+        }
+        if !comptime(ty) {
+            return true;
+        }
+        let shown = self.show(ty);
+        let summary = format!("`{shown}` only exists at compile time; it is not a runtime type");
+        let help = "only a function that returns `Expr` or `Type` takes one";
+        self.report_help(m, "L063", span, summary, help.into());
+        false
     }
 
     pub fn show(&self, ty: &Type) -> String {
@@ -376,6 +414,13 @@ impl<'a> Checker<'a> {
 
     /// A file-level name: the module's own declarations and imports, then the prelude.
     pub fn lookup(&self, m: usize, name: &str) -> Option<Binding> {
+        // A spliced free name means what it meant in the macro's module
+        if let Some((name, module)) = name.split_once(crate::ast::quote::QUALIFIED)
+            && let Ok(module) = module.parse::<usize>()
+            && module < self.mods.len()
+        {
+            return self.lookup(module, name);
+        }
         let found = self.mods[m]
             .names
             .get(name)
@@ -587,7 +632,7 @@ impl<'a> Checker<'a> {
                 self.report(
                     m,
                     "L020",
-                    type_span(base),
+                    base.span(),
                     format!("a bound's base must be `Int`, not `{shown}`"),
                 );
                 None
@@ -615,6 +660,8 @@ impl<'a> Checker<'a> {
                     }
                 },
                 Some(Binding::Type(id)) => self.ensure(id).then_some(Type::Nominal(id)),
+                Some(Binding::Comptime) if name == "Expr" => Some(Type::ExprAst),
+                Some(Binding::Comptime) if name == "Type" => Some(Type::TypeAst),
                 Some(Binding::Comptime) => {
                     self.not_yet(m, *span, &format!("the comptime type `{name}`"));
                     None
@@ -855,7 +902,7 @@ impl<'a> Checker<'a> {
     /// `again`, at the declaration that repeats.
     pub fn cycle(&mut self, again: Item) {
         let id = |item: &Item| match *item {
-            Item::Decl(id) | Item::Body(id) => id,
+            Item::Decl(id) | Item::Body(id) | Item::Splice(id) => id,
         };
         let from = self.stack.iter().position(|i| *i == again).unwrap_or(0);
         let names: Vec<String> = self.stack[from..]
@@ -908,6 +955,9 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     }
+                    if let Some(t) = &ty {
+                        self.runtime_type(m, t, f.ty.span());
+                    }
                     match ty {
                         Some(ty) => list.push((f.name.clone(), ty)),
                         None => {
@@ -927,6 +977,9 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let payload = self.resolve_type(m, payload_expr);
+                    if let Some(t) = &payload {
+                        self.runtime_type(m, t, payload_expr.span());
+                    }
                     if payload.is_none() {
                         self.poisoned.insert(vid);
                     }
@@ -958,8 +1011,17 @@ impl<'a> Checker<'a> {
                     module: m,
                 };
                 let mut ok = true;
+                // A function that returns `Expr` or `Type` is comptime only; any other takes
+                // runtime parameters
+                let comptime_only =
+                    matches!(&ret, TypeExpr::Named(_, n) if n == "Expr" || n == "Type");
                 for p in params {
                     let ty = self.resolve_type(m, &p.ty);
+                    if let Some(t) = &ty
+                        && !comptime_only
+                    {
+                        self.runtime_type(m, t, p.ty.span());
+                    }
                     let pspan = find_word(self.source(m), p.span, &p.name);
                     if sig.params.iter().any(|(n, _)| *n == p.name) {
                         self.report(
@@ -1160,7 +1222,7 @@ impl<'a> Checker<'a> {
                 self.report(
                     m,
                     "L020",
-                    type_span(ty),
+                    ty.span(),
                     format!(
                         "a newtype's base must be `Int`, an integer bound, or `Text`, not `{shown}`"
                     ),
@@ -1242,47 +1304,65 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         c.resolve(m);
         c.mods[m].declared = true;
     }
-    let mut modules = Vec::new();
-    for (m, source) in loaded.sources.iter().enumerate() {
-        let Some(module) = &source.module else {
-            continue;
-        };
-        let mut ids = Vec::new();
-        let mut examples = Vec::new();
-        for (i, decl) in module.decls.iter().enumerate() {
-            match decl {
-                Decl::Function { .. } => {
-                    if let Some(&id) = c.decl_ids.get(&(m, i)) {
-                        c.body(id);
-                        ids.push(id);
+    // Every body is checked before any is moved out: a later module's comptime root may call
+    // an earlier module's function, and folding needs its body (#89)
+    let checked: Vec<_> = loaded
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(m, source)| Some((m, source, source.module.as_ref()?)))
+        .map(|(m, source, module)| {
+            let mut ids = Vec::new();
+            let mut examples = Vec::new();
+            for (i, decl) in module.decls.iter().enumerate() {
+                match decl {
+                    Decl::Function { .. } => {
+                        if let Some(&id) = c.decl_ids.get(&(m, i)) {
+                            c.body(id);
+                            ids.push(id);
+                        }
                     }
+                    Decl::PackageExample { example, .. } => {
+                        examples.extend(c.package_example(m, example));
+                    }
+                    _ => {}
                 }
-                Decl::PackageExample { example, .. } => {
-                    examples.extend(c.package_example(m, example));
-                }
-                _ => {}
             }
-        }
-        let functions = ids
-            .iter()
-            .filter_map(|id| c.bodies.remove(id).map(|(_, f)| f))
-            .collect();
-        modules.push(TirModule {
+            (source, ids, examples)
+        })
+        .collect();
+    let modules = checked
+        .into_iter()
+        .map(|(source, ids, examples)| TirModule {
             key: source.key.clone(),
             path: source.path.clone(),
             source: source.text.clone(),
-            functions,
+            functions: ids
+                .iter()
+                .filter_map(|id| c.bodies.remove(id).map(|(_, f)| f))
+                .collect(),
             examples,
-        });
-    }
-    let expanded = c.write_caches();
+        })
+        .collect();
+    c.write_caches();
     let Checker {
         symbols,
         diags,
         resource_calls,
         tainted,
+        consts,
+        generated,
+        spliced,
+        folded,
+        fields,
         ..
     } = c;
+    // A tainted body is dropped from the program, which is only sound after a diagnostic says
+    // why; poison alone reports nothing
+    debug_assert!(
+        tainted.is_empty() || !diags.is_empty(),
+        "bodies were dropped without a diagnostic: {tainted:?}"
+    );
     (
         Checked {
             symbols,
@@ -1290,7 +1370,11 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
             requested: loaded.requested.clone(),
             resource_calls,
             skip: tainted,
-            expanded,
+            consts,
+            generated,
+            spliced,
+            folded,
+            fields,
         },
         diags,
     )
@@ -1335,4 +1419,74 @@ pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnost
         );
     }
     out
+}
+
+/// The entry rules for `build.lf`, the last module of `checked`: a `main` (`L074`)
+/// with no parameters returning `Nothing` (`L075`) and `writes build` (`L025`).
+pub(super) fn compile_entry(checked: Checked) -> Result<CompileProgram, Vec<Diagnostic>> {
+    let key = super::package::COMPILE_PROGRAM;
+    let Some(module) = checked.modules.last().filter(|m| m.key == key) else {
+        return Err(vec![Diagnostic::new(
+            "L074",
+            "no `main` function to run",
+            "build.lf",
+        )]);
+    };
+    let symbols = &checked.symbols;
+    let at = |code, span, summary: &str| {
+        Diagnostic::new(code, summary, &module.path)
+            .at(&module.source, span)
+            .help("use `fn main() -> Nothing` with `writes build`")
+    };
+    // A second `main` in the one file is `L017`, so the check already failed
+    let Some(main) = module
+        .functions
+        .iter()
+        .find(|f| symbols[f.id as usize].name == "main")
+    else {
+        let start = Location { line: 1, column: 1 };
+        return Err(vec![at(
+            "L074",
+            Span { start, end: start },
+            "no `main` function to run",
+        )]);
+    };
+    let mut out = Vec::new();
+    if let Some(&p) = main.params.first() {
+        let span = symbols[p as usize].span;
+        out.push(at(
+            "L075",
+            span,
+            "the compile program's `main` takes no parameters",
+        ));
+    }
+    if main.ret != Type::Nothing {
+        out.push(at("L075", main.span, "`main` must return `Nothing`"));
+    }
+    if main.effect != Effect::Writes(key.to_owned()) {
+        out.push(at(
+            "L025",
+            main.span,
+            "the compile program's `main` must be `writes build`",
+        ));
+    }
+    if !out.is_empty() {
+        return Err(out);
+    }
+    let find = |name: &str| {
+        symbols
+            .iter()
+            .position(|s| s.module == key && s.name == name)
+            .and_then(|i| SymbolId::try_from(i).ok())
+            .unwrap_or_default()
+    };
+    let (main, submit, job, profile) = (main.id, find("submit"), find("Job"), find("Profile"));
+    Ok(CompileProgram {
+        symbols: checked.symbols,
+        modules: checked.modules,
+        main,
+        submit,
+        job,
+        profile,
+    })
 }

@@ -36,7 +36,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L015", "Import cycle"),
     (
         "L016",
-        "Module not found, bad module key, self-import, or a `PATH` outside the source root",
+        "Module not found, bad module key, self-import, a `PATH` outside the source root, or `build.lf` (the compile program) as a path or import",
     ),
     (
         "L017",
@@ -167,15 +167,19 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L074",
-        "`lingua build` found no file-level `main`, or more than one, in the modules it is linking. No binary is written. A `main` with the wrong signature still counts toward this code",
+        "`lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code",
     ),
     (
         "L075",
-        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
+        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
     ),
     (
         "L076",
         "Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap",
+    ),
+    (
+        "L078",
+        "The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main`",
     ),
 ];
 

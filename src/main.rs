@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lingua::ast::dump;
-use lingua::build::{self, arch::amd64, lir};
+use lingua::build::{self, Stage};
 use lingua::check::{self, Cache, Diagnostic, Options};
 use lingua::lex::{TokenKind, lex_source};
 use lingua::parse::parse_source;
@@ -15,8 +15,13 @@ commands:
   check [PATH ...]    typecheck modules and their imports; silent when clean
   check --explain L031
                       print the catalog text for a diagnostic code
-  expand [PATH ...]   print the types that generative types and `provide` expand to
-  build [PATH ...]    check, then build a static linux/amd64 executable at ./lingua-out
+  fmt [--check] [--source-root PATH] [PATH ...]
+                      rewrite modules in canonical layout; --check lists files that would change
+  expand [PATH ...]   print each module after comptime as source: consts and `comptime`
+                      folded to literals, generated types and macro splices in place
+  pack FILE           print FILE for a prompt, its imports' declarations and signatures first
+  build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
+  tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
   asm PATH            print the amd64 instructions that `build` selects for PATH
 
@@ -24,19 +29,39 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, and build:
+flags for check, expand, pack, and build:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
+
+flags for build:
+  --dynamic           link the system C library (libc.so.6 through /lib64/ld-linux-x86-64.so.2)
+                      instead of making raw system calls; the default is a static executable
+  --profile debug|release
+                      debug writes ./lingua-out; release writes ./lingua-out-release.
+                      Name each once. Omit the flag for one debug job at ./lingua-out.
+  --serve             listen in this source root until `lingua build --stop`
+  --stop              stop the runner listening in this source root
+
+In a source root with `build.lf`, `lingua build` (no path, or the root) checks and runs its
+`main` and builds each job it passes to `build.submit`; it takes no other path and no
+`--profile`, and `--dynamic` applies to every job. `lingua build FILE.lf` still builds that
+file alone.
+
+A build in a source root where `--serve` is listening submits its jobs there. With no
+runner, it builds in this process. A failed job does not stop the runner.
 
 Function examples run on the interpreter during check and build, then package examples; a
 failing one is a diagnostic. `const`, `comptime`, and comptime bounds fold on the same
 interpreter. A generative type (`type Name` whose body starts with an effect) and each
 `provide` in a package `comptime` block expand to an ordinary `type` declaration, cached in
-`provided/<module>.lf` under the source root and reused on later runs; `record_from_columns`
-builds a record type from a `List<Column>`. `fs.read` reads under the source root in a
-`reads fs` provider or const. `http_get`, `catalog.columns`, `schema`, `types_from_openapi`,
-and macros are reported as not supported yet.";
+`provided/<module>.lf` under the source root and reused on later runs. `record_from_columns`
+builds a record type from a `List<Column>`; `record_from_fields` and `sum_from_variants` build
+a record or a sum whose field and payload types are type text, such as \"Int in 1 through 100\".
+A macro is a function that returns `Expr`, built with `quote` and `unquote`; `comptime f(...)`
+splices its tree into the caller before the caller is checked. `fs.read` reads under the
+source root in a `reads fs` provider or const. `http_get`, `catalog.columns`, `schema`, and
+`types_from_openapi` are reported as not supported yet.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,46 +92,49 @@ fn main() -> ExitCode {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
         ["check", rest @ ..] => {
-            with_flags("check", rest, false, |paths, options| {
-                match check::check(&paths, &options) {
-                    Ok(_) => ExitCode::SUCCESS,
-                    Err(err) => build_error(err.into()),
-                }
+            with_flags("check", rest, false, |paths, options, _profiles, _link| {
+                run_stopped(paths, options, Stage::Check)
             })
         }
-        ["expand", rest @ ..] => {
-            with_flags(
-                "expand",
-                rest,
-                false,
-                |paths, options| match check::expand(&paths, &options) {
-                    Ok((text, diagnostics)) => {
-                        print!("{text}");
-                        if diagnostics.is_empty() {
-                            ExitCode::SUCCESS
-                        } else {
-                            report(&diagnostics)
-                        }
+        ["fmt", rest @ ..] => lingua::fmt::command(rest),
+        ["expand", rest @ ..] => with_flags(
+            "expand",
+            rest,
+            false,
+            |paths, options, _profiles, _link| match check::expand(&paths, &options) {
+                Ok((text, diagnostics)) => {
+                    print!("{text}");
+                    if diagnostics.is_empty() {
+                        ExitCode::SUCCESS
+                    } else {
+                        report(&diagnostics)
                     }
-                    Err(err) => build_error(err.into()),
+                }
+                Err(err) => build_error(err.into()),
+            },
+        ),
+        ["pack", rest @ ..] => with_flags(
+            "pack",
+            rest,
+            false,
+            |paths, options, _profiles, _link| match check::pack(&paths, &options) {
+                Ok((out, clean)) => match std::io::Write::write_all(&mut std::io::stdout(), &out) {
+                    Ok(()) if clean => ExitCode::SUCCESS,
+                    _ => ExitCode::FAILURE,
                 },
-            )
+                Err(err) => build_error(err.into()),
+            },
+        ),
+        ["build", rest @ ..] => {
+            with_flags("build", rest, true, |paths, options, profiles, link| {
+                build_paths(&paths, &options, &profiles, link)
+            })
         }
-        ["build", rest @ ..] => with_flags("build", rest, true, |paths, options| {
-            build_paths(&paths, &options)
-        }),
-        ["lir", path] => dump_program(path, |program| {
-            let lowered = build::lower(program)?;
-            Ok(lir::dump(&lowered.functions, &lowered.sites))
-        }),
+        ["tir", path] => view(path, Stage::Tir),
+        ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
+        ["lir", path] => view(path, Stage::Lir),
         ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", path] => dump_program(path, |program| {
-            Ok(build::select(program)?
-                .iter()
-                .map(|progs| amd64::dump(progs))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }),
+        ["asm", path] => view(path, Stage::Asm),
         ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
@@ -118,16 +146,20 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--dynamic`
+// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--dynamic`,
+// `--profile`, `--serve`, and `--stop`.
 fn with_flags(
     command: &str,
     args: &[&str],
     build: bool,
-    run: impl FnOnce(Vec<PathBuf>, Options) -> ExitCode,
+    run: impl FnOnce(Vec<PathBuf>, Options, Vec<build::Profile>, build::Link) -> ExitCode,
 ) -> ExitCode {
     let mut options = Options::default();
     let mut paths = Vec::new();
+    let mut profiles = Vec::new();
+    let mut link = build::Link::Static;
     let (mut refresh, mut offline) = (false, false);
+    let (mut serve, mut stop) = (false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match *arg {
@@ -137,11 +169,30 @@ fn with_flags(
             },
             "--refresh" => refresh = true,
             "--offline" => offline = true,
-            "--dynamic" if build => {
+            "--dynamic" if build => link = build::Link::Dynamic,
+            "--static" if build => {
                 return usage_error(
-                    "`--dynamic` is not implemented yet; drop it to build a static linux/amd64 executable",
+                    "static is the default on linux; darwin binaries always link libSystem; remove --static",
                 );
             }
+            "--profile" if build => match args.next() {
+                Some(name) => match build::Profile::parse(name) {
+                    Some(profile) if profiles.contains(&profile) => {
+                        return usage_error(&format!(
+                            "`--profile {name}` was given twice; name each profile once"
+                        ));
+                    }
+                    Some(profile) => profiles.push(profile),
+                    None => {
+                        return usage_error(&format!(
+                            "`--profile {name}` is not a profile; use `debug` or `release`"
+                        ));
+                    }
+                },
+                None => return usage_error("`--profile` needs `debug` or `release`"),
+            },
+            "--serve" if build => serve = true,
+            "--stop" if build => stop = true,
             flag if flag.starts_with('-') => {
                 return usage_error(&format!("unknown flag `{flag}` for {command}"));
             }
@@ -156,7 +207,22 @@ fn with_flags(
         (false, true) => Cache::Offline,
         (false, false) => Cache::Default,
     };
-    run(paths, options)
+    if serve && stop {
+        return usage_error("`--serve` and `--stop` cannot be used together; pick one");
+    }
+    if link == build::Link::Dynamic && (serve || stop) {
+        let which = if serve { "--serve" } else { "--stop" };
+        return usage_error(&format!(
+            "`{which}` does not take `--dynamic`; the submitted job names its link mode"
+        ));
+    }
+    if serve {
+        return serve_command(&paths, &options, &profiles);
+    }
+    if stop {
+        return stop_command(&paths, &options, &profiles);
+    }
+    run(paths, options, profiles, link)
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {
@@ -227,39 +293,242 @@ fn build_error(err: build::Error) -> ExitCode {
             );
             ExitCode::FAILURE
         }
+        build::Error::Rendered(text) => {
+            eprint!("{text}");
+            ExitCode::FAILURE
+        }
     }
 }
 
-fn build_paths(paths: &[PathBuf], options: &Options) -> ExitCode {
-    let image = match build::check(paths, options).and_then(|program| build::build_tir(&program)) {
-        Ok(image) => image,
+fn shown_output(path: &Path) -> String {
+    let text = path.display().to_string();
+    if path.is_relative() && !text.starts_with('.') {
+        format!("./{text}")
+    } else {
+        text
+    }
+}
+
+fn runner_flags(
+    which: &str,
+    paths: &[PathBuf],
+    options: &Options,
+    profiles: &[build::Profile],
+) -> Result<(), ExitCode> {
+    if !paths.is_empty() {
+        let message = if which == "--serve" {
+            "`--serve` waits for jobs; run `lingua build PATH` to submit one"
+        } else {
+            "`--stop` does not take a path"
+        };
+        return Err(usage_error(message));
+    }
+    if !profiles.is_empty() {
+        return Err(usage_error(&format!(
+            "`{which}` does not take `--profile`; the submitted job names its profile"
+        )));
+    }
+    if options.cache != Cache::Default {
+        return Err(usage_error(&format!(
+            "`{which}` does not take `--refresh` or `--offline`; the submitted job names the cache policy"
+        )));
+    }
+    Ok(())
+}
+
+fn source_root(options: &Options) -> Result<PathBuf, ExitCode> {
+    match check::resolve(&[], options.source_root.as_deref()) {
+        Ok((root, _, _)) => Ok(root),
+        Err(err) => Err(build_error(err.into())),
+    }
+}
+
+fn serve_exit(err: build::serve::ServeError) -> ExitCode {
+    match err {
+        build::serve::ServeError::Usage(message) => usage_error(&message),
+        build::serve::ServeError::Broken(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve_command(paths: &[PathBuf], options: &Options, profiles: &[build::Profile]) -> ExitCode {
+    if let Err(code) = runner_flags("--serve", paths, options, profiles) {
+        return code;
+    }
+    let root = match source_root(options) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    let listener = match build::serve::bind(&root) {
+        Ok(listener) => listener,
+        Err(err) => return serve_exit(err),
+    };
+    println!(
+        "listening for jobs at {}\n`lingua build` in this source root submits here. Stop with `lingua build --stop`.",
+        listener.path().display()
+    );
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut runner = build::Runner::new();
+    match listener.run(&mut runner) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => serve_exit(err),
+    }
+}
+
+fn stop_command(paths: &[PathBuf], options: &Options, profiles: &[build::Profile]) -> ExitCode {
+    if let Err(code) = runner_flags("--stop", paths, options, profiles) {
+        return code;
+    }
+    let root = match source_root(options) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    match build::serve::stop(&root) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => usage_error(&format!(
+            "no runner is listening in {}; start one with `lingua build --serve`",
+            root.display()
+        )),
+        Err(err) => serve_exit(err),
+    }
+}
+
+fn take_standing(
+    jobs: &[build::Job],
+) -> Result<Option<Vec<build::Outcome>>, build::serve::ServeError> {
+    let job = &jobs[0];
+    let build::Input::Paths(paths) = &job.input else {
+        return Ok(None);
+    };
+    let Ok((root, _, _)) = check::resolve(paths, job.options.source_root.as_deref()) else {
+        return Ok(None);
+    };
+    build::serve::submit(&root, jobs)
+}
+
+fn build_paths(
+    paths: &[PathBuf],
+    options: &Options,
+    profiles: &[build::Profile],
+    link: build::Link,
+) -> ExitCode {
+    let jobs = match build::compile_jobs(paths, options, profiles) {
+        Ok(Some(jobs)) => jobs,
+        Ok(None) => {
+            let profiles = if profiles.is_empty() {
+                &[build::Profile::Debug][..]
+            } else {
+                profiles
+            };
+            profiles
+                .iter()
+                .map(|profile| {
+                    build::Job::new(
+                        paths.to_vec(),
+                        options.clone(),
+                        *profile,
+                        profile.output_name(),
+                    )
+                })
+                .collect()
+        }
         Err(err) => return build_error(err),
     };
-    if let Err(err) = build::write_output(std::path::Path::new("."), &image) {
+    // `--dynamic` applies to every job, including those a compile program submits
+    let jobs: Vec<build::Job> = jobs
+        .into_iter()
+        .map(|job| build::Job { link, ..job })
+        .collect();
+    let outputs: Vec<PathBuf> = jobs.iter().map(|job| job.output.clone()).collect();
+    match take_standing(&jobs) {
+        Ok(Some(outcomes)) => report_outcomes(&outputs, outcomes),
+        Ok(None) => {
+            let mut runner = build::Runner::new();
+            for job in jobs {
+                runner.submit(job);
+            }
+            report_outcomes(&outputs, runner.run())
+        }
+        Err(err) => serve_exit(err),
+    }
+}
+
+fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCode {
+    if outcomes.is_empty() {
         eprintln!(
-            "error: cannot write `./lingua-out`: {err}
-check that the current directory is writable"
+            "error: lingua build submitted no job\nthis is a bug in lingua; please report it"
         );
         return ExitCode::FAILURE;
     }
-    if !HOST_IS_LINUX_AMD64 {
+    if outputs.len() != outcomes.len() {
         eprintln!(
-            "note: ./lingua-out is a linux/amd64 executable; run it here with `docker run --rm --platform linux/amd64 -v \"$PWD\":/w -w /w debian:bookworm-slim ./lingua-out`"
+            "error: lingua build lost a job outcome\nthis is a bug in lingua; please report it"
         );
+        return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+    let many = outcomes.len() > 1;
+    // 0 success, 1 a job failed, 2 usage. Usage outranks a diagnostic.
+    let mut worst = 0u8;
+    let mut reported_usage = false;
+    for (output, outcome) in outputs.iter().zip(outcomes) {
+        match outcome {
+            build::Outcome::Wrote(path) => {
+                if !HOST_IS_LINUX_AMD64 {
+                    let shown = shown_output(&path);
+                    eprintln!(
+                        "note: {shown} is a linux/amd64 executable; run it here with `docker run --rm --platform linux/amd64 -v \"$PWD\":/w -w /w debian:bookworm-slim {shown}`"
+                    );
+                }
+            }
+            build::Outcome::Stopped(text) => print!("{text}"),
+            build::Outcome::Program(_) => {
+                let _ = build_error(build::Error::Internal(
+                    "the CLI submitted a job that stops at the checked program".to_owned(),
+                ));
+                worst = worst.max(1);
+            }
+            build::Outcome::Failed(build::Error::Usage(message)) => {
+                if !reported_usage {
+                    let _ = usage_error(&message);
+                    reported_usage = true;
+                }
+                worst = 2;
+            }
+            build::Outcome::Failed(err) => {
+                if many {
+                    eprintln!("{}:", shown_output(output));
+                }
+                let _ = build_error(err);
+                worst = worst.max(1);
+            }
+            build::Outcome::Unwritten { path, error } => {
+                let shown = shown_output(&path);
+                eprintln!(
+                    "error: cannot write `{shown}`: {error}\ncheck that the current directory is writable"
+                );
+                worst = worst.max(1);
+            }
+        }
+    }
+    match worst {
+        0 => ExitCode::SUCCESS,
+        2 => ExitCode::from(2),
+        _ => ExitCode::FAILURE,
+    }
 }
 
-// Checks `path` as a build would and prints `dump` of the program
-fn dump_program(
-    path: &str,
-    dump: impl FnOnce(&lingua::tir::TirProgram) -> Result<String, build::Error>,
-) -> ExitCode {
-    match build::check(&[PathBuf::from(path)], &Options::default()).and_then(|p| dump(&p)) {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => build_error(err),
-    }
+// Checks `path` as a build would, with the default options, and prints its view at `stage`
+fn view(path: &str, stage: Stage) -> ExitCode {
+    run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
+}
+
+// Runs one job in this process that stops at `stage` and writes no artifact
+fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode {
+    let job = build::Job {
+        stop: stage,
+        ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
+    };
+    report_outcomes(&[PathBuf::new()], vec![job.run()])
 }

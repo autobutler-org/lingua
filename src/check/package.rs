@@ -9,7 +9,7 @@ use crate::ast::{Module, Span};
 use crate::lex::Location;
 use crate::parse::parse_source;
 
-/// Flags shared by `check`, `expand`, and `build`.
+/// Flags shared by `check`, `expand`, `pack`, and `build`.
 #[derive(Debug, Default, Clone)]
 pub struct Options {
     /// `--source-root`: overrides the upward `lingua.toml` walk.
@@ -174,20 +174,47 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
     diagnostics
 }
 
-// The `*.lf` files directly in `root`, in lexicographic order
+/// The module key of `build.lf`, the compile program at the source root. It is not a module.
+pub(super) const COMPILE_PROGRAM: &str = "build";
+const COMPILE_PROGRAM_HELP: &str = "build.lf is the compile program; `lingua build` runs it";
+
+// The `*.lf` files directly in `root` except `build.lf`, in lexicographic order
 fn root_files(root: &Path) -> Vec<String> {
-    let mut keys: Vec<String> = std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lf"))
-                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut keys: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lf"))
+            .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|k| k != COMPILE_PROGRAM)
+            .collect()
+    });
     keys.sort();
     keys
+}
+
+/// What the binder declares only in `build.lf`, ahead of its own declarations.
+const COMPILE_PRELUDE: &str = "type Profile
+  Debug
+  Release
+end type Profile
+
+type Job
+  paths: List<Text>
+  profile: Profile
+  output: Text
+end type Job
+
+resource build
+  fn submit(job: Job) -> Nothing
+    writes
+end resource build
+";
+
+fn compile_prelude() -> Vec<crate::ast::Decl> {
+    parse_source(COMPILE_PRELUDE.as_bytes(), COMPILE_PROGRAM)
+        .expect("the compile prelude parses")
+        .decls
 }
 
 struct Loader {
@@ -210,6 +237,10 @@ impl Loader {
         let bytes = std::fs::read(self.root.join(&path)).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let module = match parse_source(&bytes, key) {
+            Ok(mut module) if key == COMPILE_PROGRAM => {
+                module.decls.splice(0..0, compile_prelude());
+                Some(module)
+            }
             Ok(module) => Some(module),
             Err(errors) => {
                 self.diagnostics.extend(
@@ -238,22 +269,26 @@ impl Loader {
         self.state.insert(key.to_owned(), 1);
         self.stack.push(key.to_owned());
         let i = self.read(key);
-        let imports: Vec<(String, Span)> = self.sources[i]
-            .module
-            .as_ref()
-            .map(|m| {
-                m.imports
-                    .iter()
-                    .map(|im| (im.path.clone(), im.span))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let imports: Vec<(String, Span)> = self.sources[i].module.as_ref().map_or_default(|m| {
+            m.imports
+                .iter()
+                .map(|im| (im.path.clone(), im.span))
+                .collect()
+        });
         for (target, span) in imports {
             let (path, text) = (self.sources[i].path.clone(), self.sources[i].text.clone());
-            let help = format!("the source root is {}", self.root.display());
+            let help = if target == COMPILE_PROGRAM {
+                COMPILE_PROGRAM_HELP.to_owned()
+            } else {
+                format!("the source root is {}", self.root.display())
+            };
             let problem = if !is_module_key(&target) {
                 Some(format!(
                     "`\"{target}\"` is not a module key; import a file directly in the source root by its stem"
+                ))
+            } else if target == COMPILE_PROGRAM {
+                Some(format!(
+                    "`\"{target}\"` is the compile program, not a module"
                 ))
             } else if target == key {
                 Some(format!("module `{key}` imports itself"))
@@ -294,11 +329,18 @@ impl Loader {
     }
 }
 
-/// Resolves the source root and loads every requested module and its import closure.
+/// One requested module file: the path to show the user, and its module key.
+pub type Requested = (PathBuf, String);
+
+/// The source root and the module files `paths` name (the root itself means each `*.lf`
+/// directly in it), with `L016` for a path outside the root. `paths` defaults to `.`.
 ///
 /// # Errors
 /// A usage error: a path that does not exist, or paths that imply different roots.
-pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
+pub fn resolve(
+    paths: &[PathBuf],
+    source_root: Option<&Path>,
+) -> Result<(PathBuf, Vec<Requested>, Vec<Diagnostic>), Error> {
     let paths: Vec<PathBuf> = if paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -308,7 +350,7 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
         .iter()
         .map(|p| canonical(p))
         .collect::<Result<_, _>>()?;
-    let root = if let Some(root) = &options.source_root {
+    let root = if let Some(root) = source_root {
         canonical(root)?
     } else {
         let roots: Vec<PathBuf> = canon.iter().map(|p| root_for(p)).collect();
@@ -322,20 +364,39 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
         roots[0].clone()
     };
     let mut diagnostics = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(root.join("lingua.toml")) {
-        diagnostics.extend(check_toml(&text));
-    }
-    let mut requested: Vec<String> = Vec::new();
+    let mut requested: Vec<Requested> = Vec::new();
     for (given, path) in paths.iter().zip(&canon) {
-        let keys = if *path == root {
+        let files: Vec<Requested> = if *path == root {
             root_files(&root)
+                .into_iter()
+                .map(|key| {
+                    let file = format!("{key}.lf");
+                    let shown = if *given == Path::new(".") {
+                        PathBuf::from(file)
+                    } else {
+                        given.join(file)
+                    };
+                    (shown, key)
+                })
+                .collect()
+        } else if path.parent() == Some(root.as_path())
+            && path.file_name() == Some(format!("{COMPILE_PROGRAM}.lf").as_ref())
+        {
+            diagnostics.push(
+                Diagnostic::new(
+                    "L016",
+                    format!("`{COMPILE_PROGRAM}.lf` is the compile program, not a module"),
+                    &given.display().to_string(),
+                )
+                .help(COMPILE_PROGRAM_HELP),
+            );
+            continue;
         } else if path.is_file()
             && path.extension().is_some_and(|e| e == "lf")
             && path.parent() == Some(root.as_path())
         {
             path.file_stem()
-                .map(|s| vec![s.to_string_lossy().into_owned()])
-                .unwrap_or_default()
+                .map_or_default(|s| vec![(given.clone(), s.to_string_lossy().into_owned())])
         } else {
             diagnostics.push(
                 Diagnostic::new(
@@ -347,12 +408,25 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
             );
             continue;
         };
-        for key in keys {
-            if !requested.contains(&key) {
-                requested.push(key);
+        for file in files {
+            if !requested.iter().any(|(_, key)| *key == file.1) {
+                requested.push(file);
             }
         }
     }
+    Ok((root, requested, diagnostics))
+}
+
+/// Resolves the source root and loads every requested module and its import closure.
+///
+/// # Errors
+/// A usage error: a path that does not exist, or paths that imply different roots.
+pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
+    let (root, requested, mut diagnostics) = resolve(paths, options.source_root.as_deref())?;
+    if let Ok(text) = std::fs::read_to_string(root.join("lingua.toml")) {
+        diagnostics.splice(0..0, check_toml(&text));
+    }
+    let requested: Vec<String> = requested.into_iter().map(|(_, key)| key).collect();
     let mut loader = Loader {
         root: root.clone(),
         sources: Vec::new(),
@@ -380,6 +454,97 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
         requested,
         diagnostics,
     })
+}
+
+/// `build.lf` and its import closure, when `paths` (default `.`) names a source root that has
+/// one. It is loaded apart from the modules, so it is never in their link set.
+///
+/// # Errors
+/// As [`load`].
+pub(super) fn load_compile_program(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<Option<Loaded>, Error> {
+    let (root, _, _) = resolve(paths, options.source_root.as_deref())?;
+    let names_root =
+        paths.is_empty() || paths.iter().any(|p| canonical(p).is_ok_and(|p| p == root));
+    if !names_root || !root.join(format!("{COMPILE_PROGRAM}.lf")).is_file() {
+        return Ok(None);
+    }
+    let mut loader = Loader {
+        root: root.clone(),
+        sources: Vec::new(),
+        index: HashMap::new(),
+        state: HashMap::new(),
+        stack: Vec::new(),
+        order: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    loader.visit(COMPILE_PROGRAM);
+    let Loader {
+        mut sources,
+        order,
+        diagnostics,
+        ..
+    } = loader;
+    sources.sort_by_key(|s| order.iter().position(|k| *k == s.key));
+    Ok(Some(Loaded {
+        root,
+        cache: options.cache,
+        sources,
+        requested: vec![COMPILE_PROGRAM.to_owned()],
+        diagnostics,
+    }))
+}
+
+/// Not a directory. A provider-cache read misses, and `--offline` does not write one.
+const MEMORY_ROOT: &str = "/lingua-playground";
+
+/// One module from `source`, with no filesystem walk. Imports are `L016`: the playground
+/// compiles this file alone. The cache policy is [`Cache::Offline`], so a provider effect
+/// is not run.
+pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
+    let path = format!("{key}.lf");
+    let mut diagnostics = Vec::new();
+    let module = match parse_source(source.as_bytes(), key) {
+        Ok(module) => {
+            for import in &module.imports {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "L016",
+                        format!(
+                            "module `{}` is not loaded; the playground compiles this file alone",
+                            import.path
+                        ),
+                        &path,
+                    )
+                    .at(source, import.span)
+                    .help("paste the other module into this file, or drop the import"),
+                );
+            }
+            Some(module)
+        }
+        Err(errors) => {
+            diagnostics.extend(
+                errors
+                    .iter()
+                    .map(|d| Diagnostic::from_parse(d, &path, source)),
+            );
+            None
+        }
+    };
+    Loaded {
+        root: PathBuf::from(MEMORY_ROOT),
+        cache: Cache::Offline,
+        sources: vec![Source {
+            key: key.to_owned(),
+            path,
+            text: source.to_owned(),
+            module,
+        }],
+        requested: vec![key.to_owned()],
+        diagnostics,
+    }
 }
 
 #[cfg(test)]

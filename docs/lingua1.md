@@ -192,6 +192,7 @@ Formatter input is the parse tree before splice. It does not need types. A file 
 |---|---|---|---|
 | Lex | `lingua lex FILE` | `.tokens` | One token per line: `line:col Kind(payload)`. The `Eof` token is omitted. |
 | Parse | `lingua parse FILE` | `.ast` | One S-expression for the untyped AST of the file, in the form below. Spans are omitted. |
+| Typed IR | `lingua tir PATH` | `.tir` | One S-expression for the checked link set, in the form below. Spans are omitted. |
 
 The `.ast` form:
 
@@ -199,7 +200,7 @@ The `.ast` form:
 - Every AST `String`, names included, is a double-quoted string escaped with `\"`, `\\`, `\n`, and `\t`. A bare atom is therefore always a head, a tag, `true` / `false`, an integer, or `nil` for an absent option. Names are quoted because `nil` is a legal `ident`.
 - A list field is `(label item ...)`: `(params ...)`, `(args ...)`, `(then ...)`, `(else ...)`. When a list is a node's only payload, its items follow the head directly: `(text ...)`, `(statements ...)`, `(stmt-arm ...)`, `(list-pat ...)`.
 - Tags are bare atoms. Effects are `pure`, `reads-clock`, `reads-net`, `reads-fs`, `reads-catalog`, `(reads "db")`, and `(writes "x")`. Operators are `add sub mul div rem eq ne lt gt le ge`. `Set` ops are `assign` and `add-assign`. Arm kinds are `expr-arms` and `stmt-arms`. Resource ops are `read` and `write`. A function body is `primitive` or `(statements ...)`. An expectation is `(value e)` or `(exception "m")`. Text parts are `(literal "...")` and `(hole e)`.
-- The `broken` flag is a trailing `true` or `false` on `list` and `call`. An argument is `(arg "name" e)`, or `(arg nil e)` when it is positional.
+- The `broken` flag is a trailing `true` or `false` on `list` and `call`. `fs-read` and `catalog-columns` carry trailing `named` and `broken` bools. An argument is `(arg "name" e)`, or `(arg nil e)` when it is positional.
 - A node prints on one line when it fits in 80 columns. Otherwise the head and its leading atoms stay on the first line, and each remaining child goes on its own line, indented two spaces.
 
 ```lisp
@@ -210,7 +211,9 @@ The `.ast` form:
   stmt-arms)
 ```
 
-Each dump keeps everything the next stage reads. A `.tokens` file can feed the parser instead of re-lexing, and an `.ast` file can feed bind, typecheck, the interpreter, or `build` instead of re-parsing. This makes a stage testable on its own: golden tests compare a dump against a checked-in file, and a later phase can start from a hand-written `.ast` fixture. A tree read from an `.ast` file has no source positions, so its diagnostics have no span. lingua1 does not ship a reader for either form. The lossless rule exists so that one can be added later without changing the format.
+The `.tir` form is defined in `src/tir/dump.rs`. `lingua tir PATH` checks `PATH` the way `lingua lir` does, then prints one `(program (main "name") (module "key" "path" ...) ...)`. A shared symbol name is printed `name#id`. Every expression ends with `:` and its type. `int-min` and `int-max` stand for the limits of `i64`. There is no reader.
+
+Each dump keeps everything the next stage reads. A `.tokens` file can feed the parser instead of re-lexing, and an `.ast` file can feed bind, typecheck, the interpreter, or `build` instead of re-parsing. This makes a stage testable on its own: golden tests compare a dump against a checked-in file, and a later phase can start from a hand-written `.ast` fixture. A tree read from an `.ast` file has no source positions, so its diagnostics have no span. lingua1 does not ship a reader for these forms. The lossless rule exists so that one can be added later without changing the format.
 
 **Source generation.** The front end runs in both directions. Each inverse goes back exactly one phase, so source generation is unparse followed by unlex:
 
@@ -221,7 +224,7 @@ inverse:  untyped AST --unparse--> tokens --unlex--> source
 
 | Inverse | Input | Output | Round trip |
 |---|---|---|---|
-| unparse | untyped AST | A token list in the [Formatter](#formatter) layout. unparse picks the line breaks and indent and gives each token its `line:col`. `broken` lists and calls get one element per line. Closers are generated: `end fn <name>`, `end type <name>`, or `end resource <name>` from the declaration, and bare `end` for every inner block. | `parse(unparse(a)) == a`, ignoring spans |
+| unparse | untyped AST | A token list in the [Formatter](#formatter) layout. unparse picks the line breaks and indent and gives each token its `line:col`. `broken` lists and calls get one element per line, except a broken list of literals, which packs several per line to 80 columns. Closers are generated: `end fn <name>`, `end type <name>`, or `end resource <name>` from the declaration, and bare `end` for every inner block. | `parse(unparse(a)) == a`, ignoring spans |
 | unlex | token list | Source with each token's lexeme placed at its `line:col`, and line breaks from `Newline` tokens. Strings are re-escaped. | `lex(unlex(t)) == t` |
 
 Layout belongs to unparse, and unlex makes no layout choices. That keeps unlex the exact inverse of lex for any token list, whether it came from lex, from unparse, or from an edit. The AST stores no closer. A tree that parsed already passed `L002` and `L003`, so the opener alone fixes the closer.
@@ -242,7 +245,7 @@ The string must be one `ident` spelling: a letter followed by letters, digits, o
 
 Every `PATH` must be that root directory, or a `*.lf` file directly in it. A file in a subdirectory, a directory that is not the root, or any path outside the root is `L016` with summary `path is outside the source root`. The `help:` line prints the root. The tool does not recurse. `provided/` is not scanned and its files are not modules.
 
-`lingua.toml` is optional. A present `version` other than `lingua1` is `L050`. Absence of `version` means `lingua1`. The other legal keys are `[db] url`, a string read by `catalog.columns`, and `[net] allow_non_public`, a boolean. Absence of that boolean means false. Any other key is `L050`.
+`lingua.toml` is optional. A present `version` other than `lingua1` is `L050`. Absence of `version` means `lingua1`. The other legal keys are `[db] url`, a string read by `catalog.columns`, and `[net] allow_non_public`, a boolean. Absence of that boolean means false. Any other key is `L050`. The [compile program](#compile-program) adds no key.
 
 ```toml
 version = "lingua1"
@@ -254,7 +257,7 @@ url = "postgres://localhost/shop"
 allow_non_public = false
 ```
 
-**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order.
+**Package.** Every `*.lf` file directly in the source root is a module of that package. Subdirectories other than `provided/` are not modules in lingua1 (`L016` if an import uses a slash; the directory is not scanned). `provided/` is the provider cache, not a set of importable modules. A directory argument that is the root lists those `*.lf` files in lexicographic path order. `build.lf` at the root is the [compile program](#compile-program), not a module. The root scan skips it.
 
 **Exports.** Every file-level type name, variant constructor, function name, and file-level `const` is exported. Resource names are not exports. `import db from "fulfillment"` is `L010`, and the help list omits `db`. Package-level lookup does not see resources, so `L069` does not consider them. Same-module effects still see the resource declared in that module. `provide` names are exported types of the module that contains the comptime block. There is no private. Importing a sum type also binds its constructors. Importing a constructor by itself is legal (`import half_up from "money"`). Importing both `Rounding` and `half_up` binds the same constructor once and is not a duplicate. Importing the same name twice is `L017`.
 
@@ -278,6 +281,65 @@ flowchart LR
 ```
 
 `parse_discount` lives in `order.lf` with `Discount`, so the sample does not import `Discount`. `fulfillment.lf` does not share `Order` with `order.lf`. The two `Order` types are different nominal types in different modules. `CustomerId` in `fulfillment.lf` is not `CustomerId` anywhere else.
+
+### Compile program
+
+`{source_root}/build.lf` is the compile program. It chooses the jobs `lingua build` runs. The stem `build` is reserved. The root scan skips `build.lf`, so it is never a module and never in a link set, and its `main` is not a second `main` under `L074`. An explicit `build.lf` path, or `import ... from "build"`, is `L016`; the `help:` line says `lingua build` runs it. `build.lf` may import modules of the root. They are checked with it and stay modules.
+
+**Compile prelude.** The binder declares these in `build.lf` only, ahead of the file's own declarations:
+
+```lingua
+type Profile
+  Debug
+  Release
+end type Profile
+
+type Job
+  paths: List<Text>
+  profile: Profile
+  output: Text
+end type Job
+
+resource build
+  fn submit(job: Job) -> Nothing
+    writes
+end resource build
+```
+
+They are ordinary declarations of that file. Declaring `Profile`, `Job`, or `build` again in `build.lf` is `L017`. No other module sees them, so `writes build` in a module is `L011`. There is no new keyword and no new grammar. `Job` has no target field.
+
+**Entry.** The compile program's entry is `fn main() -> Nothing` with `writes build`. It may have zero examples, like any `main`. `build.lf` with no `main` is `L074`. A parameter, `Process` included, is `L075`, and so is a return type other than `Nothing`. Any effect other than `writes build` is `L025`. A second `main` in `build.lf` is a duplicate declaration, `L017`. `lingua check` of the source root checks `build.lf` and applies these rules. `check` of a file does not read it.
+
+**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile`, written to its `output`. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
+
+A program that records no job is `L078`, and so are two jobs whose `output` texts are equal. Either builds nothing and points at `main`.
+
+**Default program.** Without `build.lf`, and for `lingua build FILE.lf` even when the root has one, `lingua build` runs the default program. It submits one job: the given `PATH`s, `Debug`, and `lingua-out`. With `--profile`, it submits one job per named profile instead, written to `lingua-out` or `lingua-out-release`. For `lingua build` of a root, the default program is this `build.lf`:
+
+```lingua
+fn main() -> Nothing
+  writes build
+
+  build.submit(Job([], Debug, "lingua-out"))
+  return nothing
+end fn main
+```
+
+**Matrix.** A matrix is repeated `build.submit` in ordinary Lingua. Without `build.lf`, a root with two entry files, `cli.lf` and `server.lf`, cannot be built as a directory, because both define `main` (`L074`). This `build.lf` builds each file in both profiles:
+
+```lingua
+fn main() -> Nothing
+  writes build
+
+  build.submit(Job(["cli.lf"], Debug, "cli"))
+  build.submit(Job(["cli.lf"], Release, "cli-release"))
+  build.submit(Job(["server.lf"], Debug, "server"))
+  build.submit(Job(["server.lf"], Release, "server-release"))
+  return nothing
+end fn main
+```
+
+The jobs of one source root run one at a time, because they share its `provided/` cache.
 
 ### Name resolution
 
@@ -732,7 +794,7 @@ Exactly one effect line, immediately after the header and before examples.
 | `writes R` | `pure`, `reads R`, `writes R`, `log`, `reads` and `writes` operations of `R` | resource `R` |
 | `reads clock` | `pure`, other `reads clock`, `log`, `clock.now()` | keyword `clock` |
 
-`R` is a resource declared in the **same** module. Resources are not imported. `clock` is not a declarable resource (`clock` is a keyword). `writes clock` is a syntax error. A function cannot both read `db` and read `clock`. The `reads clock` function gets an `Int` and passes it down:
+`R` is a resource declared in the **same** module. Resources are not imported. `build` is a resource only in the [compile program](#compile-program). `clock` is not a declarable resource (`clock` is a keyword). `writes clock` is a syntax error. A function cannot both read `db` and read `clock`. The `reads clock` function gets an `Int` and passes it down:
 
 ```lingua
 type CustomerId = Text
@@ -947,7 +1009,7 @@ type Customer
 end type Customer
 ```
 
-`lingua expand` prints that text and a trailing newline. `lingua pack`, when `Customer` is imported, puts the same text in the header under a line `# expanded`. The cache file `provided/<module>.lf` is that same declaration. A second `provide` in the same block is the next declaration in the file, in source order.
+`lingua expand` prints that text and a trailing newline, in place of the generative declaration. `lingua pack`, when `Customer` is imported, puts the same text in the header under a line `# expanded`. The cache file `provided/<module>.lf` is that same declaration. A second `provide` in the same block is the next declaration in the file, in source order.
 
 **One operation per resource still holds.** `fulfillment.lf` declares `resource db` with `open_orders`. That operation is scripted in function examples and has no v1 runtime backend (`L072` from `lingua build`). `catalog.columns` is a prelude operation. The keyword is `catalog`, not the resource name `db`. It is in scope only where `reads catalog` is declared:
 
@@ -978,6 +1040,62 @@ type OrderRow
   active: Bool
 end type OrderRow
 ```
+
+Sum fixture. A sum mixes zero-payload, bounded, and nominal payloads. The payload `Cents` resolves through the module's own import:
+
+```lingua
+import Cents from "money"
+
+type Promo
+  pure
+  comptime
+    return sum_from_variants([
+      SumVariant(name: "NoPromo", payload: ""),
+      SumVariant(name: "PercentOff", payload: "Int in 1 through 100"),
+      SumVariant(name: "AmountOff", payload: "Cents"),
+    ])
+  end
+end type Promo
+```
+
+`type Promo` expands to exactly:
+
+```lingua
+type Promo
+  NoPromo
+  PercentOff(Int in 1 through 100)
+  AmountOff(Cents)
+end type Promo
+```
+
+Record fixture. In the same module, after `Promo`, a record mixes `Int`, a nominal type, a bound, and the generated sum:
+
+```lingua
+type Offer
+  pure
+  comptime
+    return record_from_fields([
+      RecordField(name: "id", type_text: "Int"),
+      RecordField(name: "price", type_text: "Cents"),
+      RecordField(name: "quantity", type_text: "Int in 1 through 100"),
+      RecordField(name: "promo", type_text: "Promo"),
+    ])
+  end
+end type Offer
+```
+
+`type Offer` expands to exactly:
+
+```lingua
+type Offer
+  id: Int
+  price: Cents
+  quantity: Int in 1 through 100
+  promo: Promo
+end type Offer
+```
+
+The module's cache file is `Promo`, a blank line, then `Offer`.
 
 ### Macros
 
@@ -1094,7 +1212,7 @@ Canonical layout:
 
 - Indent is two spaces per open construct (`fn`, `type`, `resource`, `example`, `comptime`, generative body, `if`, `else`, `match`, match-arm block, `for`, `while`).
 - Indent is computed from `end` and from match-arm extent, never from the input indent.
-- One statement per line. The formatter does not wrap expressions and does not move a break into or out of a list or a call. If the parser saw a newline inside `[]` or `()`, the reprint is broken: one element or argument per line, trailing comma, closing delimiter on its own line at the opening indent. Otherwise the list or call is one line. Example bindings may keep `[` on the line after `:`.
+- One statement per line. The formatter does not wrap expressions and does not move a break into or out of a list or a call. If the parser saw a newline inside `[]` or `()`, the reprint is broken: one element or argument per line, a trailing comma when the grammar allows one, and the closing delimiter on its own line at the opening indent. A broken list of literals is the exception. A literal is an integer with an optional leading `-`, `true`, `false`, `nothing`, or a string with no holes. A list of lists is not a list of literals. Those literals pack several per line, as many as fit in 80 columns, with a trailing comma after every element and a space after a comma only when another element follows on that line. The first literal on a line is printed even when it alone is wider than 80. A list or call the parser did not break stays one line, however long. Example bindings may keep `[` on the line after `:`.
 - One blank line between top-level declarations. One blank line between the last `example` and the body or `primitive`. No other blank lines inside a declaration.
 - No blank line between the header, the effect, and the first example.
 - One space after `,` and `:`. No space before `,` or `:`. One space around `=`, `+=`, `->`, and binary operators. No space before `(`. No space immediately inside `()` or `[]`.
@@ -1122,7 +1240,6 @@ Not included: bodies of imported functions, comments from the imported file, tra
 ```text
 # lingua pack order.lf
 # module order
-# source root: /src
 # language: lingua1
 
 # import Cents from "money"
@@ -1178,9 +1295,13 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `types_from_openapi` | `(body: Text) -> Type` | `pure` | see OpenAPI subset below. One schema: that product or sum. Several: a module `Type` |
 | `schema` | `(body: Text, name: Text) -> Type` | `pure` | one named schema as a product or sum. Unknown name: `fail "unknown schema"` |
 | `Column` | `name: Text`, `sql_type: Text` | | prelude product |
+| `SumVariant` | `name: Text`, `payload: Text` | | prelude product. `payload` is type text, or `""` for no payload |
+| `RecordField` | `name: Text`, `type_text: Text` | | prelude product. `type_text` is type text |
 | `Process` | `program: Text`, `args: List<Text>`, `os: Text`, `arch: Text`, `pid: Int at least 1`, `thread: Thread`, `parallelism: Int at least 1` | | prelude product. The optional parameter of `main`. See Entry |
 | `Thread` | `id: Int`, `name: Text` | | prelude product. The main thread |
 | `record_from_columns` | `(columns: List<Column>) -> Type` | `pure` | product `Type`. See column mapping below |
+| `record_from_fields` | `(fields: List<RecordField>) -> Type` | `pure` | product `Type`. See field mapping below |
+| `sum_from_variants` | `(variants: List<SumVariant>) -> Type` | `pure` | sum `Type`. See `SumVariant` mapping below |
 | `catalog.columns` | `(table: Text) -> Result<List<Column>, DbMetaError>` | `reads catalog` | keyword call `catalog.columns(table)`. One parameter, so positional is legal. Not a method of `resource db`. In scope only under `reads catalog` |
 | `DbMetaError` | `NotConfigured`, `DbUnavailable(Text)` | | closed sum. `DbUnavailable` is not `NetUnavailable` and not `DbError.Unavailable` |
 
@@ -1201,6 +1322,12 @@ Ambient in every module. Not imported. Not exported by user modules.
 No `allOf`, `oneOf`, arrays, or numeric formats. Those are `fail "unsupported schema"`. `schema(body: body, name: name)` returns that one product or sum. Both parameters are `Text`, so a positional call is `L021`. Unknown `name` is `fail "unknown schema"`. `types_from_openapi` returns that product or sum when `components.schemas` has one entry, and a module `Type` (the named products and sums in key order) when it has several. A generative `type` body that returns the module is `L073`.
 
 **Column mapping.** `record_from_columns` builds one product. PostgreSQL `typname` values normalize before the product is built: `smallint`, `integer`, `bigint`, `int2`, `int4`, and `int8` become `Int`; `boolean` and `bool` become `Bool`; `text`, `varchar`, `character varying`, and `bpchar` become `Text`. Anything else is `fail "unknown sql type"`. An empty list is `fail "no columns"`. A `name` that is not an identifier is `fail "bad column name"`. A repeated name is `fail "duplicate column"`. Field order is list order. The orders fixture above is the normative input and output.
+
+**Type text.** `sum_from_variants` and `record_from_fields` spell a type as `Text` that must lex and parse, as source does, to exactly one `type-expr`: `"Int"`, `"Cents"`, `"Int in 1 through 100"`, `"List<Line>"`, `"Result<Cents, ParseError>"`. Each product has two `Text` fields, so its construction is named. The builder checks only its argument, and each of its `fail`s is `L058`. It does not resolve names; the expansion does. The generated declaration is checked as if it were written in the module that declares the generative type or holds the `comptime` block, so type text resolves in that module's declarations, its imports, and the prelude, and the codes of a written declaration apply at the generated name: an unknown type is `L011`, a name that is not a type is `L020`, a bound that does not fold is `L060`. Type text may name another generated type, and a reference back to the declaration being generated is a recursive type, as in a written one, not `L061`. `lingua expand` prints type text in the formatter's layout, so the cache file re-parses to the same declaration and resolves in the same module.
+
+**SumVariant mapping.** `sum_from_variants` builds one sum. Each `SumVariant` is one variant, in list order. `name` is the constructor. `payload: ""` is a zero-payload variant; any other `payload` is type text. An empty list is `fail "no variants"`. A `name` that is not an `ident`, including a keyword such as `Ok`, is `fail "bad variant name"`. A repeated name is `fail "duplicate variant"`. A payload that is not type text is `fail "bad payload type"`. A variant spelled like a prelude name (`OutOfRange`, `Column`) or like another file-level name of that module is `L017`. The constructors are exported, imported, and packed like a written sum's. The `Promo` fixture above is the normative input and output.
+
+**Field mapping.** `record_from_fields` builds one product from source type spellings. `record_from_columns` stays the builder for database catalogs. Each `RecordField` is one field, in list order. An empty list is `fail "no fields"`. A `name` that is not an `ident` is `fail "bad field name"`. A repeated name is `fail "duplicate field"`. A `type_text` that is not type text, `""` included, is `fail "bad field type"`: a written field always has a `type-expr`. The `Offer` fixture above is the normative input and output.
 
 `split`'s separator and text share a type on purpose: a swapped positional call would still be `Text`. The name `separator:` is the rail.
 
@@ -1242,7 +1369,7 @@ L031: match on Discount is missing a variant
 | `L013` | Duplicate binding, or a binding that shadows |
 | `L014` | `set` on a `let`, parameter, or pattern binding |
 | `L015` | Import cycle |
-| `L016` | Module not found, bad module key, self-import, or a `PATH` outside the source root |
+| `L016` | Module not found, bad module key, self-import, a `PATH` outside the source root, or `build.lf` (the compile program) as a path or import |
 | `L017` | Duplicate declaration, duplicate import, or clash with the prelude |
 | `L018` | Unreachable statement |
 | `L020` | Type mismatch that is not specifically narrowing |
@@ -1289,9 +1416,10 @@ L031: match on Discount is missing a variant
 | `L071` | `--offline` and one generated declaration has no entry in `provided/<module>.lf`. One diagnostic per missing name |
 | `L072` | A declared provider effect cannot be performed by the host at all, or `lingua build` sees a runtime resource operation with no backend (`open_orders`). A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable("timeout"))` or `Err(DbUnavailable("timeout"))`. Neither is this code |
 | `L073` | `types_from_openapi` returned a module `Type` where one record or sum is required |
-| `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking. No binary is written. A `main` with the wrong signature still counts toward this code |
-| `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
+| `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code |
+| `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
 | `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap |
+| `L078` | The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main` |
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
@@ -1988,18 +2116,21 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, and `build`. There is
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
 | 1 | One or more Lingua diagnostics, or `fmt --check` would change a file. |
-| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`. This is not a Lingua diagnostic and has no `L` code. |
+| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--profile` other than `debug` or `release`, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
 lingua --version
 lingua lex FILE
 lingua parse FILE
+lingua tir PATH
 lingua check [--source-root PATH] [--refresh | --offline] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
 lingua expand [--source-root PATH] [--refresh | --offline] [PATH ...]
-lingua build [--source-root PATH] [--dynamic] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
+lingua build --serve [--source-root PATH]
+lingua build --stop [--source-root PATH]
 ```
 
 `--version` prints `lingua1` and nothing else.
@@ -2008,7 +2139,7 @@ lingua build [--source-root PATH] [--dynamic] [--refresh | --offline] [PATH ...]
 
 `check`, `expand`, `pack`, and the check inside `build` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
 
-`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints the expanded type text to stdout. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path is `./lingua-out`. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
+`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type` or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
 
 **Entry.** The process starts at a file-level function:
 
@@ -2017,7 +2148,7 @@ fn main() -> Nothing
 fn main(process: Process) -> Nothing
 ```
 
-The parameter list is empty, or one parameter of type `Process` with any name. The return type is `Nothing`. Any other parameter list, or any other return type, is `L075`. `main` may have zero examples (see [Example before body](#key-decisions)). The effect is `pure` or `reads clock`. Any other effect on `main` is `L025`. `lingua build FILE` links `FILE` and the modules in its import closure. The entry is `main` in `FILE`. A `main` in an imported module is a second `main`. `lingua build DIR` links every module directly in the source root, and `DIR` must be that root. A resource-operation call anywhere in that link set's runtime residue is `L072`, so building a directory that contains `fulfillment.lf` fails even when `main` does not call `open_orders`. Zero `main` functions, or more than one, is `L074`. A `main` with the wrong signature still counts toward `L074`. No binary is written.
+The parameter list is empty, or one parameter of type `Process` with any name. The return type is `Nothing`. Any other parameter list, or any other return type, is `L075`. `main` may have zero examples (see [Example before body](#key-decisions)). The effect is `pure` or `reads clock`. Any other effect on `main` is `L025`. `lingua build FILE` links `FILE` and the modules in its import closure. The entry is `main` in `FILE`. A `main` in an imported module is a second `main`. `lingua build DIR` links every module directly in the source root, and `DIR` must be that root. A resource-operation call anywhere in that link set's runtime residue is `L072`, so building a directory that contains `fulfillment.lf` fails even when `main` does not call `open_orders`. Zero `main` functions, or more than one, is `L074`. A `main` with the wrong signature still counts toward `L074`. No binary is written. The compile program's `main` is never in a link set and has its own rules (see [Compile program](#compile-program)).
 
 **`Process`.** The runtime fills it once, before `main` runs:
 
@@ -2158,8 +2289,8 @@ Expr =
   | Quote(Span, QuoteBody)
   | Unquote(Span, Expr)
   | ClockNow(Span)
-  | FsRead(Span, Expr)
-  | CatalogColumns(Span, Expr)
+  | FsRead(Span, Expr, named: bool, broken: bool)
+  | CatalogColumns(Span, Expr, named: bool, broken: bool)
 
 QuoteBody = QuotedStmt(Stmt) | QuotedExpr(Expr)
 
@@ -2443,6 +2574,8 @@ Rollback of a bad checker build is reverting the toolchain binary. `provided/*.l
 
 **A separate `comptime fn`, or folding every runtime `let`.** A restricted function subset would split the language the model has to learn, and folding a `let` because the compiler can see a literal would make runtime and compile time depend on inference. The marker stays on the use site. Type bounds, const initializers, examples, and generative bodies are comptime contexts and never demote. The cost is that `const n = next_pow2(input)` is `L060` instead of a quiet runtime binding, which is the point of the rule.
 
+**Builders that name types some other way.** `sum_from_variants` and `record_from_fields` spell a type as `type-expr` text. Three other spellings were rejected. PostgreSQL names, as `record_from_columns` uses, cannot say `Cents`, `Int in 1 through 100`, or another sum, which is what a payload or a domain field usually is. A type name used as a `Type` value (`payload: Cents`) would be a new construct: no expression position names a type today, and `Type` is a whole record or sum, not a payload or a field type. `quote` of a type is also new: `quote` takes a statement or an expression, and a quoted type would still need its own resolution rule. Text costs nothing new, is deterministic, and is exactly what `lingua expand` prints, so the cache re-parses. Cost: a misspelled type is found at expansion (`L011`), not when the `SumVariant` or `RecordField` is built. Widening `record_from_columns` to accept the same text was also rejected: it would mix two vocabularies in one field, and `"text"` and `"Text"` would both mean `Text`.
+
 **Dynamic linking as a language mode.** A `dynamic` keyword or a second output type would bake the link mode into source. It is a flag. Static is the default where the OS allows it, and `--dynamic` links the system C library. Foreign shared libraries stay out of scope. The executable is produced by the hand-written assembler, not by a codegen library.
 
 ---
@@ -2562,9 +2695,9 @@ Each PR compiles, is reviewable on its own, and leaves `lingua check` (or the su
 
 ### PR 16 — Generative types and the provider cache
 
-- **Files/components:** `src/provider`, `provided/` writer, prelude `http_get`, `fs.read`, `catalog.columns`, `types_from_openapi`, `schema`, `record_from_columns`.
+- **Files/components:** `src/provider`, `provided/` writer, prelude `http_get`, `fs.read`, `catalog.columns`, `types_from_openapi`, `schema`, `record_from_columns`, `RecordField`, `record_from_fields`, `SumVariant`, `sum_from_variants`.
 - **Depends on:** PR 14 and PR 15 (`or fail` in the provider samples).
-- **Changes:** Generative type bodies and package `comptime` blocks. `provide` is a statement and is `L067` outside a package comptime block. Effects `reads net`, `reads catalog`, and `reads fs` only on those forms and on file-level consts (`L025` on a function, and `L025` for `reads clock` or a user-resource effect on those forms). An inner `const` inherits the block's effect. Expansion is real AST. `lingua expand` prints it. `check`, `expand`, `pack`, and the check inside `build` share `--refresh` and `--offline` and write `{source_root}/provided/<module>.lf` as ordinary `type` declarations in source order. `L071` is one diagnostic per missing declaration. `L073` when a module `Type` is returned from `type Name`. `catalog.columns(table)` is prelude, not a second operation of `resource db`. Missing `[db] url` is `Err(NotConfigured)`. Timeouts and the non-public address ban are the `Result`s in the prelude section, not `L072`. Tests use the OpenAPI `Customer` fixture and the `orders` column fixture in this document, not the public network, and compare the exact expanded text. `lingua pack` gains the `# expanded` header lines for those types. The acceptance corpus still performs no provider effect.
+- **Changes:** Generative type bodies and package `comptime` blocks. `provide` is a statement and is `L067` outside a package comptime block. Effects `reads net`, `reads catalog`, and `reads fs` only on those forms and on file-level consts (`L025` on a function, and `L025` for `reads clock` or a user-resource effect on those forms). An inner `const` inherits the block's effect. Expansion is real AST. `lingua expand` prints it. `check`, `expand`, `pack`, and the check inside `build` share `--refresh` and `--offline` and write `{source_root}/provided/<module>.lf` as ordinary `type` declarations in source order. `L071` is one diagnostic per missing declaration. `L073` when a module `Type` is returned from `type Name`. `catalog.columns(table)` is prelude, not a second operation of `resource db`. Missing `[db] url` is `Err(NotConfigured)`. Timeouts and the non-public address ban are the `Result`s in the prelude section, not `L072`. `record_from_fields` and `sum_from_variants`, their `fail` messages, type text resolved at expansion, and expanded sums in the cache and in `pack`. Tests use the OpenAPI `Customer` fixture, the `orders` column fixture, and the `Promo` and `Offer` fixtures in this document, not the public network, and compare the exact expanded text. `lingua pack` gains the `# expanded` header lines for those types. The acceptance corpus still performs no provider effect.
 
 ### PR 17 — `quote` / `unquote` splice
 

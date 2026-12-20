@@ -209,6 +209,26 @@ fn arithmetic_stack_and_call_rows_match_reference_bytes() {
             "CALL  f(SB)",
             "e8 00 00 00 00",
         ),
+        (
+            Prog::new(CALL, Addr::None, Addr::Reg(AX)),
+            "CALL  AX",
+            "ff d0",
+        ),
+        (
+            Prog::new(CALL, Addr::None, Addr::Reg(R11)),
+            "CALL  R11",
+            "41 ff d3",
+        ),
+        (
+            Prog::new(MOVQ, Addr::sym("got.write"), Addr::Reg(AX)),
+            "MOVQ  got.write(SB), AX",
+            "48 8b 05 00 00 00 00",
+        ),
+        (
+            Prog::new(MOVQ, Addr::sym("got.write"), Addr::Reg(R9)),
+            "MOVQ  got.write(SB), R9",
+            "4c 8b 0d 00 00 00 00",
+        ),
         (Prog::new(RET, Addr::None, Addr::None), "RET", "c3"),
         (
             Prog::new(SYSCALL, Addr::None, Addr::None),

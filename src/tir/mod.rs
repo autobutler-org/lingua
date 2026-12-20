@@ -16,9 +16,12 @@
 //! the value as literal TIR (`Int`, `Text`, `List`, `Record`, `Variant`), so the interpreter and
 //! lowering see an ordinary literal.
 //!
-//! Omitted: `Quote` and `Unquote` (comptime IR only; they never reach the runtime residue,
-//! and the comptime interpreter will add them with its `QuoteBody`), and the `Expr`/`Type`
-//! comptime values (`Type::ExprAst` and `Type::TypeAst` stand for their types).
+//! `Quote` and `Unquote` are one node, `TirKind::Quote(template, holes)`: the template is the
+//! quoted AST with each `unquote` replaced by a numbered hole, and `holes` is the TIR of each
+//! `unquote` operand in hole order (lingua1.md's `Unquote(TirExpr)`). A comptime `Expr`
+//! value as literal TIR is a `Quote` with no holes. Both are comptime IR only and never reach
+//! the runtime residue. `Type::ExprAst` and `Type::TypeAst` are the types of the comptime
+//! values.
 //!
 //! Conventions the backend relies on:
 //! - Call arguments, record fields, and prelude arguments are in declaration order; names are
@@ -32,6 +35,10 @@
 //! - `log(e)` is `TirKind::Log`, not a `Call` of a prelude symbol.
 
 use crate::ast::{Effect, Span};
+
+mod dump;
+
+pub use dump::dump;
 
 /// A dense index into `TirProgram.symbols`.
 pub type SymbolId = u32;
@@ -266,8 +273,12 @@ pub enum TirKind {
     FsRead(Box<TirExpr>),
     /// Comptime only; never in the runtime residue.
     CatalogColumns(Box<TirExpr>),
-    /// A folded `Type` (a generated record). Comptime only; never in the runtime residue.
-    TypeValue(crate::provider::Record),
+    /// A folded `Type` (a generated record or sum). Comptime only; never in the runtime
+    /// residue.
+    TypeValue(crate::provider::Generated),
+    /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
+    /// only; never in the runtime residue.
+    Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
     /// Rejected by `L072` before lowering.
     ResourceCall(SymbolId, Vec<TirExpr>),
     Log(Box<TirExpr>),
@@ -328,12 +339,22 @@ pub mod prelude {
     pub const COLUMN_FIELD: SymbolId = 24;
     /// Comptime only: its result is a `Type`.
     pub const RECORD_FROM_COLUMNS: SymbolId = 26;
-    pub const FS_ERROR: SymbolId = 27;
-    pub const NOT_FOUND: SymbolId = 28;
-    pub const ESCAPES_ROOT: SymbolId = 29;
-    pub const BAD_ENCODING: SymbolId = 30;
+    pub const SUM_VARIANT: SymbolId = 27;
+    /// `SumVariant`'s `name` and `payload`.
+    pub const SUM_VARIANT_FIELD: SymbolId = 28;
+    pub const RECORD_FIELD: SymbolId = 30;
+    /// `RecordField`'s `name` and `type_text`.
+    pub const RECORD_FIELD_FIELD: SymbolId = 31;
+    /// Comptime only: its result is a `Type`.
+    pub const RECORD_FROM_FIELDS: SymbolId = 33;
+    /// Comptime only: its result is a `Type`.
+    pub const SUM_FROM_VARIANTS: SymbolId = 34;
+    pub const FS_ERROR: SymbolId = 35;
+    pub const NOT_FOUND: SymbolId = 36;
+    pub const ESCAPES_ROOT: SymbolId = 37;
+    pub const BAD_ENCODING: SymbolId = 38;
     /// The first id after the prelude.
-    pub const END: SymbolId = 31;
+    pub const END: SymbolId = 39;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -444,6 +465,28 @@ pub mod prelude {
                 ty: Type::TypeAst,
                 ..function("record_from_columns")
             },
+            symbol(
+                "SumVariant",
+                SymbolKind::Type(TypeKind::Product),
+                Type::Nominal(SUM_VARIANT),
+            ),
+            field("name", SUM_VARIANT, 0, Type::Text),
+            field("payload", SUM_VARIANT, 1, Type::Text),
+            symbol(
+                "RecordField",
+                SymbolKind::Type(TypeKind::Product),
+                Type::Nominal(RECORD_FIELD),
+            ),
+            field("name", RECORD_FIELD, 0, Type::Text),
+            field("type_text", RECORD_FIELD, 1, Type::Text),
+            Symbol {
+                ty: Type::TypeAst,
+                ..function("record_from_fields")
+            },
+            Symbol {
+                ty: Type::TypeAst,
+                ..function("sum_from_variants")
+            },
         ]);
         symbols.extend([
             symbol(
@@ -476,6 +519,25 @@ pub mod prelude {
             assert_eq!(
                 [COLUMN, COLUMN_FIELD + 1, RECORD_FROM_COLUMNS].map(name),
                 ["Column", "sql_type", "record_from_columns"]
+            );
+            assert_eq!(
+                [
+                    SUM_VARIANT,
+                    SUM_VARIANT_FIELD + 1,
+                    RECORD_FIELD,
+                    RECORD_FIELD_FIELD + 1,
+                    RECORD_FROM_FIELDS,
+                    SUM_FROM_VARIANTS
+                ]
+                .map(name),
+                [
+                    "SumVariant",
+                    "payload",
+                    "RecordField",
+                    "type_text",
+                    "record_from_fields",
+                    "sum_from_variants"
+                ]
             );
             assert_eq!(
                 [FS_ERROR, BAD_ENCODING].map(name),
