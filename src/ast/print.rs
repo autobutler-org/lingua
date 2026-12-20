@@ -447,6 +447,7 @@ impl Printer<'_> {
             ),
             Expr::Quote(_, body) => format!("quote({})", self.quote(body, indent)),
             Expr::Unquote(_, inner) => format!("unquote({})", self.expr(inner, indent)),
+            Expr::TypeQuote(_, t) => format!("type({})", self.ty(t)),
             Expr::ClockNow(_) => "clock.now()".into(),
             Expr::FsRead(_, path, ..) => format!("fs.read({})", self.expr(path, indent)),
             Expr::CatalogColumns(_, table, ..) => {
@@ -482,6 +483,7 @@ impl Printer<'_> {
                 self.operand(lo, 3, 0),
                 self.operand(hi, 3, 0)
             ),
+            TypeExpr::Unquote(_, inner) => format!("unquote({})", self.expr(inner, 0)),
         }
     }
 }

@@ -1,0 +1,18 @@
+fn list_of(element: TypeExpr) -> TypeExpr
+  pure
+  example "a list of ints"
+    element: Int
+    -> type(List<Int>)
+  end
+
+  return type(List<unquote(element)>)
+end fn list_of
+
+const lines = type(List<Line>)
+const percent = type(Int in 1 through 100)
+const parsed = type(Result<Cents, ParseError>)
+const cents = type(Cents)
+const capped = type(Int at least comptime next_pow2(100))
+const broken = type(
+  Result<unquote(lines), Text>
+)

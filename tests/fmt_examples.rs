@@ -538,3 +538,10 @@ fn fmt_usage_errors_exit_2() {
     assert_eq!(output.status.code(), Some(0));
     assert!(text(&output.stdout).contains("fmt [--check]"));
 }
+
+#[test]
+fn fmt_keeps_a_type_quote_as_written_in_canonical_layout() {
+    let source = "const a = type( List< Int,> )\nconst b = type(\n  Result<unquote( a ),Text>\n)\nconst c = type(Int in 1 through 50+50)\nconst d = type(Cents)\nconst e = Cents\n";
+    let expected = "const a = type(List<Int>)\n\nconst b = type(Result<unquote(a), Text>)\n\nconst c = type(Int in 1 through 50 + 50)\n\nconst d = type(Cents)\n\nconst e = Cents\n";
+    assert_eq!(format_source(source.as_bytes()).unwrap(), expected);
+}

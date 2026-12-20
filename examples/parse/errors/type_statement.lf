@@ -1,0 +1,6 @@
+fn main() -> Nothing
+  pure
+
+  type Cents = Int
+  return nothing
+end fn main

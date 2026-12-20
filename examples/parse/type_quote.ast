@@ -1,0 +1,28 @@
+(module "type_quote"
+  (imports)
+  (decls
+    (fn "list_of"
+      (params (param "element" (named "TypeExpr")))
+      (named "TypeExpr")
+      pure
+      (examples
+        (example "a list of ints"
+          (bindings (binding "element" (name "Int")))
+          (body)
+          (value (type-quote (apply "List" (args (named "Int")))))))
+      (statements
+        (return (type-quote (apply "List" (args (unquote (name "element"))))))))
+    (const "lines" nil pure (type-quote (apply "List" (args (named "Line")))))
+    (const "percent" nil pure
+      (type-quote (range (named "Int") (int 1) (int 100))))
+    (const "parsed" nil pure
+      (type-quote (apply "Result" (args (named "Cents") (named "ParseError")))))
+    (const "cents" nil pure (type-quote (named "Cents")))
+    (const "capped" nil pure
+      (type-quote
+        (at-least
+          (named "Int")
+          (comptime (call (name "next_pow2") (args (arg nil (int 100))) false)))))
+    (const "broken" nil pure
+      (type-quote
+        (apply "Result" (args (unquote (name "lines")) (named "Text")))))))

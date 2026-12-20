@@ -340,7 +340,7 @@ impl<'a> FnLowerer<'a, '_> {
             TirKind::FsRead(_)
             | TirKind::CatalogColumns(_)
             | TirKind::TypeValue(_)
-            | TirKind::TypeExpr(_)
+            | TirKind::TypeExpr(..)
             | TirKind::Quote(..)
             | TirKind::ResourceCall(..) => {
                 return Err(internal(

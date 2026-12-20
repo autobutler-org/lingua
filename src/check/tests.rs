@@ -1593,3 +1593,143 @@ fn the_function_example_compares_type_exprs() {
         "L063",
     );
 }
+
+// ---- `type(...)` and the `unquote` type atom (docs/types-as-values.md, Checking)
+
+// A function of `params` that returns the `TypeExpr` `ret`, with an example binding
+// `bindings` and expecting `expect`
+fn type_expr_fn_of(params: &str, bindings: &str, expect: &str, ret: &str) -> String {
+    format!(
+        "fn pick({params}) -> TypeExpr\n  pure\n  example \"names\"\n{bindings}    -> {expect}\n  end\n\n  return {ret}\nend fn pick\n\n"
+    )
+}
+
+#[test]
+fn a_type_quote_is_the_type_expr_its_bare_name_is() {
+    // `type(Cents)` means `Cents`, in either direction
+    accepts(&format!("{CENTS}{}", type_expr_fn("Cents", "type(Cents)")));
+    accepts(&type_expr_fn("type(Int)", "Int"));
+    rejects(&type_expr_fn("type(Text)", "Int"), "L043");
+    // Compound types, compared structurally
+    accepts(&type_expr_fn("type(List<Int>)", "type(List<Int>)"));
+    rejects(&type_expr_fn("type(List<Int>)", "type(List<Text>)"), "L043");
+    accepts(&format!(
+        "{CENTS}const r: TypeExpr = type(Result<Cents, Text>)\nconst p = type(Int in 1 through 100)\n\n{}",
+        main("")
+    ));
+    // Naming a type inside `type(...)` does not expand it either
+    let named = |name: &str, other: &str| {
+        format!(
+            "type {name}\n  pure\n  comptime\n    const other = type(List<{other}>)\n    return record_from_columns({COLUMNS})\n  end\nend type {name}\n\n"
+        )
+    };
+    accepts(&format!("{}{}", named("A", "B"), named("B", "A")));
+}
+
+#[test]
+fn a_type_quote_folds_its_bounds_at_the_use_site() {
+    let percent = "type(Int in 1 through 100)";
+    accepts(&type_expr_fn(percent, "type(Int in 1 through 50 + 50)"));
+    rejects(&type_expr_fn(percent, "type(Int in 1 through 99)"), "L043");
+    // A `comptime` bound, and a const of the body
+    accepts(&format!(
+        "{DOUBLE}{}",
+        type_expr_fn(percent, "type(Int in 1 through comptime double(50))")
+    ));
+    accepts(&format!(
+        "fn pick() -> TypeExpr\n  pure\n  example \"names\"\n    -> {percent}\n  end\n\n  const cap = 100\n  return type(Int in 1 through cap)\nend fn pick\n"
+    ));
+    // A bound must fold where it is checked: a parameter does not
+    rejects(
+        &type_expr_fn_of(
+            "n: Int",
+            "    n: 100\n",
+            percent,
+            "type(Int in 1 through n)",
+        ),
+        "L060",
+    );
+}
+
+#[test]
+fn a_type_quote_elsewhere_is_l063() {
+    rejects(&main("  let t = type(Int)"), "L063");
+    rejects(&main("  let t = type(List<Int>)"), "L063");
+}
+
+#[test]
+fn an_unquote_type_atom_splices_a_type_expr() {
+    let list = type_expr_fn_of(
+        "t: TypeExpr",
+        "    t: Int\n",
+        "type(List<Int>)",
+        "type(List<unquote(t)>)",
+    );
+    accepts(&list);
+    // Holes fill in order
+    let result = |expect: &str| {
+        type_expr_fn_of(
+            "a: TypeExpr, b: TypeExpr",
+            "    a: Int\n    b: Text\n",
+            expect,
+            "type(Result<unquote(a), unquote(b)>)",
+        )
+    };
+    accepts(&result("type(Result<Int, Text>)"));
+    rejects(&result("type(Result<Text, Int>)"), "L043");
+    // A whole `type(...)` may be one atom
+    accepts(&type_expr_fn_of(
+        "t: TypeExpr",
+        "    t: Int\n",
+        "Int",
+        "type(unquote(t))",
+    ));
+    // Its operand must be a `TypeExpr`
+    rejects(
+        &type_expr_fn("type(List<Int>)", "type(List<unquote(1)>)"),
+        "L020",
+    );
+}
+
+#[test]
+fn a_misplaced_unquote_type_atom_is_l066() {
+    rejects("type Bad = List<unquote(t)>\n", "L066");
+    rejects(&main("  let xs: List<unquote(t)> = []"), "L066");
+}
+
+#[test]
+fn a_bound_on_an_unquote_type_atom_is_l020() {
+    rejects(
+        &type_expr_fn_of(
+            "t: TypeExpr",
+            "    t: Int\n",
+            "type(Int in 1 through 3)",
+            "type(unquote(t) in 1 through 3)",
+        ),
+        "L020",
+    );
+}
+
+#[test]
+fn a_type_quote_gets_every_code_a_written_type_does_at_that_site() {
+    for (ty, code) in [
+        ("List<Cnets>", "L011"),
+        ("List", "L028"),
+        ("List<Int, Int>", "L028"),
+        ("Int in 5 through 1", "L024"),
+        ("Text at least 0", "L020"),
+        ("List<Expr>", "L063"),
+        ("List<TypeExpr>", "L063"),
+    ] {
+        rejects(&format!("const t = type({ty})\n"), code);
+    }
+    rejects(
+        &type_expr_fn_of("n: Int", "    n: 1\n", "Int", "type(Int at least n)"),
+        "L060",
+    );
+    // At the name that caused it
+    let root = package(&[("m.lf", "const t = type(List<Cnets>)\n")]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    let start = d[0].span.expect("a span").start;
+    assert_eq!((start.line, start.column), (1, 21));
+}

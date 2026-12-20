@@ -2,7 +2,7 @@
 //! Types, Effects, Value errors and exceptions). Patterns and exhaustiveness are
 //! `pattern.rs`.
 
-use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
+use super::decl::{Binding, Checker, Quoted, Sig, alternatives, find_word, word_at};
 use super::types::{self, contains};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
@@ -1411,11 +1411,12 @@ impl Checker<'_> {
             }
             Expr::Quote(span, body) => self.quote(cx, *span, body),
             Expr::Unquote(span, _) => {
-                let summary = "`unquote` outside `quote`".to_owned();
+                let summary = "`unquote` outside `quote` or `type(...)`".to_owned();
                 let help = "use the `Expr` directly, or write `quote(... unquote(e) ...)`";
                 self.report_help(m, "L066", *span, summary, help.into());
                 None
             }
+            Expr::TypeQuote(span, ty) => self.type_quote(cx, *span, ty),
             Expr::OrReturn(span, inner, mapping) => {
                 self.or_return(cx, *span, inner, mapping.as_deref())
             }
@@ -1561,12 +1562,17 @@ impl Checker<'_> {
                 );
                 None
             }
-            Some(binding @ (Binding::Type(_) | Binding::Builtin(_))) => {
-                self.type_name(cx, span, name, binding)
-            }
-            Some(Binding::Comptime) if matches!(name, "Expr" | "Type" | "TypeExpr") => {
-                self.type_name(cx, span, name, Binding::Comptime)
-            }
+            Some(Binding::Type(_) | Binding::Builtin(_)) => self.type_quote(
+                cx,
+                span,
+                &crate::ast::TypeExpr::Named(span, name.to_owned()),
+            ),
+            Some(Binding::Comptime) if matches!(name, "Expr" | "Type" | "TypeExpr") => self
+                .type_quote(
+                    cx,
+                    span,
+                    &crate::ast::TypeExpr::Named(span, name.to_owned()),
+                ),
             Some(Binding::Resource(_)) => {
                 self.report(
                     m,
@@ -1597,34 +1603,33 @@ impl Checker<'_> {
         }
     }
 
-    // A bare type name: in a comptime context a `TypeExpr`, resolved as a written type atom
-    // of that name except that a declared type is not expanded; elsewhere `L063`
-    fn type_name(
+    // A bare type name or `type(...)`: in a comptime context a `TypeExpr`, resolved as a
+    // written type except that a declared type is not expanded; elsewhere `L063`
+    pub(super) fn type_quote(
         &mut self,
-        cx: &FnCx,
+        cx: &mut FnCx,
         span: Span,
-        name: &str,
-        binding: Binding,
+        ty: &crate::ast::TypeExpr,
     ) -> Option<TirExpr> {
         let m = cx.m;
         if !cx.comptime && !cx.example {
-            let summary =
-                format!("`{name}` here is a `TypeExpr`, which only exists at compile time");
+            let summary = match ty {
+                crate::ast::TypeExpr::Named(_, name) => {
+                    format!("`{name}` here is a `TypeExpr`, which only exists at compile time")
+                }
+                _ => "`type(...)` builds a `TypeExpr`, which only exists at compile time".into(),
+            };
             let help = "name a type in a comptime context: a `const`, a generative type, or a function that returns `TypeExpr`";
             self.report_help(m, "L063", span, summary, help.into());
             return None;
         }
-        let ty = match binding {
-            Binding::Type(id) if self.is_poisoned(id) => return None,
-            Binding::Type(id) => Type::Nominal(id),
-            _ => self.resolve_type(m, &crate::ast::TypeExpr::Named(span, name.to_owned()))?,
+        let mut quoted = Quoted {
+            cx,
+            holes: Vec::new(),
         };
-        if matches!(ty, Type::ExprAst | Type::TypeAst | Type::TypeExprAst) {
-            let summary = format!("`{name}` only exists at compile time; it cannot be in a type");
-            self.report(m, "L063", span, summary);
-            return None;
-        }
-        Some(tx(Type::TypeExprAst, span, TirKind::TypeExpr(ty)))
+        let ty = self.resolve_type_in(m, ty, Some(&mut quoted))?;
+        let holes = quoted.holes;
+        Some(tx(Type::TypeExprAst, span, TirKind::TypeExpr(ty, holes)))
     }
 
     // The one positional argument of a variant payload or a text wrap

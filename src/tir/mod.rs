@@ -280,9 +280,11 @@ pub enum TirKind {
     /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
     /// only; never in the runtime residue.
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
-    /// A `TypeExpr` value: the resolved type a bare type name denotes. Comptime only; never in
-    /// the runtime residue.
-    TypeExpr(Type),
+    /// A `TypeExpr` value: the resolved type a bare type name or a `type(...)` denotes, and the
+    /// `unquote` operands of the `type(...)` in order. Each hole's place in the type is
+    /// `Type::TypeExprAst`, which a resolved type never otherwise holds. A `TypeExpr` value as
+    /// literal TIR has no holes. Comptime only; never in the runtime residue.
+    TypeExpr(Type, Vec<TirExpr>),
     /// Rejected by `L072` before lowering.
     ResourceCall(SymbolId, Vec<TirExpr>),
     Log(Box<TirExpr>),

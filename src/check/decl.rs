@@ -31,6 +31,12 @@ pub(super) enum Builtin {
     Result,
 }
 
+/// The `type(...)` being resolved: the body it is in, and its `unquote` operands in order.
+pub(super) struct Quoted<'c> {
+    pub cx: &'c mut FnCx,
+    pub holes: Vec<TirExpr>,
+}
+
 /// What a name means at a use site.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Binding {
@@ -625,8 +631,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn bound_base(&mut self, m: usize, base: &TypeExpr) -> Option<()> {
-        match self.resolve_type(m, base)? {
+    fn bound_base(&mut self, m: usize, base: &TypeExpr, quoted: Option<&mut Quoted>) -> Option<()> {
+        if let (TypeExpr::Unquote(span, _), Some(_)) = (base, &quoted) {
+            let summary = "a bound's base must be `Int`, and an `unquote` atom is not known to be";
+            self.report(m, "L020", *span, summary.into());
+            return None;
+        }
+        match self.resolve_type_in(m, base, quoted)? {
             Type::Int => Some(()),
             other => {
                 let shown = self.show(&other);
@@ -643,6 +654,20 @@ impl<'a> Checker<'a> {
 
     /// The type a type expression names.
     pub fn resolve_type(&mut self, m: usize, ty: &TypeExpr) -> Option<Type> {
+        self.resolve_type_in(m, ty, None)
+    }
+
+    /// [`Self::resolve_type`], or with `quoted` the body of a `type(...)`: a declared type is
+    /// not expanded, a bound folds in the body's scopes, `Expr`, `Type`, and `TypeExpr` are
+    /// `L063`, and each `unquote` atom is a hole checked as a `TypeExpr`, in place
+    /// `Type::TypeExprAst`, which nothing else in the result can be.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn resolve_type_in(
+        &mut self,
+        m: usize,
+        ty: &TypeExpr,
+        mut quoted: Option<&mut Quoted>,
+    ) -> Option<Type> {
         match ty {
             TypeExpr::Named(span, name) => match self.lookup(m, name) {
                 Some(Binding::Builtin(b)) => match b {
@@ -660,7 +685,19 @@ impl<'a> Checker<'a> {
                         None
                     }
                 },
+                Some(Binding::Type(id)) if quoted.is_some() => {
+                    (!self.is_poisoned(id)).then_some(Type::Nominal(id))
+                }
                 Some(Binding::Type(id)) => self.ensure(id).then_some(Type::Nominal(id)),
+                Some(Binding::Comptime)
+                    if quoted.is_some()
+                        && matches!(name.as_str(), "Expr" | "Type" | "TypeExpr") =>
+                {
+                    let summary =
+                        format!("`{name}` only exists at compile time; it cannot be in a type");
+                    self.report(m, "L063", *span, summary);
+                    None
+                }
                 Some(Binding::Comptime) if name == "Expr" => Some(Type::ExprAst),
                 Some(Binding::Comptime) if name == "Type" => Some(Type::TypeAst),
                 Some(Binding::Comptime) if name == "TypeExpr" => Some(Type::TypeExprAst),
@@ -705,8 +742,10 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
-                let args: Vec<Option<Type>> =
-                    args.iter().map(|a| self.resolve_type(m, a)).collect();
+                let args: Vec<Option<Type>> = args
+                    .iter()
+                    .map(|a| self.resolve_type_in(m, a, quoted.as_deref_mut()))
+                    .collect();
                 let mut args = args.into_iter().collect::<Option<Vec<Type>>>()?.into_iter();
                 let first = Box::new(args.next()?);
                 Some(match args.next() {
@@ -715,15 +754,17 @@ impl<'a> Checker<'a> {
                 })
             }
             TypeExpr::AtLeast(_, base, lo) => {
-                let base_ok = self.bound_base(m, base);
-                let lo = self.fold_bound(m, lo, &[])?;
+                let base_ok = self.bound_base(m, base, quoted.as_deref_mut());
+                let scopes = quoted.as_ref().map_or(&[][..], |q| &q.cx.scopes[..]);
+                let lo = self.fold_bound(m, lo, scopes)?;
                 base_ok?;
                 Some(types::of_range(Range { lo, hi: i64::MAX }))
             }
             TypeExpr::Range(span, base, lo, hi) => {
-                let base_ok = self.bound_base(m, base);
-                let lo = self.fold_bound(m, lo, &[]);
-                let hi = self.fold_bound(m, hi, &[]);
+                let base_ok = self.bound_base(m, base, quoted.as_deref_mut());
+                let scopes = quoted.as_ref().map_or(&[][..], |q| &q.cx.scopes[..]);
+                let lo = self.fold_bound(m, lo, scopes);
+                let hi = self.fold_bound(m, hi, scopes);
                 let (lo, hi) = (lo?, hi?);
                 base_ok?;
                 if lo > hi {
@@ -736,6 +777,17 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 Some(types::of_range(Range { lo, hi }))
+            }
+            TypeExpr::Unquote(span, value) => {
+                let Some(q) = quoted else {
+                    let summary = "`unquote` outside `quote` or `type(...)`".to_owned();
+                    let help = "write the type itself, or `type(... unquote(t) ...)`";
+                    self.report_help(m, "L066", *span, summary, help.into());
+                    return None;
+                };
+                let hole = self.check(q.cx, value, &Type::TypeExprAst)?;
+                q.holes.push(hole);
+                Some(Type::TypeExprAst)
             }
         }
     }

@@ -250,6 +250,10 @@ pub fn expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
             body_mut(v, body);
             v.span(span);
         }
+        Expr::TypeQuote(span, t) => {
+            type_mut(v, t);
+            v.span(span);
+        }
     }
 }
 
@@ -302,6 +306,10 @@ fn type_mut(v: &mut impl VisitMut, t: &mut TypeExpr) {
             type_mut(v, base);
             expr_mut(v, lo);
             expr_mut(v, hi);
+            v.span(span);
+        }
+        TypeExpr::Unquote(span, inner) => {
+            expr_mut(v, inner);
             v.span(span);
         }
     }

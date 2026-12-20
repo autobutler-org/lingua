@@ -163,6 +163,7 @@ fn cmp_first(kind: &TokenKind) -> bool {
                     | Keyword::Catalog
                     | Keyword::Quote
                     | Keyword::Unquote
+                    | Keyword::Type
                     | Keyword::IntIn
                     | Keyword::IntAtLeast
                     | Keyword::Comptime
@@ -927,18 +928,25 @@ impl Parser {
     // type-expr = type-atom [ "at" "least" bound-expr | "in" bound-expr "through" bound-expr ]
     fn parse_type_expr(&mut self) -> Parsed<TypeExpr> {
         let start = self.location();
-        let name = self.expect_ident("a type name")?;
-        // type-atom = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ]; a newline here is L001
-        let atom = if self.at(&TokenKind::LessThan) {
-            let (args, _) = self.parse_delimited(
-                &TokenKind::LessThan,
-                &TokenKind::GreaterThan,
-                false,
-                Self::parse_type_expr,
-            )?;
-            TypeExpr::Apply(self.span_from(start), name, args)
+        // type-atom = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ] | unquote-expr;
+        // a newline inside `<` `>` is L001
+        let atom = if self.at_keyword(Keyword::Unquote) {
+            self.advance();
+            let (value, _, _) = self.parse_parenthesized(None)?;
+            TypeExpr::Unquote(self.span_from(start), Box::new(value))
         } else {
-            TypeExpr::Named(self.span_from(start), name)
+            let name = self.expect_ident("a type name")?;
+            if self.at(&TokenKind::LessThan) {
+                let (args, _) = self.parse_delimited(
+                    &TokenKind::LessThan,
+                    &TokenKind::GreaterThan,
+                    false,
+                    Self::parse_type_expr,
+                )?;
+                TypeExpr::Apply(self.span_from(start), name, args)
+            } else {
+                TypeExpr::Named(self.span_from(start), name)
+            }
         };
         match self.peek() {
             TokenKind::Keyword(Keyword::At) => {
@@ -1646,6 +1654,14 @@ impl Parser {
                 self.advance();
                 let (value, _, _) = self.parse_parenthesized(None)?;
                 Expr::Unquote(self.span_from(start), Box::new(value))
+            }
+            // type-quote-expr = "type" "(" type-expr ")"
+            TokenKind::Keyword(Keyword::Type) => {
+                self.advance();
+                let opened_at = self.open(&TokenKind::LeftParen, true)?;
+                let ty = self.parse_type_expr()?;
+                self.close(&TokenKind::RightParen, opened_at)?;
+                Expr::TypeQuote(self.span_from(start), Box::new(ty))
             }
             TokenKind::Identifier(name) => {
                 self.advance();

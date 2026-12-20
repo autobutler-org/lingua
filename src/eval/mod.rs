@@ -422,7 +422,17 @@ impl<'a> Machine<'a> {
                 self.fs_read(e.span, &path)
             }
             TirKind::TypeValue(record) => Ok(Value::Type(Rc::new(record.clone()))),
-            TirKind::TypeExpr(ty) => Ok(Value::TypeExpr(ty.clone())),
+            TirKind::TypeExpr(template, holes) => {
+                let mut values = holes
+                    .iter()
+                    .map(|h| match self.eval(h, env)? {
+                        Value::TypeExpr(t) => Ok(t),
+                        v => Err(internal(&format!("`unquote` of {v:?} in `type(...)`"))),
+                    })
+                    .collect::<Eval<Vec<_>>>()?
+                    .into_iter();
+                Ok(Value::TypeExpr(fill_type(template, &mut values)))
+            }
             TirKind::Quote(template, holes) => {
                 let values = holes
                     .iter()
@@ -1293,4 +1303,21 @@ fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String>
     };
     let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
     Some(logs + &tail)
+}
+
+// `template` with each `Type::TypeExprAst` hole, in order, replaced by the next of `values`
+fn fill_type(
+    template: &crate::tir::Type,
+    values: &mut impl Iterator<Item = crate::tir::Type>,
+) -> crate::tir::Type {
+    use crate::tir::Type;
+    match template {
+        Type::TypeExprAst => values.next().unwrap_or(Type::TypeExprAst),
+        Type::List(t) => Type::List(Box::new(fill_type(t, values))),
+        Type::Result(a, b) => {
+            let a = fill_type(a, values);
+            Type::Result(Box::new(a), Box::new(fill_type(b, values)))
+        }
+        other => other.clone(),
+    }
 }

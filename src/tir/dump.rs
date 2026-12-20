@@ -362,7 +362,12 @@ impl Names<'_> {
             TirKind::FsRead(path) => ("fs-read", vec![self.expr(path)]),
             TirKind::CatalogColumns(table) => ("catalog-columns", vec![self.expr(table)]),
             TirKind::TypeValue(generated) => ("type-value", vec![generated_sexpr(generated)]),
-            TirKind::TypeExpr(ty) => ("type-expr", vec![self.ty(ty)]),
+            TirKind::TypeExpr(ty, holes) => (
+                "type-expr",
+                std::iter::once(self.ty(ty))
+                    .chain(holes.iter().map(|h| self.expr(h)))
+                    .collect(),
+            ),
             TirKind::Quote(template, holes) => (
                 "quote",
                 std::iter::once(string(&crate::ast::print::quote_body(template)))
@@ -577,7 +582,10 @@ mod tests {
         let literal = TirExpr {
             ty: Type::TypeExprAst,
             span,
-            kind: TirKind::TypeExpr(Type::List(Box::new(Type::Nominal(prelude::PROCESS)))),
+            kind: TirKind::TypeExpr(
+                Type::List(Box::new(Type::Nominal(prelude::PROCESS))),
+                Vec::new(),
+            ),
         };
         assert_eq!(
             names.expr(&literal).flat(),
