@@ -300,8 +300,8 @@ impl Checker<'_> {
             .iter()
             .filter_map(|ex| self.example(m, &sig, ex))
             .collect();
-        // A function that returns `Expr` or `Type` has a comptime body
-        let comptime_only = matches!(sig.ret, Type::ExprAst | Type::TypeAst);
+        // A function that returns `Expr`, `Type`, or `TypeExpr` has a comptime body
+        let comptime_only = matches!(sig.ret, Type::ExprAst | Type::TypeAst | Type::TypeExprAst);
         let mut cx = FnCx {
             m,
             effect: effect.clone(),
@@ -636,7 +636,8 @@ impl Checker<'_> {
                 (e.map(|e| TirStmt::Set(id, e)), false)
             }
             Stmt::Return { span, .. }
-                if cx.comptime && !matches!(cx.ret, Type::TypeAst | Type::ExprAst) =>
+                if cx.comptime
+                    && !matches!(cx.ret, Type::TypeAst | Type::ExprAst | Type::TypeExprAst) =>
             {
                 let summary = "`return` in a package example or a package `comptime` block: there is no function to return from";
                 self.report(m, "L012", word_at(*span, "return".len()), summary.into());
@@ -1160,6 +1161,10 @@ impl Checker<'_> {
             Expr::Text(span, parts) => {
                 if types::is_textual(&self.symbols, t) {
                     self.text(cx, *span, parts, t.clone())
+                } else if *t == Type::TypeExprAst {
+                    let summary = "expected `TypeExpr`, found a string literal; write the type itself, e.g. `Int`";
+                    self.report(cx.m, "L020", *span, summary.into());
+                    None
                 } else {
                     let shown = self.show(t);
                     self.report(
@@ -1474,13 +1479,13 @@ impl Checker<'_> {
     }
 
     // A use of a folded const: its value at `span`, or quietly nothing when it did not fold.
-    // A `Type` is `L063` outside a comptime context.
+    // A `Type`, `Expr`, or `TypeExpr` is `L063` outside a comptime context.
     fn const_use(&mut self, cx: &FnCx, id: SymbolId, span: Span) -> Option<TirExpr> {
         let Some(value) = self.consts.get(&id) else {
             self.hit_poison.set(true);
             return None;
         };
-        if matches!(value.ty, Type::TypeAst | Type::ExprAst) && !cx.comptime {
+        if matches!(value.ty, Type::TypeAst | Type::ExprAst | Type::TypeExprAst) && !cx.comptime {
             let name = self.symbols[id as usize].name.clone();
             let shown = self.show(&value.ty);
             let summary = format!("`{name}` is a `{shown}`, which only exists at compile time");
@@ -1556,9 +1561,11 @@ impl Checker<'_> {
                 );
                 None
             }
-            Some(Binding::Type(_) | Binding::Builtin(_)) => {
-                self.report(m, "L020", span, format!("`{name}` is a type, not a value"));
-                None
+            Some(binding @ (Binding::Type(_) | Binding::Builtin(_))) => {
+                self.type_name(cx, span, name, binding)
+            }
+            Some(Binding::Comptime) if matches!(name, "Expr" | "Type" | "TypeExpr") => {
+                self.type_name(cx, span, name, Binding::Comptime)
             }
             Some(Binding::Resource(_)) => {
                 self.report(
@@ -1588,6 +1595,36 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    // A bare type name: in a comptime context a `TypeExpr`, resolved as a written type atom
+    // of that name except that a declared type is not expanded; elsewhere `L063`
+    fn type_name(
+        &mut self,
+        cx: &FnCx,
+        span: Span,
+        name: &str,
+        binding: Binding,
+    ) -> Option<TirExpr> {
+        let m = cx.m;
+        if !cx.comptime && !cx.example {
+            let summary =
+                format!("`{name}` here is a `TypeExpr`, which only exists at compile time");
+            let help = "name a type in a comptime context: a `const`, a generative type, or a function that returns `TypeExpr`";
+            self.report_help(m, "L063", span, summary, help.into());
+            return None;
+        }
+        let ty = match binding {
+            Binding::Type(id) if self.is_poisoned(id) => return None,
+            Binding::Type(id) => Type::Nominal(id),
+            _ => self.resolve_type(m, &crate::ast::TypeExpr::Named(span, name.to_owned()))?,
+        };
+        if matches!(ty, Type::ExprAst | Type::TypeAst | Type::TypeExprAst) {
+            let summary = format!("`{name}` only exists at compile time; it cannot be in a type");
+            self.report(m, "L063", span, summary);
+            return None;
+        }
+        Some(tx(Type::TypeExprAst, span, TirKind::TypeExpr(ty)))
     }
 
     // The one positional argument of a variant payload or a text wrap
@@ -1863,7 +1900,10 @@ impl Checker<'_> {
                     return None;
                 }
                 let sig = self.sigs.get(&id)?.clone();
-                if matches!(sig.ret, Type::ExprAst | Type::TypeAst) && !cx.comptime && !cx.example {
+                if matches!(sig.ret, Type::ExprAst | Type::TypeAst | Type::TypeExprAst)
+                    && !cx.comptime
+                    && !cx.example
+                {
                     let shown = self.show(&sig.ret);
                     let summary =
                         format!("`{name}` returns `{shown}`, which only exists at compile time");

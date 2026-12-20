@@ -121,9 +121,10 @@ pub(super) enum Item {
     Splice(SymbolId),
 }
 
-const COMPTIME_PRELUDE: [&str; 23] = [
+const COMPTIME_PRELUDE: [&str; 24] = [
     "Expr",
     "Type",
+    "TypeExpr",
     "http_get",
     "NetError",
     "NetUnavailable",
@@ -360,12 +361,12 @@ impl<'a> Checker<'a> {
         self.report(m, NOT_YET, span, summary);
     }
 
-    /// `L063` unless `ty` can exist at runtime: `Expr` and `Type`, alone or inside a list or
-    /// a result, cannot.
+    /// `L063` unless `ty` can exist at runtime: `Expr`, `Type`, and `TypeExpr`, alone or
+    /// inside a list or a result, cannot.
     pub fn runtime_type(&mut self, m: usize, ty: &Type, span: Span) -> bool {
         fn comptime(ty: &Type) -> bool {
             match ty {
-                Type::ExprAst | Type::TypeAst => true,
+                Type::ExprAst | Type::TypeAst | Type::TypeExprAst => true,
                 Type::List(t) => comptime(t),
                 Type::Result(a, b) => comptime(a) || comptime(b),
                 _ => false,
@@ -376,7 +377,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.show(ty);
         let summary = format!("`{shown}` only exists at compile time; it is not a runtime type");
-        let help = "only a function that returns `Expr` or `Type` takes one";
+        let help = "only a function that returns `Expr`, `Type`, or `TypeExpr` takes one";
         self.report_help(m, "L063", span, summary, help.into());
         false
     }
@@ -662,6 +663,7 @@ impl<'a> Checker<'a> {
                 Some(Binding::Type(id)) => self.ensure(id).then_some(Type::Nominal(id)),
                 Some(Binding::Comptime) if name == "Expr" => Some(Type::ExprAst),
                 Some(Binding::Comptime) if name == "Type" => Some(Type::TypeAst),
+                Some(Binding::Comptime) if name == "TypeExpr" => Some(Type::TypeExprAst),
                 Some(Binding::Comptime) => {
                     self.not_yet(m, *span, &format!("the comptime type `{name}`"));
                     None
@@ -1011,10 +1013,9 @@ impl<'a> Checker<'a> {
                     module: m,
                 };
                 let mut ok = true;
-                // A function that returns `Expr` or `Type` is comptime only; any other takes
-                // runtime parameters
-                let comptime_only =
-                    matches!(&ret, TypeExpr::Named(_, n) if n == "Expr" || n == "Type");
+                // A function that returns `Expr`, `Type`, or `TypeExpr` is comptime only; any
+                // other takes runtime parameters
+                let comptime_only = matches!(&ret, TypeExpr::Named(_, n) if matches!(n.as_str(), "Expr" | "Type" | "TypeExpr"));
                 for p in params {
                     let ty = self.resolve_type(m, &p.ty);
                     if let Some(t) = &ty

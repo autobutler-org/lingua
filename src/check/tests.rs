@@ -1503,3 +1503,93 @@ fn a_macro_is_not_emitted() {
         .collect();
     assert_eq!(names, ["main"]);
 }
+
+// ---- `TypeExpr`: a bare type name (docs/types-as-values.md, Checking)
+
+// A function that returns the `TypeExpr` `ret`, with an example expecting `expect`
+fn type_expr_fn(expect: &str, ret: &str) -> String {
+    format!(
+        "fn pick() -> TypeExpr\n  pure\n  example \"names\"\n    -> {expect}\n  end\n\n  return {ret}\nend fn pick\n\n"
+    )
+}
+
+#[test]
+fn a_bare_type_name_is_a_type_expr_in_a_comptime_context() {
+    // A user type, a builtin, and a prelude type, in a const and a typed const
+    accepts(&format!(
+        "{CENTS}const a: TypeExpr = Cents\nconst b = Int\nconst c: TypeExpr = BoundsError\n\n{}",
+        main("")
+    ));
+    // Naming a type does not expand it: a generative body may name its own type, and two
+    // generative types may name each other
+    accepts(&generative(
+        "pure",
+        &format!("    const me = Row\n    return record_from_columns({COLUMNS})"),
+    ));
+    let named = |name: &str, other: &str| {
+        format!(
+            "type {name}\n  pure\n  comptime\n    const other = {other}\n    return record_from_columns({COLUMNS})\n  end\nend type {name}\n\n"
+        )
+    };
+    accepts(&format!("{}{}", named("A", "B"), named("B", "A")));
+    // Resolved as a written type atom: a bare `List` takes a type argument, and `Expr`,
+    // `Type`, and `TypeExpr` cannot be in a type
+    rejects("const t = List\n", "L028");
+    for name in ["Expr", "Type", "TypeExpr"] {
+        rejects(&format!("const t = {name}\n"), "L063");
+    }
+}
+
+#[test]
+fn a_bare_type_name_elsewhere_is_l063() {
+    rejects(&with(CENTS, "  let t = Cents"), "L063");
+    rejects(&main("  let t = Int"), "L063");
+    // A const holding one, used at runtime
+    rejects(&with("const t = Int\n\n", "  let u = t"), "L063");
+    // `TypeExpr` is not a runtime type
+    rejects(
+        "fn f(t: TypeExpr) -> Int\n  pure\n  example \"e\"\n    t: Int\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+        "L063",
+    );
+}
+
+#[test]
+fn a_string_or_a_type_against_type_expr_is_l020() {
+    let root = package(&[("m.lf", "const t: TypeExpr = \"Cents\"\n")]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L020"]);
+    assert!(
+        d[0].summary.contains("write the type itself"),
+        "{}",
+        d[0].summary
+    );
+    rejects(
+        &format!("const t: TypeExpr = record_from_columns({COLUMNS})\n"),
+        "L020",
+    );
+    // Elsewhere, a `Type` is `L063` first
+    rejects(
+        &main(&format!("  let t = record_from_columns({COLUMNS})")),
+        "L063",
+    );
+}
+
+#[test]
+fn the_function_example_compares_type_exprs() {
+    accepts(&type_expr_fn("Int", "Int"));
+    accepts(&format!("{CENTS}{}", type_expr_fn("Cents", "Cents")));
+    rejects(&type_expr_fn("Text", "Int"), "L043");
+    // Same bounds, different symbols
+    rejects(
+        &format!(
+            "type A = Int at least 0\ntype B = Int at least 0\n\n{}",
+            type_expr_fn("A", "B")
+        ),
+        "L043",
+    );
+    // A function that returns `TypeExpr` is comptime only
+    rejects(
+        &with(&type_expr_fn("Int", "Int"), "  let t = pick()"),
+        "L063",
+    );
+}

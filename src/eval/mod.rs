@@ -56,6 +56,9 @@ pub(crate) enum Value {
     Type(Rc<crate::provider::Generated>),
     /// A comptime `Expr`: a quoted tree, `unquote` already applied.
     Expr(Ast),
+    /// A comptime `TypeExpr`, resolved: equal when it is the same type (same symbols, same
+    /// bounds).
+    TypeExpr(crate::tir::Type),
 }
 
 /// A quoted tree. Equality is structural over the tree as source, so spans and layout do
@@ -419,6 +422,7 @@ impl<'a> Machine<'a> {
                 self.fs_read(e.span, &path)
             }
             TirKind::TypeValue(record) => Ok(Value::Type(Rc::new(record.clone()))),
+            TirKind::TypeExpr(ty) => Ok(Value::TypeExpr(ty.clone())),
             TirKind::Quote(template, holes) => {
                 let values = holes
                     .iter()
@@ -761,6 +765,7 @@ impl<'a> Machine<'a> {
                 "quote({})",
                 crate::ast::print::quote_body(&ast.0)
             )),
+            Value::TypeExpr(ty) => crate::check::types::show(self.symbols, ty),
         }
     }
 }

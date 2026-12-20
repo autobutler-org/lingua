@@ -98,6 +98,7 @@ pub fn show(symbols: &[Symbol], ty: &Type) -> String {
         Type::Bound { lo, hi } => bound_text(*lo, *hi),
         Type::ExprAst => "Expr".into(),
         Type::TypeAst => "Type".into(),
+        Type::TypeExprAst => "TypeExpr".into(),
     }
 }
 

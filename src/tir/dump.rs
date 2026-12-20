@@ -362,6 +362,7 @@ impl Names<'_> {
             TirKind::FsRead(path) => ("fs-read", vec![self.expr(path)]),
             TirKind::CatalogColumns(table) => ("catalog-columns", vec![self.expr(table)]),
             TirKind::TypeValue(generated) => ("type-value", vec![generated_sexpr(generated)]),
+            TirKind::TypeExpr(ty) => ("type-expr", vec![self.ty(ty)]),
             TirKind::Quote(template, holes) => (
                 "quote",
                 std::iter::once(string(&crate::ast::print::quote_body(template)))
@@ -422,6 +423,7 @@ impl Names<'_> {
             Type::Bound { lo, hi } => node("bound", [integer(*lo), integer(*hi)]),
             Type::ExprAst => atom("expr-ast"),
             Type::TypeAst => atom("type-ast"),
+            Type::TypeExprAst => atom("type-expr-ast"),
         }
     }
 
@@ -558,5 +560,28 @@ fn cmp(op: CmpOp) -> &'static str {
         CmpOp::Le => "le",
         CmpOp::Gt => "gt",
         CmpOp::Ge => "ge",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tir::prelude;
+
+    #[test]
+    fn a_type_expr_literal_prints_its_type() {
+        let symbols = prelude::symbols();
+        let names = Names::new(&symbols);
+        let at = crate::lex::Location { line: 1, column: 1 };
+        let span = crate::ast::Span { start: at, end: at };
+        let literal = TirExpr {
+            ty: Type::TypeExprAst,
+            span,
+            kind: TirKind::TypeExpr(Type::List(Box::new(Type::Nominal(prelude::PROCESS)))),
+        };
+        assert_eq!(
+            names.expr(&literal).flat(),
+            "(type-expr (list (nominal \"Process\")) : type-expr-ast)"
+        );
     }
 }
