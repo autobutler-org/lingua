@@ -5,7 +5,7 @@
 | **Document** | Design of first-class types at compile time for `lingua1` (issue #47) |
 | **Author** | placeholder |
 | **Date** | 2026-11-28 |
-| **Status** | Proposal. [lingua1.md](lingua1.md) stays normative. Nothing here is in force until the edits in [Proposed amendments to lingua1.md](#proposed-amendments-to-lingua1md) land |
+| **Status** | Accepted. The edits in [Proposed amendments to lingua1.md](#proposed-amendments-to-lingua1md) are applied to [lingua1.md](lingua1.md) (#96), which stays normative. Implementation follows the [Implementation Plan](#implementation-plan) |
 | **Audience** | Engineers changing `src/parse`, `src/check`, `src/eval`, and `src/provider.rs` |
 
 [Type providers](lingua1.md#type-providers) spells a payload or a field type as `Text`: `SumVariant(name: "AmountOff", payload: "Cents")`. The text is resolved at expansion, so a misspelled type is `L011` at the generated name, not at the line that misspelled it, and type text is a string language inside the language. This design makes a type a comptime value of a new prelude type `TypeExpr`, so the builder takes `payload: Cents` and the checker resolves `Cents` where it is written.
