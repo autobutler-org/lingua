@@ -274,11 +274,7 @@ fn main() -> Nothing
 end fn main
 ";
         let views = compile("factorial", source);
-        assert!(
-            views.tir.contains("not supported yet") || views.tir.contains("L071"),
-            "{}",
-            views.tir
-        );
+        assert!(views.tir.contains("L071"), "{}", views.tir);
         assert!(!views.run.contains("secret.txt contents"));
         assert!(!PathBuf::from("/lingua-playground").exists());
     }

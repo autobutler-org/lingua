@@ -54,11 +54,11 @@
                 (text "diff " : text)
                 (let
                   (bindings
-                    (binding "arg#44" (call "noisy" (int 1 : int) : int))
-                    (binding "arg#45" (call "noisy" (int 3 : int) : int)))
+                    (binding "arg#48" (call "noisy" (int 1 : int) : int))
+                    (binding "arg#49" (call "noisy" (int 3 : int) : int)))
                   (call "diff"
-                    (local "arg#45" : int)
-                    (local "arg#44" : int)
+                    (local "arg#49" : int)
+                    (local "arg#48" : int)
                     :
                     int)
                   :
@@ -70,11 +70,11 @@
           (let "p"
             (let
               (bindings
-                (binding "arg#46" (call "noisy" (int 2 : int) : int))
-                (binding "arg#47" (call "noisy" (int 1 : int) : int)))
+                (binding "arg#50" (call "noisy" (int 2 : int) : int))
+                (binding "arg#51" (call "noisy" (int 1 : int) : int)))
               (record "Pair"
-                (local "arg#47" : int)
-                (local "arg#46" : int)
+                (local "arg#51" : int)
+                (local "arg#50" : int)
                 :
                 (nominal "Pair"))
               :
@@ -96,11 +96,11 @@
                 (text "max " : text)
                 (let
                   (bindings
-                    (binding "arg#49" (call "noisy" (int 5 : int) : int))
-                    (binding "arg#50" (call "noisy" (int 4 : int) : int)))
+                    (binding "arg#53" (call "noisy" (int 5 : int) : int))
+                    (binding "arg#54" (call "noisy" (int 4 : int) : int)))
                   (call "max"
-                    (local "arg#50" : int)
-                    (local "arg#49" : int)
+                    (local "arg#54" : int)
+                    (local "arg#53" : int)
                     :
                     int)
                   :
@@ -112,12 +112,12 @@
           (let "parts"
             (let
               (bindings
-                (binding "arg#51" (call "noisy_text" (text "," : text) : text))
-                (binding "arg#52"
+                (binding "arg#55" (call "noisy_text" (text "," : text) : text))
+                (binding "arg#56"
                   (call "noisy_text" (text "x,y" : text) : text)))
               (call "split"
-                (local "arg#52" : text)
-                (local "arg#51" : text)
+                (local "arg#56" : text)
+                (local "arg#55" : text)
                 :
                 (list text))
               :
@@ -141,13 +141,13 @@
                 (call "length"
                   (let
                     (bindings
-                      (binding "arg#54"
+                      (binding "arg#58"
                         (list (call "noisy" (int 7 : int) : int) : (list int)))
-                      (binding "arg#55"
+                      (binding "arg#59"
                         (list (call "noisy" (int 6 : int) : int) : (list int))))
                     (call "join"
-                      (local "arg#55" : (list int))
-                      (local "arg#54" : (list int))
+                      (local "arg#59" : (list int))
+                      (local "arg#58" : (list int))
                       :
                       (list int))
                     :
@@ -165,12 +165,12 @@
                 (text "never " : text)
                 (let
                   (bindings
-                    (binding "arg#57"
+                    (binding "arg#61"
                       (add (local "top" : int) (int 1 : int) : int))
-                    (binding "arg#58" (call "noisy" (int 9 : int) : int)))
+                    (binding "arg#62" (call "noisy" (int 9 : int) : int)))
                   (call "diff"
-                    (local "arg#58" : int)
-                    (local "arg#57" : int)
+                    (local "arg#62" : int)
+                    (local "arg#61" : int)
                     :
                     int)
                   :

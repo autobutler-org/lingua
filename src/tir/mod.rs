@@ -349,8 +349,12 @@ pub mod prelude {
     pub const RECORD_FROM_FIELDS: SymbolId = 33;
     /// Comptime only: its result is a `Type`.
     pub const SUM_FROM_VARIANTS: SymbolId = 34;
+    pub const FS_ERROR: SymbolId = 35;
+    pub const NOT_FOUND: SymbolId = 36;
+    pub const ESCAPES_ROOT: SymbolId = 37;
+    pub const BAD_ENCODING: SymbolId = 38;
     /// The first id after the prelude.
-    pub const END: SymbolId = 35;
+    pub const END: SymbolId = 39;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -484,6 +488,16 @@ pub mod prelude {
                 ..function("sum_from_variants")
             },
         ]);
+        symbols.extend([
+            symbol(
+                "FsError",
+                SymbolKind::Type(TypeKind::Sum),
+                Type::Nominal(FS_ERROR),
+            ),
+            variant("NotFound", FS_ERROR, 0, Some(Type::Text)),
+            variant("EscapesRoot", FS_ERROR, 1, Some(Type::Text)),
+            variant("BadEncoding", FS_ERROR, 2, Some(Type::Text)),
+        ]);
         symbols
     }
 
@@ -524,6 +538,10 @@ pub mod prelude {
                     "record_from_fields",
                     "sum_from_variants"
                 ]
+            );
+            assert_eq!(
+                [FS_ERROR, BAD_ENCODING].map(name),
+                ["FsError", "BadEncoding"]
             );
         }
     }
