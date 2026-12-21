@@ -134,7 +134,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L062",
         "`let` or `var` in a comptime context. The fix is `const`. Does not apply inside an ordinary function that a comptime root called",
     ),
-    ("L063", "`Expr` or `Type` used as a runtime type"),
+    (
+        "L063",
+        "`Expr`, `Type`, or `TypeExpr` used as a runtime type. Includes a type written as a value in a runtime body, and a runtime call of a function that returns one of them",
+    ),
     ("L064", "Splice is not a node the grammar can parse"),
     (
         "L065",

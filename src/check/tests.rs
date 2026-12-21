@@ -1503,3 +1503,199 @@ fn a_macro_is_not_emitted() {
         .collect();
     assert_eq!(names, ["main"]);
 }
+
+// The one diagnostic of `source`
+#[track_caller]
+fn only(source: &str) -> Diagnostic {
+    let root = package(&[("m.lf", source)]);
+    let mut d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.len(), 1, "{source}\n{d:?}");
+    d.remove(0)
+}
+
+// A function that returns a `TypeExpr` it writes as `value`
+fn returns_type(value: &str, expected: &str) -> String {
+    format!(
+        "fn money_type() -> TypeExpr\n  pure\n  example \"e\"\n    -> {expected}\n  end\n\n  return {value}\nend fn money_type\n\n"
+    )
+}
+
+#[test]
+fn a_bare_type_name_is_a_type_expr_in_every_comptime_context() {
+    // Consts, annotated or not, over builtin, declared, and prelude types
+    accepts(&format!(
+        "{CENTS}{SUM}const a = Cents\nconst b: TypeExpr = Int\nconst c: List<TypeExpr> = [Cents, Light, Nothing, BoundsError]\nconst d = [Cents, Text]\nconst e: TypeExpr = a\n\n{}",
+        main("  const inner: TypeExpr = Cents")
+    ));
+    // Both kinds of example, and the body of a function that returns one
+    accepts(&format!(
+        "{CENTS}fn same(t: TypeExpr) -> TypeExpr\n  pure\n  example \"cents\"\n    t: Cents\n    -> Cents\n  end\n\n  return t\nend fn same\n\nexample \"names a type\"\n  const t = same(Cents)\n  -> true\nend\n"
+    ));
+    // A generative body and a const from a function call
+    accepts(&format!(
+        "{CENTS}{}const t = money_type()\n\n{}",
+        returns_type("Cents", "Cents"),
+        generative(
+            "pure",
+            &format!("    const u: TypeExpr = Cents\n    return record_from_columns({COLUMNS})")
+        )
+    ));
+}
+
+#[test]
+fn l063_a_bare_type_name_in_a_runtime_body() {
+    let d = only(&with(CENTS, "  let t = Cents"));
+    assert_eq!(
+        (d.code, d.summary.as_str()),
+        (
+            "L063",
+            "`Cents` here is a `TypeExpr`, which only exists at compile time"
+        )
+    );
+    let start = d.span.unwrap().start;
+    assert_eq!((start.line, start.column), (6, 11));
+    // The enclosing expression reports nothing more
+    for body in [
+        "  let t = Int",
+        "  let t = List",
+        "  let t = TypeExpr",
+        "  let b = Cents == Cents\n",
+        "  log(Text)",
+        "  Cents",
+        "  let t: TypeExpr = Cents",
+        "  let t = comptime Cents",
+        "  let t: Int = comptime length([Cents]) + Cents",
+    ] {
+        assert!(
+            codes(&with(CENTS, body)).iter().all(|c| *c == "L063"),
+            "{body}: {:?}",
+            codes(&with(CENTS, body))
+        );
+    }
+    // A runtime use of a const that holds one, alone or in a list
+    rejects(&with("const t = Int\n\n", "  let u = t"), "L063");
+    rejects(&with("const ts = [Int, Text]\n\n", "  let u = ts"), "L063");
+    // A runtime call of a function that returns one, a runtime parameter, a field
+    rejects(
+        &format!(
+            "{CENTS}{}{}",
+            returns_type("Cents", "Cents"),
+            main("  let t = money_type()")
+        ),
+        "L063",
+    );
+    rejects(
+        "fn f(t: TypeExpr) -> Int\n  pure\n  example \"e\"\n    t: Int\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+        "L063",
+    );
+    rejects("type R\n  t: TypeExpr\nend type R\n", "L063");
+    // `quote(Cents)` is an `Expr`; its splice in a runtime body is a type name there
+    let cents = format!(
+        "{CENTS}fn cents() -> Expr\n  pure\n  example \"e\"\n    -> quote(Cents)\n  end\n\n  return quote(Cents)\nend fn cents\n\n"
+    );
+    accepts(&cents);
+    rejects(&with(&cents, "  let t = comptime cents()"), "L063");
+}
+
+#[test]
+fn a_type_name_gets_the_codes_of_a_written_type_where_it_is_written() {
+    let d = only(&format!("{CENTS}const t: TypeExpr = Cnets\n"));
+    assert_eq!(
+        (d.code, d.summary.as_str()),
+        ("L011", "unknown type `Cnets`")
+    );
+    let help = d.help.unwrap();
+    assert!(
+        help.contains("Cents") && !help.contains("trim"),
+        "only types: {help}"
+    );
+    rejects("const t = List\n", "L028");
+    rejects("const t: TypeExpr = Result\n", "L028");
+    // A comptime-only type is not one a generated declaration could name
+    rejects("const t = Expr\n", "L063");
+    rejects("const t = TypeExpr\n", "L063");
+    // A name that is not a type
+    rejects("const n = 1\nconst t: TypeExpr = n\n", "L020");
+    rejects("const t: TypeExpr = trim\n", "L020");
+}
+
+#[test]
+fn l020_text_and_type_are_not_type_exprs() {
+    let d = only("const t: TypeExpr = \"Int\"\n");
+    assert_eq!(d.code, "L020");
+    assert!(d.summary.contains("write the type itself"), "{}", d.summary);
+    rejects(
+        &format!("const t: TypeExpr = record_from_columns({COLUMNS})\n"),
+        "L020",
+    );
+    rejects(&generative("pure", "    return Int"), "L020");
+    rejects("const t: Int = Int\n", "L020");
+    // No operation reads one
+    rejects("const t = Int == Int\n", "L034");
+    rejects("const t = \"{Int}\"\n", "L022");
+    rejects("example \"e\"\n  Int\n  -> true\nend\n", "L029");
+}
+
+#[test]
+fn type_exprs_in_examples_compare_by_symbol() {
+    // Two types with one structure are different types
+    let two = format!("{CENTS}type Grams = Int at least 0\n\n");
+    accepts(&format!("{two}{}", returns_type("Cents", "Cents")));
+    let d = only(&format!("{two}{}", returns_type("Cents", "Grams")));
+    let text = d.to_string();
+    assert!(text.contains("Cents") && text.contains("Grams"), "{text}");
+}
+
+#[test]
+fn naming_a_type_does_not_expand_it() {
+    // Each body names both types, neither of which is expanded yet
+    let body = |name: &str| {
+        format!(
+            "type {name}\n  pure\n  comptime\n    const both = [Left, Right]\n    return record_from_columns({COLUMNS})\n  end\nend type {name}\n\n"
+        )
+    };
+    accepts(&format!("{}{}", body("Left"), body("Right")));
+}
+
+#[test]
+fn a_function_that_returns_a_type_expr_is_not_emitted() {
+    let root = package(&[(
+        "m.lf",
+        &format!(
+            "{CENTS}{}{}",
+            returns_type("Cents", "Cents"),
+            main("  log(\"hi\")")
+        ),
+    )]);
+    let program = link(&[root], &Options::default()).unwrap();
+    assert_eq!(program.modules[0].functions.len(), 1);
+}
+
+#[test]
+fn the_tir_dump_prints_a_type_expr() {
+    let source = format!(
+        "{CENTS}const t = Cents\n\nexample \"two types\"\n  -> length([Cents, Int]) == 2\nend\n\n{}",
+        main("  log(\"hi\")")
+    );
+    let program = link(&[package(&[("m.lf", &source)])], &Options::default()).unwrap();
+    let text = crate::tir::dump(&program);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "(const \"t\" type-expr-ast)",
+        "(type-expr (nominal \"Cents\") : type-expr-ast)",
+        "(type-expr int : type-expr-ast)",
+    ] {
+        assert!(flat.contains(want), "{want}\n{text}");
+    }
+}
+
+#[test]
+fn a_const_type_expr_expands_as_written() {
+    let source = format!("{CENTS}const t = Cents\n");
+    let (text, d) = super::expand(
+        &[package(&[("m.lf", &source)]).join("m.lf")],
+        &Options::default(),
+    )
+    .unwrap();
+    assert_eq!((text.as_str(), d), (source.as_str(), Vec::new()));
+}

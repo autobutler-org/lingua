@@ -121,9 +121,10 @@ pub(super) enum Item {
     Splice(SymbolId),
 }
 
-const COMPTIME_PRELUDE: [&str; 23] = [
+const COMPTIME_PRELUDE: [&str; 24] = [
     "Expr",
     "Type",
+    "TypeExpr",
     "http_get",
     "NetError",
     "NetUnavailable",
@@ -360,23 +361,14 @@ impl<'a> Checker<'a> {
         self.report(m, NOT_YET, span, summary);
     }
 
-    /// `L063` unless `ty` can exist at runtime: `Expr` and `Type`, alone or inside a list or
-    /// a result, cannot.
+    /// `L063` unless `ty` can exist at runtime (see [`types::comptime_only`]).
     pub fn runtime_type(&mut self, m: usize, ty: &Type, span: Span) -> bool {
-        fn comptime(ty: &Type) -> bool {
-            match ty {
-                Type::ExprAst | Type::TypeAst => true,
-                Type::List(t) => comptime(t),
-                Type::Result(a, b) => comptime(a) || comptime(b),
-                _ => false,
-            }
-        }
-        if !comptime(ty) {
+        if !types::comptime_only(ty) {
             return true;
         }
         let shown = self.show(ty);
         let summary = format!("`{shown}` only exists at compile time; it is not a runtime type");
-        let help = "only a function that returns `Expr` or `Type` takes one";
+        let help = "only a function that returns `Expr`, `Type`, or `TypeExpr` takes one";
         self.report_help(m, "L063", span, summary, help.into());
         false
     }
@@ -640,42 +632,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type `name` denotes as a written type atom, without expanding or resolving its
+    /// declaration: a `TypeExpr` may name a type whose own body is still running.
+    pub fn type_name(&mut self, m: usize, span: Span, name: &str) -> Option<Type> {
+        match self.lookup(m, name) {
+            Some(Binding::Builtin(b)) => match b {
+                Builtin::Int => Some(Type::Int),
+                Builtin::Text => Some(Type::Text),
+                Builtin::Bool => Some(Type::Bool),
+                Builtin::Nothing => Some(Type::Nothing),
+                Builtin::List | Builtin::Result => {
+                    let n = if b == Builtin::List {
+                        "one type argument"
+                    } else {
+                        "two type arguments"
+                    };
+                    self.report(m, "L028", span, format!("`{name}` takes {n}"));
+                    None
+                }
+            },
+            Some(Binding::Type(id)) => Some(Type::Nominal(id)),
+            Some(Binding::Comptime) if name == "Expr" => Some(Type::ExprAst),
+            Some(Binding::Comptime) if name == "Type" => Some(Type::TypeAst),
+            Some(Binding::Comptime) if name == "TypeExpr" => Some(Type::TypeExprAst),
+            Some(Binding::Comptime) => {
+                self.not_yet(m, span, &format!("the comptime type `{name}`"));
+                None
+            }
+            Some(Binding::Poison) => None,
+            Some(_) => {
+                self.report(m, "L020", span, format!("`{name}` is not a type"));
+                None
+            }
+            None => {
+                let help = alternatives(&self.visible_types(m));
+                self.report_help(m, "L011", span, format!("unknown type `{name}`"), help);
+                None
+            }
+        }
+    }
+
     /// The type a type expression names.
     pub fn resolve_type(&mut self, m: usize, ty: &TypeExpr) -> Option<Type> {
         match ty {
-            TypeExpr::Named(span, name) => match self.lookup(m, name) {
-                Some(Binding::Builtin(b)) => match b {
-                    Builtin::Int => Some(Type::Int),
-                    Builtin::Text => Some(Type::Text),
-                    Builtin::Bool => Some(Type::Bool),
-                    Builtin::Nothing => Some(Type::Nothing),
-                    Builtin::List | Builtin::Result => {
-                        let n = if b == Builtin::List {
-                            "one type argument"
-                        } else {
-                            "two type arguments"
-                        };
-                        self.report(m, "L028", *span, format!("`{name}` takes {n}"));
-                        None
-                    }
-                },
-                Some(Binding::Type(id)) => self.ensure(id).then_some(Type::Nominal(id)),
-                Some(Binding::Comptime) if name == "Expr" => Some(Type::ExprAst),
-                Some(Binding::Comptime) if name == "Type" => Some(Type::TypeAst),
-                Some(Binding::Comptime) => {
-                    self.not_yet(m, *span, &format!("the comptime type `{name}`"));
-                    None
-                }
-                Some(Binding::Poison) => None,
-                Some(_) => {
-                    self.report(m, "L020", *span, format!("`{name}` is not a type"));
-                    None
-                }
-                None => {
-                    let help = alternatives(&self.visible_types(m));
-                    self.report_help(m, "L011", *span, format!("unknown type `{name}`"), help);
-                    None
-                }
+            TypeExpr::Named(span, name) => match self.type_name(m, *span, name)? {
+                Type::Nominal(id) => self.ensure(id).then_some(Type::Nominal(id)),
+                ty => Some(ty),
             },
             TypeExpr::Apply(span, name, args) => {
                 let want = match self.lookup(m, name) {
@@ -1011,10 +1013,10 @@ impl<'a> Checker<'a> {
                     module: m,
                 };
                 let mut ok = true;
-                // A function that returns `Expr` or `Type` is comptime only; any other takes
-                // runtime parameters
-                let comptime_only =
-                    matches!(&ret, TypeExpr::Named(_, n) if n == "Expr" || n == "Type");
+                // A function that returns a comptime-only type is comptime only; any other
+                // takes runtime parameters
+                let ret = self.resolve_type(m, ret);
+                let comptime_only = ret.as_ref().is_some_and(types::comptime_only);
                 for p in params {
                     let ty = self.resolve_type(m, &p.ty);
                     if let Some(t) = &ty
@@ -1049,7 +1051,7 @@ impl<'a> Checker<'a> {
                     sig.params.push((p.name.clone(), ty));
                     sig.ids.push(pid);
                 }
-                match self.resolve_type(m, ret) {
+                match ret {
                     Some(ty) => sig.ret = ty,
                     None => ok = false,
                 }

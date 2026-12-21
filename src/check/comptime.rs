@@ -107,6 +107,7 @@ impl Checker<'_> {
         let kind = match v {
             Value::Int(n) => TirKind::Int(*n),
             Value::Type(generated) => TirKind::TypeValue(generated.as_ref().clone()),
+            Value::TypeExpr(ty) => TirKind::TypeExpr(ty.as_ref().clone()),
             Value::Expr(ast) => TirKind::Quote(Box::new(ast.0.as_ref().clone()), Vec::new()),
             Value::Text(t) => TirKind::Text(t.to_string()),
             Value::Bool(b) => TirKind::Bool(*b),

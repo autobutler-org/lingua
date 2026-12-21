@@ -362,6 +362,7 @@ impl Names<'_> {
             TirKind::FsRead(path) => ("fs-read", vec![self.expr(path)]),
             TirKind::CatalogColumns(table) => ("catalog-columns", vec![self.expr(table)]),
             TirKind::TypeValue(generated) => ("type-value", vec![generated_sexpr(generated)]),
+            TirKind::TypeExpr(ty) => ("type-expr", vec![self.ty(ty)]),
             TirKind::Quote(template, holes) => (
                 "quote",
                 std::iter::once(string(&crate::ast::print::quote_body(template)))
@@ -422,6 +423,7 @@ impl Names<'_> {
             Type::Bound { lo, hi } => node("bound", [integer(*lo), integer(*hi)]),
             Type::ExprAst => atom("expr-ast"),
             Type::TypeAst => atom("type-ast"),
+            Type::TypeExprAst => atom("type-expr-ast"),
         }
     }
 

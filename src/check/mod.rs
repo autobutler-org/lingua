@@ -26,7 +26,7 @@ mod pack;
 mod package;
 mod pattern;
 mod splice;
-mod types;
+pub(crate) mod types;
 
 #[cfg(test)]
 mod tests;
@@ -357,12 +357,10 @@ fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
     }
     let (m, i) = mains[0];
     let main = checked.modules[m].functions[i].id;
-    // A function that returns `Expr` or `Type` lives on only as its splices
+    // A function that returns a comptime-only type lives on only as its splices
     let mut modules = checked.modules;
     for module in &mut modules {
-        module
-            .functions
-            .retain(|f| !matches!(f.ret, Type::ExprAst | Type::TypeAst));
+        module.functions.retain(|f| !types::comptime_only(&f.ret));
     }
     Ok(TirProgram {
         symbols: checked.symbols,
