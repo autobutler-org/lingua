@@ -77,6 +77,11 @@ impl VisitMut for Prepare<'_, '_> {
         *span = NOWHERE;
     }
 
+    fn stray_unquote(&mut self, span: Span) {
+        self.checker.stray_type_unquote(self.cx.m, span);
+        self.ok = false;
+    }
+
     fn binder(&mut self, name: &mut String, span: Span, _: bool) {
         if self.binders.contains(name.as_str()) {
             name.push(BINDER);

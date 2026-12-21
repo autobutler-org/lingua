@@ -20,7 +20,7 @@ use crate::ast::Span;
 use crate::check::Diagnostic;
 use crate::tir::{
     CmpOp, ExampleKind, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExample,
-    TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirStmt, prelude,
+    TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirStmt, Type, prelude,
 };
 
 /// Steps per example: one per expression evaluated, statement entered, or loop back-edge.
@@ -55,7 +55,7 @@ pub(crate) enum Value {
     /// A comptime `Type`.
     Type(Rc<crate::provider::Generated>),
     /// A comptime `TypeExpr`, its names resolved to symbols where it was written.
-    TypeExpr(Rc<crate::tir::Type>),
+    TypeExpr(Rc<Type>),
     /// A comptime `Expr`: a quoted tree, `unquote` already applied.
     Expr(Ast),
 }
@@ -422,6 +422,15 @@ impl<'a> Machine<'a> {
             }
             TirKind::TypeValue(record) => Ok(Value::Type(Rc::new(record.clone()))),
             TirKind::TypeExpr(ty) => Ok(Value::TypeExpr(Rc::new(ty.clone()))),
+            TirKind::TypeList(elem) => {
+                let elem = self.type_operand(elem, env)?;
+                self.type_expr(e.span, Type::List(Box::new(elem)))
+            }
+            TirKind::TypeResult(ok, err) => {
+                let ok = self.type_operand(ok, env)?;
+                let err = self.type_operand(err, env)?;
+                self.type_expr(e.span, Type::Result(Box::new(ok), Box::new(err)))
+            }
             TirKind::Quote(template, holes) => {
                 let values = holes
                     .iter()
@@ -443,6 +452,27 @@ impl<'a> Machine<'a> {
                 Err(internal("a comptime-only operation reached an example"))
             }
         }
+    }
+
+    // An operand of a `type(...)` that unquotes, charged to the heap before it is copied
+    fn type_operand(&mut self, e: &TirExpr, env: &mut Env) -> Eval<Type> {
+        match self.eval(e, env)? {
+            Value::TypeExpr(ty) => {
+                self.alloc(e.span, 16 * type_size(&ty).0)?;
+                Ok(ty.as_ref().clone())
+            }
+            v => Err(internal(&format!("`unquote` of {v:?} in a type"))),
+        }
+    }
+
+    // `L047` when `ty` nests deeper than source can spell, so a generated declaration parses
+    fn type_expr(&mut self, span: Span, ty: Type) -> Eval<Value> {
+        if type_size(&ty).1 > crate::parse::MAX_NESTING {
+            let max = crate::parse::MAX_NESTING;
+            let summary = format!("`type(...)` built a type nested deeper than {max}");
+            return Err(Stop::Limit(self.at(span), summary));
+        }
+        Ok(Value::TypeExpr(Rc::new(ty)))
     }
 
     // `fs.read(path)` as the prelude's `Result<Text, FsError>`
@@ -766,6 +796,21 @@ impl<'a> Machine<'a> {
                 crate::ast::print::quote_body(&ast.0)
             )),
         }
+    }
+}
+
+// How many nodes `ty` has, and how deep its `<` `>` nest
+fn type_size(ty: &Type) -> (usize, usize) {
+    match ty {
+        Type::List(elem) => {
+            let (nodes, depth) = type_size(elem);
+            (nodes + 1, depth + 1)
+        }
+        Type::Result(ok, err) => {
+            let (ok, err) = (type_size(ok), type_size(err));
+            (ok.0 + err.0 + 1, ok.1.max(err.1) + 1)
+        }
+        _ => (1, 0),
     }
 }
 

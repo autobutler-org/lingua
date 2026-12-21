@@ -1,0 +1,4 @@
+fn main() -> Nothing
+  pure
+  type X
+end fn main

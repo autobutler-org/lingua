@@ -32,6 +32,8 @@ pub trait VisitMut {
     fn name(&mut self, _name: &mut String, _span: Span) {}
     /// A name a statement or a pattern binds. A bare pattern ident may still be a variant.
     fn binder(&mut self, _name: &mut String, _span: Span, _pattern: bool) {}
+    /// An `unquote` in a type outside `type(...)`, whose operand the walk skips.
+    fn stray_unquote(&mut self, _span: Span) {}
 }
 
 pub fn body_mut(v: &mut impl VisitMut, body: &mut QuoteBody) {
@@ -72,7 +74,7 @@ pub fn stmt_mut(v: &mut impl VisitMut, s: &mut Stmt) {
             init,
         } => {
             if let Some(ty) = ty {
-                type_mut(v, ty);
+                type_mut(v, ty, false);
             }
             expr_mut(v, init);
             v.binder(name, *span, false);
@@ -250,6 +252,10 @@ pub fn expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
             body_mut(v, body);
             v.span(span);
         }
+        Expr::TypeQuote(span, ty) => {
+            type_mut(v, ty, true);
+            v.span(span);
+        }
     }
 }
 
@@ -280,7 +286,8 @@ fn pattern_mut(v: &mut impl VisitMut, p: &mut Pattern) {
     }
 }
 
-fn type_mut(v: &mut impl VisitMut, t: &mut TypeExpr) {
+// `quoted` is whether `t` is inside `type(...)`, where an `unquote` atom is legal
+fn type_mut(v: &mut impl VisitMut, t: &mut TypeExpr, quoted: bool) {
     match t {
         TypeExpr::Named(span, name) => {
             v.name(name, *span);
@@ -289,17 +296,25 @@ fn type_mut(v: &mut impl VisitMut, t: &mut TypeExpr) {
         TypeExpr::Apply(span, name, args) => {
             v.name(name, *span);
             for a in args {
-                type_mut(v, a);
+                type_mut(v, a, quoted);
+            }
+            v.span(span);
+        }
+        TypeExpr::Unquote(span, inner) => {
+            if quoted {
+                expr_mut(v, inner);
+            } else {
+                v.stray_unquote(*span);
             }
             v.span(span);
         }
         TypeExpr::AtLeast(span, base, lo) => {
-            type_mut(v, base);
+            type_mut(v, base, quoted);
             expr_mut(v, lo);
             v.span(span);
         }
         TypeExpr::Range(span, base, lo, hi) => {
-            type_mut(v, base);
+            type_mut(v, base, quoted);
             expr_mut(v, lo);
             expr_mut(v, hi);
             v.span(span);

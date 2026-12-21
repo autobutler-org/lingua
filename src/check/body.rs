@@ -6,7 +6,7 @@ use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::types::{self, comptime_only, contains};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
-    Pattern, Span, Stmt, TextPart,
+    Pattern, Span, Stmt, TextPart, TypeExpr,
 };
 use crate::lex::Location;
 use crate::tir::{
@@ -1416,10 +1416,18 @@ impl Checker<'_> {
             }
             Expr::Quote(span, body) => self.quote(cx, *span, body),
             Expr::Unquote(span, _) => {
-                let summary = "`unquote` outside `quote`".to_owned();
+                let summary = "`unquote` outside `quote` or `type(...)`".to_owned();
                 let help = "use the `Expr` directly, or write `quote(... unquote(e) ...)`";
                 self.report_help(m, "L066", *span, summary, help.into());
                 None
+            }
+            Expr::TypeQuote(span, ty) => {
+                self.type_context(cx, *span, "type(...)")?;
+                let quoted = self.quoted_type(cx, ty)?;
+                Some(TirExpr {
+                    span: *span,
+                    ..quoted
+                })
             }
             Expr::OrReturn(span, inner, mapping) => {
                 self.or_return(cx, *span, inner, mapping.as_deref())
@@ -1612,18 +1620,85 @@ impl Checker<'_> {
         }
     }
 
+    // `L063` unless `cx` is a comptime context or an example, where the type written as
+    // `shown` may be a value
+    fn type_context(&mut self, cx: &FnCx, span: Span, shown: &str) -> Option<()> {
+        if cx.comptime || cx.example {
+            return Some(());
+        }
+        let summary = format!("`{shown}` here is a `TypeExpr`, which only exists at compile time");
+        self.report(cx.m, "L063", span, summary);
+        None
+    }
+
     // The type name `name` in expression position: a `TypeExpr` in a comptime context or an
     // example, with the codes of a written type; `L063` in a runtime body
     fn type_value(&mut self, cx: &FnCx, span: Span, name: &str) -> Option<TirExpr> {
-        if !cx.comptime && !cx.example {
-            let summary =
-                format!("`{name}` here is a `TypeExpr`, which only exists at compile time");
-            self.report(cx.m, "L063", span, summary);
-            return None;
-        }
+        self.type_context(cx, span, name)?;
         let ty = self.type_name(cx.m, span, name)?;
         self.runtime_type(cx.m, &ty, span)
             .then(|| tx(Type::TypeExprAst, span, TirKind::TypeExpr(ty)))
+    }
+
+    // `ty` inside `type(...)`, with the codes of a written type and its bounds folded here. It
+    // names a type without expanding it, unlike `resolve_type`. One literal unless an
+    // `unquote` in it, checked in `cx`, is only known when this runs.
+    fn quoted_type(&mut self, cx: &mut FnCx, ty: &TypeExpr) -> Option<TirExpr> {
+        let m = cx.m;
+        match ty {
+            TypeExpr::Named(span, name) => {
+                if let Some(Binding::Local(_)) = self.resolve_name(cx, name) {
+                    let summary = format!("`{name}` is not a type");
+                    let help = format!("insert the `TypeExpr` it holds with `unquote({name})`");
+                    self.report_help(m, "L020", *span, summary, help);
+                    return None;
+                }
+                self.type_value(cx, *span, name)
+            }
+            TypeExpr::Apply(span, name, args) => {
+                self.type_arity(m, *span, name, args.len())?;
+                let args: Vec<Option<TirExpr>> =
+                    args.iter().map(|a| self.quoted_type(cx, a)).collect();
+                let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+                let known = |e: &TirExpr| match &e.kind {
+                    TirKind::TypeExpr(t) => Some(Box::new(t.clone())),
+                    _ => None,
+                };
+                let kind = match args.as_slice() {
+                    [t] => match known(t) {
+                        Some(t) => TirKind::TypeExpr(Type::List(t)),
+                        None => TirKind::TypeList(bx(t.clone())),
+                    },
+                    [t, e] => match (known(t), known(e)) {
+                        (Some(t), Some(e)) => TirKind::TypeExpr(Type::Result(t, e)),
+                        _ => TirKind::TypeResult(bx(t.clone()), bx(e.clone())),
+                    },
+                    _ => return None,
+                };
+                Some(tx(Type::TypeExprAst, *span, kind))
+            }
+            TypeExpr::AtLeast(span, atom, ..) | TypeExpr::Range(span, atom, ..) => {
+                // An atom that failed for its own reason, `Some(None)`, reports nothing more
+                let base = match atom.as_ref() {
+                    TypeExpr::Unquote(..) => None,
+                    atom => match self.quoted_type(cx, atom) {
+                        Some(TirExpr {
+                            kind: TirKind::TypeExpr(t),
+                            ..
+                        }) => Some(Some(t)),
+                        Some(_) => None,
+                        None => Some(None),
+                    },
+                };
+                if base.is_none() {
+                    let summary = "a bound's base must be `Int`, not an `unquote`".into();
+                    self.report(m, "L020", atom.span(), summary);
+                }
+                let ty = self.bounded(m, ty, base.flatten(), &cx.scopes)?;
+                Some(tx(Type::TypeExprAst, *span, TirKind::TypeExpr(ty)))
+            }
+            TypeExpr::Unquote(_, inner) => self.check(cx, inner, &Type::TypeExprAst),
+        }
     }
 
     // The one positional argument of a variant payload or a text wrap

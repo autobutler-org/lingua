@@ -447,6 +447,7 @@ impl Printer<'_> {
             ),
             Expr::Quote(_, body) => format!("quote({})", self.quote(body, indent)),
             Expr::Unquote(_, inner) => format!("unquote({})", self.expr(inner, indent)),
+            Expr::TypeQuote(_, ty) => format!("type({})", self.ty(ty)),
             Expr::ClockNow(_) => "clock.now()".into(),
             Expr::FsRead(_, path, ..) => format!("fs.read({})", self.expr(path, indent)),
             Expr::CatalogColumns(_, table, ..) => {
@@ -482,6 +483,7 @@ impl Printer<'_> {
                 self.operand(lo, 3, 0),
                 self.operand(hi, 3, 0)
             ),
+            TypeExpr::Unquote(_, inner) => format!("unquote({})", self.expr(inner, 0)),
         }
     }
 }
@@ -494,7 +496,7 @@ mod tests {
     // Each declaration prints back to the source it parsed from
     #[test]
     fn prints_what_it_parsed() {
-        let source = "fn f(n: Int, xs: List<Int>) -> Int in 0 through 9\n  pure\n  example \"e\"\n    n: 1\n    xs: [1, 2]\n    -> 1\n  end\n\n  let a: Int = n - 1 - (2 - n) * -n\n  var b = \"x{n + 1}{{y}}\\n\"\n  set b += 1\n  if a == (b < 2)\n    assert true, \"ok\"\n  else\n    fail \"no\"\n  end\n  for i in 0 until n\n    log(text: \"{i}\")\n  end\n  for x in xs\n    const c = comptime f(1)\n  end\n  while s is More(c)\n    set s = Done\n  end\n  let r = int_in(\"5\", 1 through 3 + 1) or return Err(Bad)\n  let q = xs[0] or fail \"empty\"\n  match r\n    Ok([a, _]) ->\n      return a\n    Err(-1) ->\n      return 0\n  end\n  let m = match q\n    \"a\" -> 1\n    _ -> 2\n  end\n  let e = quote(\n    assert unquote(v) != 0, \"nonzero\"\n  )\n  return quote(1)\nend fn f\n\nexample \"zero is fatal\"\n  comptime assert_nonzero(0)\n  -> exception \"nonzero\"\nend\n\nconst k: Int at least 1 = clock.now()\n";
+        let source = "fn f(n: Int, xs: List<Int>) -> Int in 0 through 9\n  pure\n  example \"e\"\n    n: 1\n    xs: [1, 2]\n    -> 1\n  end\n\n  let a: Int = n - 1 - (2 - n) * -n\n  var b = \"x{n + 1}{{y}}\\n\"\n  set b += 1\n  if a == (b < 2)\n    assert true, \"ok\"\n  else\n    fail \"no\"\n  end\n  for i in 0 until n\n    log(text: \"{i}\")\n  end\n  for x in xs\n    const c = comptime f(1)\n  end\n  while s is More(c)\n    set s = Done\n  end\n  let r = int_in(\"5\", 1 through 3 + 1) or return Err(Bad)\n  let q = xs[0] or fail \"empty\"\n  match r\n    Ok([a, _]) ->\n      return a\n    Err(-1) ->\n      return 0\n  end\n  let m = match q\n    \"a\" -> 1\n    _ -> 2\n  end\n  let e = quote(\n    assert unquote(v) != 0, \"nonzero\"\n  )\n  return quote(1)\nend fn f\n\nexample \"zero is fatal\"\n  comptime assert_nonzero(0)\n  -> exception \"nonzero\"\nend\n\nconst k: Int at least 1 = clock.now()\n\nconst t = type(Result<List<unquote(f(a))>, Int in 1 through n + 1>)\n";
         let module = parse_source(source.as_bytes(), "m").unwrap();
         let printed: String = module
             .decls

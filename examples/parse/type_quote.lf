@@ -1,0 +1,35 @@
+const name = type(Cents)
+
+const bound = type(Int in 1 through comptime next_pow2(100))
+
+const natural = type(Int at least 0)
+
+const nested = type(Result<List<Line>, ParseError>)
+
+const bare = Cents
+
+const broken = type(
+  List<Line>
+)
+
+fn list_field(name: Text, element: TypeExpr) -> RecordField
+  pure
+  example "a list of ints"
+    name: "lines"
+    element: Int
+    -> RecordField(name: "lines", field_type: type(List<Int>))
+  end
+
+  return RecordField(name: name, field_type: type(List<unquote(element)>))
+end fn list_field
+
+fn misplaced(x: List<unquote(t)>) -> unquote(t)
+  pure
+  example "parses"
+    x: []
+    -> 1
+  end
+
+  type(unquote(t) at least 1)
+  return quote(type(Result<unquote(f(t)), Cents>))
+end fn misplaced

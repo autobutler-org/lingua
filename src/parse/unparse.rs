@@ -515,6 +515,9 @@ impl Printer {
                 self.w(kw(Keyword::Through));
                 self.sp().expr(high, SUM);
             }
+            TypeExpr::Unquote(_, value) => {
+                self.member_call(&[kw(Keyword::Unquote)], None, value, false);
+            }
         }
     }
 
@@ -863,6 +866,12 @@ impl Printer {
             }
             Expr::Unquote(_, value) => {
                 self.member_call(&[kw(Keyword::Unquote)], None, value, false);
+            }
+            Expr::TypeQuote(_, ty) => {
+                self.t(kw(Keyword::Type));
+                self.t(TokenKind::LeftParen);
+                self.type_expr(ty);
+                self.t(TokenKind::RightParen);
             }
             Expr::ClockNow(_) => {
                 self.t(kw(Keyword::Clock));

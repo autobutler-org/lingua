@@ -93,7 +93,7 @@ pub fn parse_type_text(text: &str, span: Span) -> Option<TypeExpr> {
 
 type Parsed<T> = Result<T, Diagnostic>;
 
-const MAX_NESTING: usize = 64;
+pub(crate) const MAX_NESTING: usize = 64;
 
 // What a closer must spell: bare `end`, or `end <kind> <name>`
 enum Closer<'a> {
@@ -163,6 +163,7 @@ fn cmp_first(kind: &TokenKind) -> bool {
                     | Keyword::Catalog
                     | Keyword::Quote
                     | Keyword::Unquote
+                    | Keyword::Type
                     | Keyword::IntIn
                     | Keyword::IntAtLeast
                     | Keyword::Comptime
@@ -927,19 +928,7 @@ impl Parser {
     // type-expr = type-atom [ "at" "least" bound-expr | "in" bound-expr "through" bound-expr ]
     fn parse_type_expr(&mut self) -> Parsed<TypeExpr> {
         let start = self.location();
-        let name = self.expect_ident("a type name")?;
-        // type-atom = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ]; a newline here is L001
-        let atom = if self.at(&TokenKind::LessThan) {
-            let (args, _) = self.parse_delimited(
-                &TokenKind::LessThan,
-                &TokenKind::GreaterThan,
-                false,
-                Self::parse_type_expr,
-            )?;
-            TypeExpr::Apply(self.span_from(start), name, args)
-        } else {
-            TypeExpr::Named(self.span_from(start), name)
-        };
+        let atom = self.parse_type_atom()?;
         match self.peek() {
             TokenKind::Keyword(Keyword::At) => {
                 self.advance();
@@ -965,6 +954,28 @@ impl Parser {
             }
             _ => Ok(atom),
         }
+    }
+
+    // type-atom = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ] | unquote-expr
+    // A newline inside `< >` is L001
+    fn parse_type_atom(&mut self) -> Parsed<TypeExpr> {
+        let start = self.location();
+        if self.at_keyword(Keyword::Unquote) {
+            self.advance();
+            let (value, _, _) = self.parse_parenthesized(None)?;
+            return Ok(TypeExpr::Unquote(self.span_from(start), value));
+        }
+        let name = self.expect_ident("a type name")?;
+        if !self.at(&TokenKind::LessThan) {
+            return Ok(TypeExpr::Named(self.span_from(start), name));
+        }
+        let (args, _) = self.parse_delimited(
+            &TokenKind::LessThan,
+            &TokenKind::GreaterThan,
+            false,
+            Self::parse_type_expr,
+        )?;
+        Ok(TypeExpr::Apply(self.span_from(start), name, args))
     }
 
     fn parse_type_annotation(&mut self) -> Parsed<Option<TypeExpr>> {
@@ -1646,6 +1657,14 @@ impl Parser {
                 self.advance();
                 let (value, _, _) = self.parse_parenthesized(None)?;
                 Expr::Unquote(self.span_from(start), Box::new(value))
+            }
+            // type-quote-expr = "type" "(" type-expr ")"
+            TokenKind::Keyword(Keyword::Type) => {
+                self.advance();
+                let opened_at = self.open(&TokenKind::LeftParen, true)?;
+                let ty = self.parse_type_expr()?;
+                self.close(&TokenKind::RightParen, opened_at)?;
+                Expr::TypeQuote(self.span_from(start), Box::new(ty))
             }
             TokenKind::Identifier(name) => {
                 self.advance();
