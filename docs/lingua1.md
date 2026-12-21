@@ -44,7 +44,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 - Nominal types, including unbounded `type CustomerId = Text`, so same-representation values do not interchange.
 - Expected failures as `Result<T, E>`. Unrecoverable bugs as `assert` / `fail`, with no `catch`. No null. No implicit truthiness.
 - An interpreter inside the compiler for comptime values, const initializers, generative types, macro splices, and examples. `lingua build` then emits the runtime residue as one executable, static by default where the OS allows it.
-- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, and `L069`. `L016` help prints the source root. Exceptions use one span-and-message shape in the interpreter and in the native binary.
+- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. `L016` help prints the source root. `L079` help prints the import to add. Exceptions use one span-and-message shape in the interpreter and in the native binary.
 - A formatter, a context packer, and `lingua expand` (`lingua fmt`, `lingua pack`, `lingua expand`) with the CLI in [API](#api--interface).
 
 ### Non-Goals (lingua1)
@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, and `L069`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -113,7 +113,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **Package-level examples.** A top-level `example "label"` is a sibling of `fn`, `type`, `const`, and `resource`. It is not nested in a function. Statements are optional. `->` is one `Bool` check that must evaluate to `true`, or `-> exception "..."` when the block is required to abort. Zero package examples is legal. They run after the package is bound, so they may call functions declared later in the file or exported by any other module in the package. They are a comptime context. Functions still require one example before the body.
 
-**Comptime is a use-site marker, not a function subset.** Every ordinary function is callable at compile time and at runtime. There is no `comptime fn`. `comptime next_pow2(100)` evaluates on the interpreter and yields a constant. A call without `comptime` is runtime. The compiler does not infer comptime from a runtime `let`. Type bounds, generative type bodies, `const` initializers, both kinds of `example`, package `comptime` blocks, and the body of a function that returns `Expr` or `Type` are comptime contexts. `comptime` written there is redundant, not an error. A comptime context never demotes to runtime: `const n = next_pow2(input)` is `L060` when `input` is runtime. `let` is the runtime immutable binding. Inside an ordinary function, `const folded = next_pow2(100)` or `let folded = comptime next_pow2(100)`. `const` is legal at file level and inside functions. A file-level `const` is exported. `const` does not bypass effects. A function that returns `Expr` or `Type` is not callable at runtime (`L063`) and is not copied into the residue except as the spliced tree.
+**Comptime is a use-site marker, not a function subset.** Every ordinary function is callable at compile time and at runtime. There is no `comptime fn`. `comptime next_pow2(100)` evaluates on the interpreter and yields a constant. A call without `comptime` is runtime. The compiler does not infer comptime from a runtime `let`. Type bounds, generative type bodies, `const` initializers, both kinds of `example`, package `comptime` blocks, and the body of a function that returns a [comptime-only type](#sorts-of-types) are comptime contexts. `comptime` written there is redundant, not an error. A comptime context never demotes to runtime: `const n = next_pow2(input)` is `L060` when `input` is runtime. `let` is the runtime immutable binding. Inside an ordinary function, `const folded = next_pow2(100)` or `let folded = comptime next_pow2(100)`. `const` is legal at file level and inside functions. A file-level `const` is exported. `const` does not bypass effects. A function that returns a comptime-only type is not callable at runtime (`L063`) and is not copied into the residue except as the spliced tree.
 
 **Interpreter, then a separate native driver.** `lingua check` parses one AST per package and interleaves bind, typecheck, comptime evaluation, and splice until a fixed point, then runs examples. Fuel is 100_000 steps for each comptime root, provider, and example. `lingua build` runs that check, then the native backend emits the runtime residue as one executable with the Lingua runtime linked in. Like Go, the default is static where the OS allows it (Linux). `lingua build --dynamic` links against the system C library instead of making raw system calls. darwin binaries always link `libSystem`, because macOS supports nothing else. There is never a shared Lingua library. The process starts at file-level `fn main() -> Nothing` or `fn main(process: Process) -> Nothing` (`pure` or `reads clock`). Any other parameter list, or any other return type, is `L075`. Zero mains, or more than one, in the link set is `L074` and no binary is written. A `main` with the wrong signature still counts toward `L074`. Code generation is a hand-written assembler: the compiler emits one generic instruction form, and a Rust table per architecture encodes it, in the style of the [Go assembler](https://go.dev/talks/2016/asm.slide). There is no LLVM and no system assembler on the core path. v1 does not re-execute examples on the native binary. Exceptions still use one span-and-message shape so a later backend cannot invent a second report.
 
@@ -168,7 +168,7 @@ flowchart TD
 
 | Item | Becomes ready when | Doing it |
 |---|---|---|
-| Bind a declaration | Imports of its module are bound | Resolve names that do not depend on a generative type. A reference to a generative type waits. |
+| Bind a declaration | Imports of its module are bound | Resolve names that do not depend on a generative type. A reference to a generative type waits. A `TypeExpr` that names one does not: it takes the symbol and does not wait for or force the expansion. |
 | Typecheck a function, const, or alias bound | Callee signatures and named types are known. Macro calls in the body are spliced. | Ordinary type rules. A comptime context that still contains a runtime name is `L060` immediately, not a guess. |
 | Evaluate a const, a bound, a generative body, or a `comptime` call | Every name it reads has a comptime value | Interpreter, fuel 100_000. Result replaces the expression or fills in the type. |
 | Splice a `comptime` call whose type is `Expr` | The callee is typechecked and the argument ASTs are parsed | Replace the call with the returned tree before typechecking the parent. |
@@ -201,6 +201,7 @@ The `.ast` form:
 - A list field is `(label item ...)`: `(params ...)`, `(args ...)`, `(then ...)`, `(else ...)`. When a list is a node's only payload, its items follow the head directly: `(text ...)`, `(statements ...)`, `(stmt-arm ...)`, `(list-pat ...)`.
 - Tags are bare atoms. Effects are `pure`, `reads-clock`, `reads-net`, `reads-fs`, `reads-catalog`, `(reads "db")`, and `(writes "x")`. Operators are `add sub mul div rem eq ne lt gt le ge`. `Set` ops are `assign` and `add-assign`. Arm kinds are `expr-arms` and `stmt-arms`. Resource ops are `read` and `write`. A function body is `primitive` or `(statements ...)`. An expectation is `(value e)` or `(exception "m")`. Text parts are `(literal "...")` and `(hole e)`.
 - The `broken` flag is a trailing `true` or `false` on `list` and `call`. `fs-read` and `catalog-columns` carry trailing `named` and `broken` bools. An argument is `(arg "name" e)`, or `(arg nil e)` when it is positional.
+- `type(Cents)` is `(type-quote (named "Cents"))`. An `unquote` in type position is `(unquote e)`. A bare type name in expression position stays `(name "Cents")`.
 - A node prints on one line when it fits in 80 columns. Otherwise the head and its leading atoms stay on the first line, and each remaining child goes on its own line, indented two spaces.
 
 ```lisp
@@ -211,7 +212,7 @@ The `.ast` form:
   stmt-arms)
 ```
 
-The `.tir` form is defined in `src/tir/dump.rs`. `lingua tir PATH` checks `PATH` the way `lingua lir` does, then prints one `(program (main "name") (module "key" "path" ...) ...)`. A shared symbol name is printed `name#id`. Every expression ends with `:` and its type. `int-min` and `int-max` stand for the limits of `i64`. There is no reader.
+The `.tir` form is defined in `src/tir/dump.rs`. `lingua tir PATH` checks `PATH` the way `lingua lir` does, then prints one `(program (main "name") (module "key" "path" ...) ...)`. A shared symbol name is printed `name#id`. Every expression ends with `:` and its type. `int-min` and `int-max` stand for the limits of `i64`. A `TypeExpr` literal is `(type-expr <type>)`, and its type prints `type-expr-ast`, beside `type-ast` and `expr-ast`. There is no reader.
 
 Each dump keeps everything the next stage reads. A `.tokens` file can feed the parser instead of re-lexing, and an `.ast` file can feed bind, typecheck, the interpreter, or `build` instead of re-parsing. This makes a stage testable on its own: golden tests compare a dump against a checked-in file, and a later phase can start from a hand-written `.ast` fixture. A tree read from an `.ast` file has no source positions, so its diagnostics have no span. lingua1 does not ship a reader for these forms. The lossless rule exists so that one can be added later without changing the format.
 
@@ -361,6 +362,12 @@ An unknown name is `L011`. The `help:` line lists every name visible at that sco
 
 An unknown field or resource operation is `L011` and lists the fields or operations.
 
+**Names in a `TypeExpr`.** A bare type name or a name inside `type(...)` resolves in the module where it is written, with the scope a written `type-expr` in that module has: its declarations, its imports, the prelude. A `TypeExpr` built in a helper module resolves in the helper's module. The value carries symbols, not spellings, so passing it to another module does not resolve it again. Each code a written `type-expr` gets is reported at the name or the `type(...)` that caused it: an unknown type is `L011` (help lists the visible types), a name that is not a type is `L020`, a wrong type-argument count is `L028`, a bound that does not fold is `L060`, `L > U` is `L024`, a bound on a base other than `Int` is `L020`, and a comptime-only type inside a type is `L063`.
+
+Every generative `type Name` and every `provide Name` is a type symbol before any body runs, and naming one in a `TypeExpr` does not expand it. Generated types may therefore name each other or themselves. Each is a recursive type, as written declarations are, not `L061`. A const that a bound inside `type(...)` reads is still a comptime dependency, and a cycle through it is `L061`.
+
+A name that arrives as text, through `type_from_text`, is the exception: it resolves when the declaration is generated (see [Type providers](#type-providers)).
+
 ### Lexical structure
 
 Source is UTF-8. A BOM (U+FEFF) is `L004`, as is any other bad byte sequence. Identifiers are ASCII. Strings hold Unicode scalar values with no normalization.
@@ -479,8 +486,15 @@ User code is monomorphic and checked bidirectionally. [type-system.md](type-syst
 | nominal sum | `type Discount ... end type Discount` |
 | nominal newtype | `type Name = Base` with optional integer bound |
 | anonymous integer bound | `Int at least N`, `Int in L through U` |
+| `Expr` | one expression or one statement as AST, comptime only |
+| `Type` | one record, one sum, or a module of those, comptime only |
+| `TypeExpr` | one `type-expr`, comptime only |
 
 `List` and `Result` are the only generic type constructors. Users instantiate them (`List<Line>`, `Result<Discount, ParseError>`). Users cannot declare `type Pair<T>`.
+
+The **comptime-only types** are `Expr`, `Type`, `TypeExpr`, the prelude products `SumVariant` and `RecordField` (each holds a `TypeExpr`), and any `List` or `Result` of them. Using one as a runtime type is `L063`. A user product or sum cannot hold one.
+
+`Type` and `TypeExpr` do not convert to each other. `Type` is a declaration body, with no name until a generative `type` or a `provide` gives it one. `TypeExpr` is a type as an annotation spells it. The name of a generated type is a `TypeExpr` that denotes the nominal type, not its body. lingua1 has no anonymous products or sums, so `SumVariant(name: "Bundle", payload: sum_from_variants(variants))` is `L020` (expected `TypeExpr`, found `Type`): declare the sum and name it.
 
 #### Ranges
 
@@ -844,7 +858,7 @@ A function example never calls production. It pops the injected script. `reads d
 
 ### Compile-time execution
 
-The full pure language runs at compile time. There is no `comptime fn`. Every ordinary function is callable at compile time and at runtime. A function whose result is `Expr` or `Type` is the exception: a runtime call is `L063`, and the function is emitted only as the spliced tree. The marker is the use site.
+The full pure language runs at compile time. There is no `comptime fn`. Every ordinary function is callable at compile time and at runtime. A function whose result type is [comptime only](#sorts-of-types) is the exception: a runtime call is `L063`, and the function is never emitted. Only the tree it splices, or the type it builds, reaches the residue. The marker is the use site.
 
 `comptime next_pow2(100)` evaluates on the interpreter and yields a constant. A call without `comptime` is a runtime call. The compiler does not infer comptime because a runtime `let` could be folded.
 
@@ -854,11 +868,33 @@ These positions are comptime contexts. `comptime` written in them is optional an
 - `const` initializers, at file level and inside a function.
 - Both kinds of `example`.
 - A package-level `comptime` block.
-- The body of a function whose declared result is `Expr` or `Type`. That is the one exception to "a function body is not a comptime context." Calling that function without `comptime`, and outside a comptime context, is `L063`. It is not emitted in the runtime residue except as the tree spliced at the call. `let` and `var` in that body are `L062`. An ordinary function such as `next_pow2`, invoked from a comptime root, is not itself a comptime context: its `let`, `var`, and `while` stay legal.
+- The body of a function whose declared result is a comptime-only type. That is the one exception to "a function body is not a comptime context." Calling that function without `comptime`, and outside a comptime context, is `L063`. It is not emitted in the runtime residue except as the tree spliced at the call. `let` and `var` in that body are `L062`. An ordinary function such as `next_pow2`, invoked from a comptime root, is not itself a comptime context: its `let`, `var`, and `while` stay legal.
 
 `const n = next_pow2(input)` is `L060` when `input` is a runtime value. It does not become a runtime binding. Inside a function, a folded value is written `const folded = next_pow2(100)` or `let folded = comptime next_pow2(100)`. The first initializer is a comptime context, so the call needs no marker. The second initializer is runtime, so the marker is what moves the call onto the interpreter.
 
-`let` or `var` in a comptime context is `L062`. Bind with `const`. An ordinary function body is not a comptime context, even when a comptime caller is running that body. `var`, `let`, and `while` inside `next_pow2` are locals of that invocation. `L062` does not apply to them. `const` inside that body still cannot read a runtime parameter. The body of a function that returns `Expr` or `Type` is the exception: that body is a comptime context, and `let` or `var` there is `L062`.
+`let` or `var` in a comptime context is `L062`. Bind with `const`. An ordinary function body is not a comptime context, even when a comptime caller is running that body. `var`, `let`, and `while` inside `next_pow2` are locals of that invocation. `L062` does not apply to them. `const` inside that body still cannot read a runtime parameter. The body of a function that returns a comptime-only type is the exception: that body is a comptime context, and `let` or `var` there is `L062`.
+
+**Types as values.** In a comptime context a type is a value of type `TypeExpr`. A name that binds a type, written in expression position, is one: `payload: Cents`, `field_type: Int`. A compound type is written `type(` `type-expr` `)`: `type(List<Line>)`, `type(Int in 1 through 100)`, `type(Result<Cents, ParseError>)`. `type(Cents)` is legal and means `Cents`. Both forms are resolved, and every bound inside them folds, where they are written (see [Name resolution](#name-resolution)). Neither form depends on an expected type.
+
+| Expression | In a comptime context | Elsewhere |
+|---|---|---|
+| `ident` bound to a type or a builtin type | `TypeExpr`, resolved as a written `type-atom` of that name, without expanding it | `L063` |
+| `type(` `type-expr` `)` | `TypeExpr`, resolved as a written `type-expr` | `L063` |
+| `unquote(e)` as a `type-atom` | `e` checks against `TypeExpr` | `L066` outside `type(...)` |
+| a string literal where `TypeExpr` is expected | `L020`. The summary says to write the type itself | `L020` |
+| a `Type` where `TypeExpr` is expected | `L020` | `L063` |
+
+`L063` for a type in a runtime body is reported at that expression, and the enclosing expression reports nothing more:
+
+```lingua
+fn main() -> Nothing
+  pure
+  let t = Cents
+  return nothing
+end fn main
+```
+
+`Cents` is `L063`: "`Cents` here is a `TypeExpr`, which only exists at compile time". A `type(...)` used as a statement in a comptime context is `L029`, because its type is not `Nothing`. No operation reads a `TypeExpr`'s fields, variants, or bounds, `==` does not apply to it, and it has no `Text` conversion.
 
 `const` is legal at file level and inside functions. A file-level `const` is exported. A file-level `const` with no effect clause is `pure`. An effect clause on a file-level `const` may be `pure`, `reads net`, `reads fs`, or `reads catalog`. `writes` and `reads clock` on a const are `L025`. An inner `const` has no effect clause. It inherits the enclosing function's effect, or the enclosing generative body or package `comptime` block's effect, and cannot exceed it. `const` does not bypass effects: a pure const that calls `http_get` is `L025`.
 
@@ -964,7 +1000,7 @@ end type Customers
 
 **Control flow in a package `comptime` block.** There is no value to return. A `return` is `L012`. Falling off the `end` is success. `provide` binds a name as the statements run. `fail` is `L058`.
 
-The result is real AST after evaluation, not an erased phantom. Downstream items on the work queue see an ordinary product or sum. `lingua expand` prints that definition. `lingua pack` includes the expanded text in the prompt header. The tool that ran the effect writes `{source_root}/provided/<module>.lf`. The file is ordinary `type` declarations in source order, one per generated name, with no effect clause and no body program. A `pure` generative type is cached the same way. `provided/` is not a set of importable modules.
+The result is real AST after evaluation, not an erased phantom. Downstream items on the work queue see an ordinary product or sum. `lingua expand` prints that definition. `lingua pack` includes the expanded text in the prompt header. The tool that ran the effect writes `{source_root}/provided/<module>.lf`. The file is ordinary `type` declarations in source order, one per generated name, with no effect clause and no body program. A `pure` generative type is cached the same way. `provided/` is not a set of importable modules. A generative body is typechecked even when the cache has its declaration, so an error in the body is reported on a cache hit. The cache skips only the effect and the evaluation.
 
 `L071` is one diagnostic per generated declaration whose effect is `reads net`, `reads fs`, or `reads catalog` and whose name is absent from that module's cache file. The span is the type name or the `provide` name. A pure generative type has no effect to skip, so `--offline` still requires its cache entry too: the declaration is missing from the cache file. The summary names the declaration and the cache path.
 
@@ -1041,7 +1077,7 @@ type OrderRow
 end type OrderRow
 ```
 
-Sum fixture. A sum mixes zero-payload, bounded, and nominal payloads. The payload `Cents` resolves through the module's own import:
+Sum fixture. A sum mixes zero-payload, bounded, and nominal payloads. The payload `Cents` resolves where it is written, through the module's own import. `type(...)` is needed only for the bound:
 
 ```lingua
 import Cents from "money"
@@ -1050,9 +1086,9 @@ type Promo
   pure
   comptime
     return sum_from_variants([
-      SumVariant(name: "NoPromo", payload: ""),
-      SumVariant(name: "PercentOff", payload: "Int in 1 through 100"),
-      SumVariant(name: "AmountOff", payload: "Cents"),
+      SumVariant(name: "NoPromo", payload: Nothing),
+      SumVariant(name: "PercentOff", payload: type(Int in 1 through 100)),
+      SumVariant(name: "AmountOff", payload: Cents),
     ])
   end
 end type Promo
@@ -1075,10 +1111,10 @@ type Offer
   pure
   comptime
     return record_from_fields([
-      RecordField(name: "id", type_text: "Int"),
-      RecordField(name: "price", type_text: "Cents"),
-      RecordField(name: "quantity", type_text: "Int in 1 through 100"),
-      RecordField(name: "promo", type_text: "Promo"),
+      RecordField(name: "id", field_type: Int),
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "quantity", field_type: type(Int in 1 through 100)),
+      RecordField(name: "promo", field_type: Promo),
     ])
   end
 end type Offer
@@ -1095,7 +1131,161 @@ type Offer
 end type Offer
 ```
 
-The module's cache file is `Promo`, a blank line, then `Offer`.
+The module's cache file is `Promo`, a blank line, then `Offer`. `Offer` names `Promo` before `Promo`'s constructors exist. That is legal because naming a type does not expand it.
+
+**A misspelled type is reported where it is written.** The `Promo` declaration above, in `shop.lf`, with `payload: Cnets` on line 9:
+
+```text
+L011: unknown type `Cnets`
+  --> shop.lf:9:46
+   |
+ 9 |       SumVariant(name: "AmountOff", payload: Cnets),
+   |                                              ^^^^^
+   |
+   = help: legal alternatives: ...
+```
+
+The help lists the module's visible types, as for a written field type. The body does not run.
+
+Mutual reference fixture. Each type names the other, and neither check waits on the other's expansion:
+
+```lingua
+import Cents from "money"
+
+type Promo
+  pure
+  comptime
+    return sum_from_variants([
+      SumVariant(name: "NoPromo", payload: Nothing),
+      SumVariant(name: "AmountOff", payload: Cents),
+      SumVariant(name: "Bundle", payload: type(List<Offer>)),
+    ])
+  end
+end type Promo
+
+type Offer
+  pure
+  comptime
+    return record_from_fields([
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "promo", field_type: Promo),
+    ])
+  end
+end type Offer
+```
+
+It expands to exactly:
+
+```lingua
+type Promo
+  NoPromo
+  AmountOff(Cents)
+  Bundle(List<Offer>)
+end type Promo
+
+type Offer
+  price: Cents
+  promo: Promo
+end type Offer
+```
+
+**A generated declaration names only types its module can see.** `lingua expand` and the cache print a type by its name, and lingua1 has no qualified paths. A helper module may build a `TypeExpr` that denotes a type the declaring module does not import. Each name in a generated declaration must therefore resolve, in the module that declares the generative type or holds the `comptime` block, to the same symbol the `TypeExpr` holds. Otherwise it is `L079` at the generated name, one diagnostic per missing name, and the help is the import to add. The prelude is always visible.
+
+Helper fixture. `promos.lf` builds variants and fields for other modules. Its functions return comptime-only types, so their bodies are comptime contexts and a runtime call is `L063`:
+
+```lingua
+import Cents from "money"
+
+fn amount_off(name: Text) -> SumVariant
+  pure
+  example "pays in cents"
+    name: "AmountOff"
+    -> SumVariant(name: "AmountOff", payload: Cents)
+  end
+
+  return SumVariant(name: name, payload: Cents)
+end fn amount_off
+
+fn list_field(name: Text, element: TypeExpr) -> RecordField
+  pure
+  example "a list of ints"
+    name: "lines"
+    element: Int
+    -> RecordField(name: "lines", field_type: type(List<Int>))
+  end
+
+  return RecordField(name: name, field_type: type(List<unquote(element)>))
+end fn list_field
+```
+
+`shop.lf` uses `amount_off` and does not import `Cents`:
+
+```lingua
+import amount_off from "promos"
+
+type Promo
+  pure
+  comptime
+    return sum_from_variants([
+      SumVariant(name: "NoPromo", payload: Nothing),
+      amount_off("AmountOff"),
+    ])
+  end
+end type Promo
+```
+
+`Cents` resolved in `promos.lf`, and `shop.lf` cannot print it:
+
+```text
+L079: `type Promo` names `Cents`, which shop.lf cannot see
+  --> shop.lf:3:6
+   |
+ 3 | type Promo
+   |      ^^^^^
+   |
+   = help: import Cents from "money"
+```
+
+With `import Cents from "money"` added, `Promo` expands to exactly:
+
+```lingua
+type Promo
+  NoPromo
+  AmountOff(Cents)
+end type Promo
+```
+
+**Types from text.** `type_from_text(text)` turns text from external data, such as a JSON document, a file, or a catalog comment, into a `TypeExpr`. A bound that arrives as data needs it, because a bound inside `type(...)` must fold where it is checked. The text must lex and parse, as source does, to exactly one `type-expr`. Otherwise the call is `fail "bad type text"`. The names in it are not known until evaluation, so they resolve when the declaration is generated, in the declaring module's declarations, its imports, and the prelude, and the codes of a written declaration apply at the generated name: an unknown type is `L011`, a name that is not a type is `L020`, a bound that does not fold is `L060`. In short, a name written in source resolves where it is written, and a name that arrives as text resolves where the type is generated.
+
+Text fixture:
+
+```lingua
+import Cents from "money"
+
+type Offer
+  reads fs
+  comptime
+    const cap = fs.read("max_quantity.txt") or fail "limits unavailable"
+    return record_from_fields([
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "quantity", field_type: type_from_text("Int in 1 through {trim(cap)}")),
+    ])
+  end
+end type Offer
+```
+
+With `max_quantity.txt` holding `100`, `type Offer` expands to exactly:
+
+```lingua
+type Offer
+  price: Cents
+  quantity: Int in 1 through 100
+end type Offer
+```
+
+A file holding `lots` makes `type_from_text` fail with `"bad type text"`, which is `L058` at the call. Text naming an unknown type, such as `"Cnets"`, is `L011` at `Offer`.
+
+**How a `TypeExpr` prints.** A generated declaration prints each `TypeExpr` in the formatter's layout, under the declaring module's spellings. A bound prints as its folded integers: `type(Int in 1 through comptime next_pow2(100))` expands to `Int in 1 through 128`. The cache file is ordinary `type` declarations and holds no `TypeExpr`, so it re-parses to the same declaration and resolves in the same module.
 
 ### Macros
 
@@ -1103,7 +1293,9 @@ A macro is an ordinary function whose result type is `Expr`. There are no reader
 
 Parameters of type `Expr` at a `comptime` call are passed as AST, not evaluated first. `comptime assert_nonzero(total)` passes the name expression `total`, not the number `total` currently holds.
 
-`quote` builds AST using the same grammar as source. `unquote` inserts an `Expr` into that tree. `unquote` outside `quote` is `L066`. Both are legal only in a comptime context. The body of a function that returns `Expr` or `Type` is a comptime context for that reason. Calling it at runtime, or using `Expr` or `Type` as a runtime type, is `L063`. Inside an example or other comptime context the `comptime` marker on the call is redundant and legal.
+`quote` builds AST using the same grammar as source. `unquote` inserts an `Expr` into that tree. `unquote` outside `quote` or `type(...)` is `L066`. Both are legal only in a comptime context. The body of a function that returns a [comptime-only type](#sorts-of-types) is a comptime context for that reason. Calling it at runtime, or using a comptime-only type as a runtime type, is `L063`. Inside an example or other comptime context the `comptime` marker on the call is redundant and legal.
+
+`type(...)` is the quote for types: it builds a `TypeExpr` from `type-expr` syntax. Inside it, `unquote(e)` stands where a type name would and inserts the `TypeExpr` `e`, so a helper can build `type(List<unquote(element)>)`. An `e` of any other type is `L020`. A bound on an `unquote` is `L020`, because its base is not known to be `Int`. An `unquote` in a type anywhere outside `type(...)`, including an annotation inside `quote`, is `L066`. `quote(Cents)` is an `Expr` whose tree is the name `Cents`, not a `TypeExpr`. Spliced into a runtime body, it is `L063` at the splice.
 
 Hygiene is the default. A binder the splice introduces is a fresh symbol and does not capture a caller local of the same spelling. `unquote` is the only way the caller's AST enters the splice. `assert_nonzero` introduces no binder; the rule still applies to a quote that contains `let` or `var`.
 
@@ -1165,7 +1357,7 @@ Expressions in a function example's input row and expected result are ordinary e
 
 If `Return` is `Result<S, E>` and a script element checks as `S`, the runner wraps `Ok`. That coercion is example-only. `Page` is not a subtype of `Result<Page, DbError>`. An element that is already `Err(...)` checks as the `Result` and is returned as written. `clock.now()` returns `Int`, so the script is `List<Int>` and no wrap applies.
 
-**Equality.** After the body returns, the runner compares the value to the expected expression with structural equality: `Int` by value, `Text` by scalar sequence, nominal types by underlying value and identical nominal id, lists by length and elements, sums by variant and payload, `Result` by side and payload. No user-defined equality. Mismatch:
+**Equality.** After the body returns, the runner compares the value to the expected expression with structural equality: `Int` by value, `Text` by scalar sequence, nominal types by underlying value and identical nominal id, lists by length and elements, sums by variant and payload, `Result` by side and payload. Two `TypeExpr` values written in source are equal when they are the same type (same symbols, same bounds), and two from `type_from_text` when their formatted text is equal. One of each is never equal. No user-defined equality. Mismatch:
 
 ```text
 L043: example "two cups" expected 1000 got 500
@@ -1286,8 +1478,9 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `clock.now` | `() -> Int` | `reads clock` | only in scope under `reads clock` |
 | `Expr` | comptime AST of one expression or one statement | | not a runtime type (`L063`) |
 | `Type` | comptime record, sum, or module of those | | not a runtime type (`L063`) |
+| `TypeExpr` | comptime value of one `type-expr` | | not a runtime type (`L063`). A bare type name or `type(...)` |
 | `quote` | `(body) -> Expr` | `pure` | body is parsed AST; only inside comptime |
-| `unquote` | `(piece: Expr) -> _` | `pure` | only inside `quote` (`L066`); splices `piece` into the quoted tree |
+| `unquote` | `(piece: Expr) -> _` | `pure` | only inside `quote` or `type(...)` (`L066`); splices `piece` into the quoted tree. Inside `type(...)`, `piece` is a `TypeExpr` |
 | `http_get` | `(url: Text) -> Result<Text, NetError>` | `reads net` | prelude. HTTPS GET only. See providers |
 | `NetError` | `NetUnavailable(Text)`, `BadStatus(Int)` | | closed sum. `NetUnavailable` is not `DbError.Unavailable` |
 | `fs.read` | `(path: Text) -> Result<Text, FsError>` | `reads fs` | keyword call `fs.read(path)`. Path must stay under the source root |
@@ -1295,8 +1488,9 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `types_from_openapi` | `(body: Text) -> Type` | `pure` | see OpenAPI subset below. One schema: that product or sum. Several: a module `Type` |
 | `schema` | `(body: Text, name: Text) -> Type` | `pure` | one named schema as a product or sum. Unknown name: `fail "unknown schema"` |
 | `Column` | `name: Text`, `sql_type: Text` | | prelude product |
-| `SumVariant` | `name: Text`, `payload: Text` | | prelude product. `payload` is type text, or `""` for no payload |
-| `RecordField` | `name: Text`, `type_text: Text` | | prelude product. `type_text` is type text |
+| `SumVariant` | `name: Text`, `payload: TypeExpr` | | prelude product, comptime only (`L063`). `payload: Nothing` is a zero-payload variant |
+| `RecordField` | `name: Text`, `field_type: TypeExpr` | | prelude product, comptime only (`L063`) |
+| `type_from_text` | `(text: Text) -> TypeExpr` | `pure` | one `type-expr` as text, or `fail "bad type text"`. Names resolve at expansion in the declaring module. See [Type providers](#type-providers) |
 | `Process` | `program: Text`, `args: List<Text>`, `os: Text`, `arch: Text`, `pid: Int at least 1`, `thread: Thread`, `parallelism: Int at least 1` | | prelude product. The optional parameter of `main`. See Entry |
 | `Thread` | `id: Int`, `name: Text` | | prelude product. The main thread |
 | `record_from_columns` | `(columns: List<Column>) -> Type` | `pure` | product `Type`. See column mapping below |
@@ -1323,11 +1517,11 @@ No `allOf`, `oneOf`, arrays, or numeric formats. Those are `fail "unsupported sc
 
 **Column mapping.** `record_from_columns` builds one product. PostgreSQL `typname` values normalize before the product is built: `smallint`, `integer`, `bigint`, `int2`, `int4`, and `int8` become `Int`; `boolean` and `bool` become `Bool`; `text`, `varchar`, `character varying`, and `bpchar` become `Text`. Anything else is `fail "unknown sql type"`. An empty list is `fail "no columns"`. A `name` that is not an identifier is `fail "bad column name"`. A repeated name is `fail "duplicate column"`. Field order is list order. The orders fixture above is the normative input and output.
 
-**Type text.** `sum_from_variants` and `record_from_fields` spell a type as `Text` that must lex and parse, as source does, to exactly one `type-expr`: `"Int"`, `"Cents"`, `"Int in 1 through 100"`, `"List<Line>"`, `"Result<Cents, ParseError>"`. Each product has two `Text` fields, so its construction is named. The builder checks only its argument, and each of its `fail`s is `L058`. It does not resolve names; the expansion does. The generated declaration is checked as if it were written in the module that declares the generative type or holds the `comptime` block, so type text resolves in that module's declarations, its imports, and the prelude, and the codes of a written declaration apply at the generated name: an unknown type is `L011`, a name that is not a type is `L020`, a bound that does not fold is `L060`. Type text may name another generated type, and a reference back to the declaration being generated is a recursive type, as in a written one, not `L061`. `lingua expand` prints type text in the formatter's layout, so the cache file re-parses to the same declaration and resolves in the same module.
+**Types in builders.** `sum_from_variants` and `record_from_fields` take each payload and field type as a `TypeExpr`: `Int`, `Cents`, `type(Int in 1 through 100)`, `type(List<Line>)`, `type(Result<Cents, ParseError>)`. The two fields of `SumVariant` and of `RecordField` have distinct types, so a positional `SumVariant("AmountOff", Cents)` is legal. The builder checks only its argument, and each of its `fail`s is `L058`. The resolution and `L079` rules are in [Type providers](#type-providers).
 
-**SumVariant mapping.** `sum_from_variants` builds one sum. Each `SumVariant` is one variant, in list order. `name` is the constructor. `payload: ""` is a zero-payload variant; any other `payload` is type text. An empty list is `fail "no variants"`. A `name` that is not an `ident`, including a keyword such as `Ok`, is `fail "bad variant name"`. A repeated name is `fail "duplicate variant"`. A payload that is not type text is `fail "bad payload type"`. A variant spelled like a prelude name (`OutOfRange`, `Column`) or like another file-level name of that module is `L017`. The constructors are exported, imported, and packed like a written sum's. The `Promo` fixture above is the normative input and output.
+**SumVariant mapping.** `sum_from_variants` builds one sum. Each `SumVariant` is one variant, in list order. `name` is the constructor. `payload: Nothing` is a zero-payload variant. A variant whose payload is `Nothing` carries no information, so the builder never produces a written `X(Nothing)`. Any other `payload` is the variant's payload type. An empty list is `fail "no variants"`. A `name` that is not an `ident`, including a keyword such as `Ok`, is `fail "bad variant name"`. A repeated name is `fail "duplicate variant"`. A variant spelled like a prelude name (`OutOfRange`, `Column`) or like another file-level name of that module is `L017`. The constructors are exported, imported, and packed like a written sum's. The `Promo` fixture above is the normative input and output.
 
-**Field mapping.** `record_from_fields` builds one product from source type spellings. `record_from_columns` stays the builder for database catalogs. Each `RecordField` is one field, in list order. An empty list is `fail "no fields"`. A `name` that is not an `ident` is `fail "bad field name"`. A repeated name is `fail "duplicate field"`. A `type_text` that is not type text, `""` included, is `fail "bad field type"`: a written field always has a `type-expr`. The `Offer` fixture above is the normative input and output.
+**Field mapping.** `record_from_fields` builds one product. `record_from_columns` stays the builder for database catalogs. Each `RecordField` is one field, in list order. An empty list is `fail "no fields"`. A `name` that is not an `ident` is `fail "bad field name"`. A repeated name is `fail "duplicate field"`. `field_type` is the field's type. The `Offer` fixture above is the normative input and output.
 
 `split`'s separator and text share a type on purpose: a swapped positional call would still be `Text`. The name `separator:` is the rail.
 
@@ -1348,7 +1542,7 @@ L031: match on Discount is missing a variant
 - Code: `L` and three digits. Stable. Reusing a code for a different meaning is a breaking change. New codes in a later lingua1 patch are not breaking if old codes keep their meaning.
 - Summary: one line, no period required, no newline.
 - Span: `path:line:column`, 1-based, column counted in Unicode scalars. The path is relative to the source root (`money.lf`), whatever path was passed on the command line. The caret covers the span on its first line only. Multi-line spans do not draw a multi-line box in lingua1.
-- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, and `L069`. `L016` help prints the source root. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
+- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. `L016` help prints the source root. `L079` help prints the import to add. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
 - Sort: file path, span start, code. Cap 100 diagnostics per file; the 100th is `L047` meaning "diagnostic limit."
 - Syntax errors: report `L001`, skip tokens until after the next `end fn`, `end type`, or `end resource`, and resume at the next top-level declaration. Cap still applies. Cascades are possible and are not suppressed.
 - Semantic errors: continue, so one function can report several.
@@ -1406,10 +1600,10 @@ L031: match on Discount is missing a variant
 | `L060` | Runtime value used where a comptime value is required |
 | `L061` | Comptime dependency cycle |
 | `L062` | `let` or `var` in a comptime context. The fix is `const`. Does not apply inside an ordinary function that a comptime root called |
-| `L063` | `Expr` or `Type` used as a runtime type |
+| `L063` | `Expr`, `Type`, `TypeExpr`, `SumVariant`, or `RecordField` used as a runtime type, or in a type. Includes a type written as a value in a runtime body, and a runtime call of a function that returns one of them |
 | `L064` | Splice is not a node the grammar can parse |
 | `L065` | Splice kind mismatch: statement splice in expression position, or the reverse |
-| `L066` | `unquote` outside `quote` |
+| `L066` | `unquote` outside `quote` or `type(...)` |
 | `L067` | `provide` parsed outside a package-level `comptime` block. The statement is in the grammar; this code rejects the placement |
 | `L068` | A string that must be a literal without holes is not: `assert` / `fail` / `or fail` message, an example label, or `-> exception` |
 | `L069` | Ambiguous package-level name; help lists the defining files |
@@ -1420,6 +1614,7 @@ L031: match on Discount is missing a variant
 | `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
 | `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap |
 | `L078` | The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main` |
+| `L079` | A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible |
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
@@ -1660,7 +1855,11 @@ example-result =
 (* ========== Types ========== *)
 
 type-expr  = type-atom [ type-bound ] .
-type-atom  = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ] .
+type-atom  = ident [ "<" type-expr { "," type-expr } [ "," ] ">" ]
+           | unquote-expr .
+(* An unquote-expr atom parses anywhere a type-atom does. Outside
+   type-quote-expr it is L066. Its operand must be TypeExpr (L020). A
+   type-bound on it is L020. *)
 type-bound = "at" "least" bound-expr
            | "in" bound-expr "through" bound-expr .
 bound-expr  = sum-expr .
@@ -1763,6 +1962,7 @@ primary =
   | catalog-columns
   | quote-expr
   | unquote-expr
+  | type-quote-expr
   | ident
   | "(" expr ")" .
 quote-expr   = "quote" "(" { newline } ( stmt | expr ) { newline } ")" .
@@ -1775,6 +1975,12 @@ quote-expr   = "quote" "(" { newline } ( stmt | expr ) { newline } ")" .
    { newline } after that statement skips newlines before ")".
    quote(assert 1 != 0, "nonzero") on one line is L001. *)
 unquote-expr = "unquote" "(" expr ")" .
+type-quote-expr = "type" "(" type-expr ")" .
+(* "type" never starts an expression or a statement elsewhere, so this
+   alternative is chosen on that one token. The ordinary parenthesis rule
+   skips newlines inside ( ); a newline inside < > is still L001.
+   A bare type name is the ident alternative of primary. The checker
+   decides that it is a TypeExpr. *)
 
 list-lit = "[" [ expr { "," expr } [ "," ] ] "]" .
 special-call =
@@ -1808,7 +2014,7 @@ Each acceptance file derives under this grammar. A blank line inside a function 
 
 **`assert.lf`.** `quote(1)` is `quote-expr` of an expression, with both `{ newline }` slots empty. Each multi-line quote skips the newline after `(`, parses `assert-stmt` including that statement's newline, skips the newline before `)`, and then takes `)`. `unquote(value)` is `unquote-expr` inside the quoted statement; those parentheses follow the ordinary newline rule. The package example's statement is `expr-stmt` of a `comptime` call, then `-> exception`.
 
-**Not in the corpus, and still derivable.** The effectful file-level const is the first `const-decl` alternative: header newline, `"reads" "fs" newline`, then `"="` and `fs-read`. `catalog.columns("orders")` is `catalog-columns`. `provide Customer = ...` inside a package `comptime` block is `provide-stmt` in that block's `stmt-seq`. The same statement in a function or a generative body parses and is `L067`.
+**Not in the corpus, and still derivable.** The effectful file-level const is the first `const-decl` alternative: header newline, `"reads" "fs" newline`, then `"="` and `fs-read`. `catalog.columns("orders")` is `catalog-columns`. `provide Customer = ...` inside a package `comptime` block is `provide-stmt` in that block's `stmt-seq`. The same statement in a function or a generative body parses and is `L067`. `type(Int in 1 through 100)` is `type-quote-expr`, and `Cents` in `payload: Cents` is the `ident` alternative of `primary`.
 
 ---
 
@@ -2139,7 +2345,7 @@ lingua build --stop [--source-root PATH]
 
 `check`, `expand`, `pack`, and the check inside `build` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
 
-`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type` or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
+`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type`, `TypeExpr`, or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a resource operation (`open_orders`) is `L072` and produces no binary. Foreign shared libraries are out of scope. `build` does not re-run examples as native code.
 
 **Entry.** The process starts at a file-level function:
 
@@ -2251,6 +2457,7 @@ TypeExpr =
   | Apply(Span, String, List<TypeExpr>)
   | AtLeast(Span, TypeExpr, Expr)     (* comptime, folded before TIR *)
   | Range(Span, TypeExpr, Expr, Expr)
+  | Unquote(Span, Expr)               (* legal only inside TypeQuote *)
 
 Stmt =
   | Let    { span, name, ty: Option<TypeExpr>, init: Expr }
@@ -2288,6 +2495,7 @@ Expr =
   | IntAtLeast(Span, Expr, Expr)
   | Quote(Span, QuoteBody)
   | Unquote(Span, Expr)
+  | TypeQuote(Span, TypeExpr)
   | ClockNow(Span)
   | FsRead(Span, Expr, named: bool, broken: bool)
   | CatalogColumns(Span, Expr, named: bool, broken: bool)
@@ -2312,7 +2520,7 @@ Pattern =
   | ListPat(Span, List<Pattern>)
 ```
 
-`IntIn` and `IntAtLeast` are their own nodes, not `Call`, because the bounds are comptime expressions and the success type depends on the folded integers. `Ok` and `Err` expressions are `Call` nodes whose callee is `Name("Ok")` or `Name("Err")`. `Ok` and `Err` patterns are `OkPat` and `ErrPat`, because those words are keywords and are not `ident`. After binding, the expression names resolve to prelude constructors. `FsRead` and `CatalogColumns` are their own nodes, parallel to `ClockNow`, because `fs` and `catalog` are keywords. `Quote` and `Unquote` survive until the comptime interpreter splices them. They are not nodes in the runtime residue. A finished splice is an ordinary `Stmt` or `Expr`. A finished generative type is a `Product` or a `Sum`. A `Provide` statement is `L067` unless its parent is a package `ComptimeBlock`. A top-level `Decl.Provide` is the same rejection.
+`IntIn` and `IntAtLeast` are their own nodes, not `Call`, because the bounds are comptime expressions and the success type depends on the folded integers. `Ok` and `Err` expressions are `Call` nodes whose callee is `Name("Ok")` or `Name("Err")`. `Ok` and `Err` patterns are `OkPat` and `ErrPat`, because those words are keywords and are not `ident`. After binding, the expression names resolve to prelude constructors. `FsRead` and `CatalogColumns` are their own nodes, parallel to `ClockNow`, because `fs` and `catalog` are keywords. `Quote` and `Unquote` survive until the comptime interpreter splices them. `TypeQuote` survives until it evaluates to a `TypeExpr` value. None of them is a node in the runtime residue. A finished splice is an ordinary `Stmt` or `Expr`. A finished generative type is a `Product` or a `Sum`. A `Provide` statement is `L067` unless its parent is a package `ComptimeBlock`. A top-level `Decl.Provide` is the same rejection.
 
 ### Symbols and resolved types
 
@@ -2351,7 +2559,7 @@ Type =
   | List(Type)
   | Result(Type, Type)
   | Bound { lo: i64, hi: i64 }          (* anonymous; hi may be INT_MAX *)
-  | ExprAst | TypeAst                     (* comptime only; runtime use is L063 *)
+  | ExprAst | TypeAst | TypeExprAst       (* comptime only; runtime use is L063 *)
 
 Range { lo: i64, hi: i64 }
 ```
@@ -2425,6 +2633,8 @@ TirKind =
   | Log(TirExpr)
   | Quote(QuoteBody)               (* comptime IR only, until splice *)
   | Unquote(TirExpr)               (* comptime IR only, until splice *)
+  | TypeExpr(Type)                 (* comptime IR only; an unquote atom is a TirExpr
+                                      in place of a Type *)
 
 TirArm {
   span: Span
@@ -2450,8 +2660,8 @@ TirPat =
 Lowering rules:
 
 - `set x += e` becomes `Set(x, Add(x, e))` after adoption has given `Add` the type of `x`.
-- A `comptime` call whose type is not `Expr` or `Type` is replaced by the folded constant before the runtime residue is built. A `comptime` call whose type is `Expr` or `Type` is replaced by the spliced tree, then that tree is typechecked and lowered with everything around it. The callee is not copied into the residue.
-- Comptime TIR retains `Quote` and `Unquote` until splice. Runtime residue does not contain them. The same interpreter runs examples and comptime roots. It evaluates `Quote` and `Unquote` only while running a comptime root.
+- A `comptime` call whose type is not comptime only is replaced by the folded constant before the runtime residue is built. A `comptime` call whose type is `Expr` or `Type` is replaced by the spliced tree, then that tree is typechecked and lowered with everything around it. A call of any other comptime-only type is legal only in a comptime context and leaves nothing in the residue. The callee is not copied into the residue.
+- Comptime TIR retains `Quote` and `Unquote` until splice. Runtime residue does not contain them, and it does not contain `TypeExpr`. The same interpreter runs examples and comptime roots. It evaluates `Quote` and `Unquote` only while running a comptime root.
 - A spliced node's span is the comptime call site. A node that came from `unquote` keeps the span of the argument AST at that call. A node that came from the quote template also gets the call-site span, not the span inside the macro definition. The checker attaches one issue. It does not add a second note that points into the macro file.
 - `Index.checked` is false only for the static in-bounds case (list literal and a contained index range). Otherwise it is true and `ty` is `Result`.
 - Expression-arm matches are `TirExpr` `Match` and have the joined type. Statement-arm matches are `TirStmt` `Match`. Each arm's body is `Stmts`, and every path returns or diverges. `parse_discount` lowers to that statement form.
@@ -2470,9 +2680,10 @@ Value =
   | Variant(SymbolId, Option<Value>)
   | Expr(QuoteBody)               (* comptime only *)
   | Type(Decl)                    (* comptime only; product, sum, or a list of them *)
+  | TypeExpr(Resolved(Type) | Pending(String))   (* comptime only *)
 ```
 
-`Ok` and `Err` are ordinary variants of the prelude `Result` symbol. Structural equality walks this tree and requires identical `SymbolId`s for nominals and variants. `Expr` equality compares the quoted tree after `unquote` has been applied. It is not the user `==` operator. An exception is not a `Value`. The interpreter keeps it beside the value: either a `Value`, or an exception message plus the span of the `assert` or `fail`. A package example with `-> exception` matches that message. A function example with `-> exception` does the same.
+`Ok` and `Err` are ordinary variants of the prelude `Result` symbol. Structural equality walks this tree and requires identical `SymbolId`s for nominals and variants. `Expr` equality compares the quoted tree after `unquote` has been applied. It is not the user `==` operator. A `TypeExpr` written in source is `Resolved`: nominal types are `SymbolId`s and bounds are integers. `type_from_text` yields `Pending`, the formatted text of one `type-expr`. A `type(...)` that unquotes a pending value is pending. Equality is structural within each form, and a resolved value never equals a pending one. An exception is not a `Value`. The interpreter keeps it beside the value: either a `Value`, or an exception message plus the span of the `assert` or `fail`. A package example with `-> exception` matches that message. A function example with `-> exception` does the same.
 
 ---
 
@@ -2574,7 +2785,7 @@ Rollback of a bad checker build is reverting the toolchain binary. `provided/*.l
 
 **A separate `comptime fn`, or folding every runtime `let`.** A restricted function subset would split the language the model has to learn, and folding a `let` because the compiler can see a literal would make runtime and compile time depend on inference. The marker stays on the use site. Type bounds, const initializers, examples, and generative bodies are comptime contexts and never demote. The cost is that `const n = next_pow2(input)` is `L060` instead of a quiet runtime binding, which is the point of the rule.
 
-**Builders that name types some other way.** `sum_from_variants` and `record_from_fields` spell a type as `type-expr` text. Three other spellings were rejected. PostgreSQL names, as `record_from_columns` uses, cannot say `Cents`, `Int in 1 through 100`, or another sum, which is what a payload or a domain field usually is. A type name used as a `Type` value (`payload: Cents`) would be a new construct: no expression position names a type today, and `Type` is a whole record or sum, not a payload or a field type. `quote` of a type is also new: `quote` takes a statement or an expression, and a quoted type would still need its own resolution rule. Text costs nothing new, is deterministic, and is exactly what `lingua expand` prints, so the cache re-parses. Cost: a misspelled type is found at expansion (`L011`), not when the `SumVariant` or `RecordField` is built. Widening `record_from_columns` to accept the same text was also rejected: it would mix two vocabularies in one field, and `"text"` and `"Text"` would both mean `Text`.
+**Builders that name types some other way.** Builders take a type as a `TypeExpr` value. The rejected spellings, including type text as the only one and a single `Type` for everything, are in [types-as-values.md](types-as-values.md#alternatives-considered). Widening `record_from_columns` to accept source types was also rejected: it would mix two vocabularies in one field, and `"text"` and `"Text"` would both mean `Text`.
 
 **Dynamic linking as a language mode.** A `dynamic` keyword or a second output type would bake the link mode into source. It is a flag. Static is the default where the OS allows it, and `--dynamic` links the system C library. Foreign shared libraries stay out of scope. The executable is produced by the hand-written assembler, not by a codegen library.
 
@@ -2697,7 +2908,7 @@ Each PR compiles, is reviewable on its own, and leaves `lingua check` (or the su
 
 - **Files/components:** `src/provider`, `provided/` writer, prelude `http_get`, `fs.read`, `catalog.columns`, `types_from_openapi`, `schema`, `record_from_columns`, `RecordField`, `record_from_fields`, `SumVariant`, `sum_from_variants`.
 - **Depends on:** PR 14 and PR 15 (`or fail` in the provider samples).
-- **Changes:** Generative type bodies and package `comptime` blocks. `provide` is a statement and is `L067` outside a package comptime block. Effects `reads net`, `reads catalog`, and `reads fs` only on those forms and on file-level consts (`L025` on a function, and `L025` for `reads clock` or a user-resource effect on those forms). An inner `const` inherits the block's effect. Expansion is real AST. `lingua expand` prints it. `check`, `expand`, `pack`, and the check inside `build` share `--refresh` and `--offline` and write `{source_root}/provided/<module>.lf` as ordinary `type` declarations in source order. `L071` is one diagnostic per missing declaration. `L073` when a module `Type` is returned from `type Name`. `catalog.columns(table)` is prelude, not a second operation of `resource db`. Missing `[db] url` is `Err(NotConfigured)`. Timeouts and the non-public address ban are the `Result`s in the prelude section, not `L072`. `record_from_fields` and `sum_from_variants`, their `fail` messages, type text resolved at expansion, and expanded sums in the cache and in `pack`. Tests use the OpenAPI `Customer` fixture, the `orders` column fixture, and the `Promo` and `Offer` fixtures in this document, not the public network, and compare the exact expanded text. `lingua pack` gains the `# expanded` header lines for those types. The acceptance corpus still performs no provider effect.
+- **Changes:** Generative type bodies and package `comptime` blocks. `provide` is a statement and is `L067` outside a package comptime block. Effects `reads net`, `reads catalog`, and `reads fs` only on those forms and on file-level consts (`L025` on a function, and `L025` for `reads clock` or a user-resource effect on those forms). An inner `const` inherits the block's effect. Expansion is real AST. `lingua expand` prints it. `check`, `expand`, `pack`, and the check inside `build` share `--refresh` and `--offline` and write `{source_root}/provided/<module>.lf` as ordinary `type` declarations in source order. `L071` is one diagnostic per missing declaration. `L073` when a module `Type` is returned from `type Name`. `catalog.columns(table)` is prelude, not a second operation of `resource db`. Missing `[db] url` is `Err(NotConfigured)`. Timeouts and the non-public address ban are the `Result`s in the prelude section, not `L072`. `record_from_fields` and `sum_from_variants`, their `fail` messages, and expanded sums in the cache and in `pack`. Tests use the OpenAPI `Customer` fixture, the `orders` column fixture, and the `Promo` and `Offer` fixtures in this document, not the public network, and compare the exact expanded text. `lingua pack` gains the `# expanded` header lines for those types. The acceptance corpus still performs no provider effect.
 
 ### PR 17 — `quote` / `unquote` splice
 
@@ -2710,3 +2921,9 @@ Each PR compiles, is reviewable on its own, and leaves `lingua check` (or the su
 - **Files/components:** `src/build`, runtime residue for values, `assert` / `fail` printing, overflow faults.
 - **Depends on:** PR 14 and PR 15 (and PR 9 through them). Does not block `lingua check`. Providers and `assert.lf` are not required.
 - **Changes:** `lingua build` runs `check` and, on exit 0, writes `./lingua-out` as one executable with the Lingua runtime linked in, static by default on Linux. No shared Lingua library. The entry is `fn main() -> Nothing` or `fn main(process: Process) -> Nothing` with effect `pure` or `reads clock`. Zero mains or more than one is `L074` and writes no binary. `lingua build FILE` links that file and its import closure. `lingua build DIR` links every module directly in the source root. argv fills `Process` (program, args, os, arch, pid, main thread, parallelism). stdin is ignored. Native `log` writes stderr. Native `clock.now` is Unix seconds. `lingua build --dynamic` links the system C library on Linux and changes nothing on darwin. The binary's exception, `fault L040`, and `fault L076` shapes match the interpreter. Fuel is not applied to the binary. A runtime call to `open_orders` is `L072` and writes no binary. The smoke program is `main.lf` in the API section: it imports `order_total` and `NoDiscount`, calls `order_total([], NoDiscount)`, logs `"ok"`, and returns `nothing`. `lingua build main.lf` succeeds. Its closure is `order.lf` and `money.lf`. `lingua build` of the directory that contains `fulfillment.lf` is `L072`. No native re-run of examples. The object code comes from the hand-written assembler in this crate, not from LLVM. The entry's parameter list is empty or one `Process`, and the return type is `Nothing` (`L075` otherwise). [build.md](build.md) is the backend design and splits this PR into PRs 18.1 through 18.7.
+
+### PR 19 — Types as comptime values
+
+- **Files/components:** `src/parse`, `src/check`, `src/eval`, `src/provider.rs`, `tests/providers`.
+- **Depends on:** PR 16 and PR 17.
+- **Changes:** `TypeExpr`, bare type names and `type(...)` as values, comptime-only results, builders that take `TypeExpr`, `L079`, and `type_from_text`. This replaces the builders' type text. [types-as-values.md](types-as-values.md#implementation-plan) is the design and splits this PR into steps, one per change.
