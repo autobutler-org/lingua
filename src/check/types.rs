@@ -98,6 +98,18 @@ pub fn show(symbols: &[Symbol], ty: &Type) -> String {
         Type::Bound { lo, hi } => bound_text(*lo, *hi),
         Type::ExprAst => "Expr".into(),
         Type::TypeAst => "Type".into(),
+        Type::TypeExprAst => "TypeExpr".into(),
+    }
+}
+
+/// Whether `ty` exists only at compile time: `Expr`, `Type`, or `TypeExpr`, alone or inside a
+/// list or a result (docs/lingua1.md, Sorts of types).
+pub fn comptime_only(ty: &Type) -> bool {
+    match ty {
+        Type::ExprAst | Type::TypeAst | Type::TypeExprAst => true,
+        Type::List(t) => comptime_only(t),
+        Type::Result(t, e) => comptime_only(t) || comptime_only(e),
+        _ => false,
     }
 }
 

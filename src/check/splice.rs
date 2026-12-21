@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use super::body::{FnCx, tx};
 use super::decl::{Binding, Checker, Item};
+use super::types::comptime_only;
 use crate::ast::quote::{self, BINDER, HOLE, QUALIFIED, VisitMut};
 use crate::ast::{Expr, QuoteBody, Span};
 use crate::eval::{Root, Value};
@@ -162,14 +163,14 @@ impl Checker<'_> {
     }
 
     /// The macro that `e` calls, `comptime f(...)` or `f(...)` with `f` returning `Expr`, and
-    /// the call. `None` in an example or in a body that returns `Expr` or `Type`, where such
-    /// a call is an ordinary call that builds a tree.
+    /// the call. `None` in an example or in a body that returns a comptime-only type, where
+    /// such a call is an ordinary call that builds a tree.
     pub(super) fn macro_call<'e>(
         &mut self,
         cx: &FnCx,
         e: &'e Expr,
     ) -> Option<(SymbolId, &'e Expr)> {
-        if cx.example || matches!(cx.ret, Type::ExprAst | Type::TypeAst) {
+        if cx.example || comptime_only(&cx.ret) {
             return None;
         }
         let call = match e {

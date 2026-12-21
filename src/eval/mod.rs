@@ -54,6 +54,8 @@ pub(crate) enum Value {
     Variant(SymbolId, Option<Rc<Value>>),
     /// A comptime `Type`.
     Type(Rc<crate::provider::Generated>),
+    /// A comptime `TypeExpr`, its names resolved to symbols where it was written.
+    TypeExpr(Rc<crate::tir::Type>),
     /// A comptime `Expr`: a quoted tree, `unquote` already applied.
     Expr(Ast),
 }
@@ -419,6 +421,7 @@ impl<'a> Machine<'a> {
                 self.fs_read(e.span, &path)
             }
             TirKind::TypeValue(record) => Ok(Value::Type(Rc::new(record.clone()))),
+            TirKind::TypeExpr(ty) => Ok(Value::TypeExpr(Rc::new(ty.clone()))),
             TirKind::Quote(template, holes) => {
                 let values = holes
                     .iter()
@@ -757,6 +760,7 @@ impl<'a> Machine<'a> {
                     format!("type with {} variants", variants.len())
                 }
             },
+            Value::TypeExpr(ty) => crate::check::types::show(self.symbols, ty),
             Value::Expr(ast) => crate::ast::quote::clean(&format!(
                 "quote({})",
                 crate::ast::print::quote_body(&ast.0)

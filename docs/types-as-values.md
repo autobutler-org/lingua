@@ -5,7 +5,7 @@
 | **Document** | Design of first-class types at compile time for `lingua1` (issue #47) |
 | **Author** | placeholder |
 | **Date** | 2026-11-28 |
-| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are applied to [lingua1.md](lingua1.md), which is normative. Where this page and it disagree, lingua1.md wins. The compiler does not implement it yet; see the [Implementation Plan](#implementation-plan) |
+| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are applied to [lingua1.md](lingua1.md), which is normative. Where this page and it disagree, lingua1.md wins. The compiler implements it in part; see the [Implementation Plan](#implementation-plan) |
 | **Audience** | Engineers changing `src/parse`, `src/check`, `src/eval`, and `src/provider.rs` |
 
 Before this design, [Type providers](lingua1.md#type-providers) spelled a payload or a field type as `Text`: `SumVariant(name: "AmountOff", payload: "Cents")`. The text was resolved at expansion, so a misspelled type was `L011` at the generated name, not at the line that misspelled it, and type text was a string language inside the language. This design makes a type a comptime value of a new prelude type `TypeExpr`, so the builder takes `payload: Cents` and the checker resolves `Cents` where it is written.
@@ -392,7 +392,7 @@ These are applied (#96).
 Each step is one child issue and one PR, test first.
 
 1. **Spec.** Done in #96. Apply [Amendments to lingua1.md](#amendments-to-lingua1md), with the fixtures above as the normative inputs and outputs.
-2. **`TypeExpr` from bare names.** Prelude binding, `Type::TypeExprAst` in TIR, the interpreter value and its example equality, the `.tir` form. A bare type name in a comptime context resolves without `ensure`; elsewhere `L063`. Accepting and rejecting tests for each row of [Checking](#checking) that uses a bare name.
+2. **`TypeExpr` from bare names.** Done in #98. Prelude binding, `Type::TypeExprAst` in TIR, the interpreter value and its example equality, the `.tir` form. A bare type name in a comptime context resolves without `ensure`; elsewhere `L063`. Accepting and rejecting tests for each row of [Checking](#checking) that uses a bare name.
 3. **`type(...)` and the `unquote` atom.** Parser, AST, `.ast` head, unparse and `lingua fmt` round trip, `L066` for a misplaced atom, `L020` for a bound on one. Checker folds bounds at the use site.
 4. **Comptime-only results.** Extend `runtime_type` and the comptime-context rule to `TypeExpr`, `SumVariant`, `RecordField`, and functions that return them. Widen `L063` text.
 5. **Builders take values.** `SumVariant.payload` and `RecordField.field_type` become `TypeExpr`, `Nothing` is no payload, the adopted declaration prints in the declaring module's spellings, `L079` with help. Typecheck generative bodies on a cache hit. Migrate `tests/providers/promo.lf` and add the mutual-reference and helper-module fixtures. `promo.expanded` must not change.

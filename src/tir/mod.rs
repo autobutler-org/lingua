@@ -20,8 +20,8 @@
 //! quoted AST with each `unquote` replaced by a numbered hole, and `holes` is the TIR of each
 //! `unquote` operand in hole order (lingua1.md's `Unquote(TirExpr)`). A comptime `Expr`
 //! value as literal TIR is a `Quote` with no holes. Both are comptime IR only and never reach
-//! the runtime residue. `Type::ExprAst` and `Type::TypeAst` are the types of the comptime
-//! values.
+//! the runtime residue. `Type::ExprAst`, `Type::TypeAst`, and `Type::TypeExprAst` are
+//! the types of the comptime values.
 //!
 //! Conventions the backend relies on:
 //! - Call arguments, record fields, and prelude arguments are in declaration order; names are
@@ -107,6 +107,7 @@ pub enum Type {
     /// Comptime only; runtime use is `L063`.
     ExprAst,
     TypeAst,
+    TypeExprAst,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -276,6 +277,9 @@ pub enum TirKind {
     /// A folded `Type` (a generated record or sum). Comptime only; never in the runtime
     /// residue.
     TypeValue(crate::provider::Generated),
+    /// A `TypeExpr`: a type written as a value, its names resolved. Comptime only; never in
+    /// the runtime residue.
+    TypeExpr(Type),
     /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
     /// only; never in the runtime residue.
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
