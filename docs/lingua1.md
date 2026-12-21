@@ -212,7 +212,7 @@ The `.ast` form:
   stmt-arms)
 ```
 
-The `.tir` form is defined in `src/tir/dump.rs`. `lingua tir PATH` checks `PATH` the way `lingua lir` does, then prints one `(program (main "name") (module "key" "path" ...) ...)`. A shared symbol name is printed `name#id`. Every expression ends with `:` and its type. `int-min` and `int-max` stand for the limits of `i64`. A `TypeExpr` literal is `(type-expr <type>)`, and its type prints `type-expr-ast`, beside `type-ast` and `expr-ast`. There is no reader.
+The `.tir` form is defined in `src/tir/dump.rs`. `lingua tir PATH` checks `PATH` the way `lingua lir` does, then prints one `(program (main "name") (module "key" "path" ...) ...)`. A shared symbol name is printed `name#id`. Every expression ends with `:` and its type. `int-min` and `int-max` stand for the limits of `i64`. A `TypeExpr` literal is `(type-expr <type>)`, and its type prints `type-expr-ast`, beside `type-ast` and `expr-ast`. A `type(...)` that unquotes prints `(type-list e)` or `(type-result t e)`, whose operands are `TypeExpr` expressions. There is no reader.
 
 Each dump keeps everything the next stage reads. A `.tokens` file can feed the parser instead of re-lexing, and an `.ast` file can feed bind, typecheck, the interpreter, or `build` instead of re-parsing. This makes a stage testable on its own: golden tests compare a dump against a checked-in file, and a later phase can start from a hand-written `.ast` fixture. A tree read from an `.ast` file has no source positions, so its diagnostics have no span. lingua1 does not ship a reader for these forms. The lossless rule exists so that one can be added later without changing the format.
 
@@ -427,7 +427,7 @@ A hole is parsed as `cmp-expr` (no `match`, no `or return`, no newline). Nested 
 
 `log` uses the same conversion because its parameter is `Text`; the caller writes `"loaded {n} orders"` rather than passing an `Int` directly.
 
-**Limits.** Source file size at most 1 MiB (`L047`). Parser nesting of `()`, `[]`, `match`, and `fn` at most 64 (`L047`). A list literal of more than 10_000 elements is `L047`.
+**Limits.** Source file size at most 1 MiB (`L047`). Parser nesting of `()`, `[]`, `match`, and `fn` at most 64 (`L047`). A `TypeExpr` that `unquote` builds nests `<` `>` at most 64 deep (`L047`), so it always prints as source that parses. A list literal of more than 10_000 elements is `L047`.
 
 ### Operator precedence and associativity
 
@@ -2633,8 +2633,10 @@ TirKind =
   | Log(TirExpr)
   | Quote(QuoteBody)               (* comptime IR only, until splice *)
   | Unquote(TirExpr)               (* comptime IR only, until splice *)
-  | TypeExpr(Type)                 (* comptime IR only; an unquote atom is a TirExpr
-                                      in place of a Type *)
+  | TypeExpr(Type)                 (* comptime IR only *)
+  | TypeList(TirExpr)              (* comptime IR only: type(List<...>) around an
+                                      unquote atom, whose operand is a TypeExpr *)
+  | TypeResult(TirExpr, TirExpr)   (* comptime IR only, as TypeList *)
 
 TirArm {
   span: Span

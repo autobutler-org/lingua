@@ -280,6 +280,11 @@ pub enum TirKind {
     /// A `TypeExpr`: a type written as a value, its names resolved. Comptime only; never in
     /// the runtime residue.
     TypeExpr(Type),
+    /// `type(List<...>)` around an `unquote`: the operand is a `TypeExpr`. Comptime only, as
+    /// `TypeExpr` is; a `type(...)` with no `unquote` is a `TypeExpr` literal.
+    TypeList(Box<TirExpr>),
+    /// `type(Result<..., ...>)` around an `unquote`, as `TypeList`.
+    TypeResult(Box<TirExpr>, Box<TirExpr>),
     /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
     /// only; never in the runtime residue.
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),

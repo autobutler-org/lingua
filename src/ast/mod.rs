@@ -173,6 +173,8 @@ pub enum TypeExpr {
     Apply(Span, String, Vec<TypeExpr>),
     AtLeast(Span, Box<TypeExpr>, Expr),
     Range(Span, Box<TypeExpr>, Expr, Expr),
+    // Legal only inside `Expr::TypeQuote`; L066 later otherwise
+    Unquote(Span, Expr),
 }
 
 impl TypeExpr {
@@ -182,7 +184,8 @@ impl TypeExpr {
             TypeExpr::Named(span, _)
             | TypeExpr::Apply(span, ..)
             | TypeExpr::AtLeast(span, ..)
-            | TypeExpr::Range(span, ..) => *span,
+            | TypeExpr::Range(span, ..)
+            | TypeExpr::Unquote(span, _) => *span,
         }
     }
 }
@@ -291,6 +294,7 @@ pub enum Expr {
     IntAtLeast(Span, Box<Expr>, Box<Expr>),
     Quote(Span, QuoteBody),
     Unquote(Span, Box<Expr>),
+    TypeQuote(Span, Box<TypeExpr>),
     ClockNow(Span),
     FsRead(Span, Box<Expr>, bool, bool),         // named, broken
     CatalogColumns(Span, Box<Expr>, bool, bool), // named, broken
@@ -319,6 +323,7 @@ impl Expr {
             | Expr::IntAtLeast(span, ..)
             | Expr::Quote(span, ..)
             | Expr::Unquote(span, ..)
+            | Expr::TypeQuote(span, ..)
             | Expr::ClockNow(span)
             | Expr::FsRead(span, ..)
             | Expr::CatalogColumns(span, ..) => *span,

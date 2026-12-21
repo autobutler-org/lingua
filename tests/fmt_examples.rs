@@ -319,6 +319,29 @@ fn assert_canonical(source: &str) {
 }
 
 #[test]
+fn fmt_prints_type_quotes_on_one_line_and_keeps_bare_names() {
+    let source = "\
+const a = type ( Result< List<unquote( t )>,Cents, > )
+const b = type(
+  Int  in 1 through (n+1)
+)
+const c = Cents
+const d = type(Cents)
+";
+    let expected = "\
+const a = type(Result<List<unquote(t)>, Cents>)
+
+const b = type(Int in 1 through n + 1)
+
+const c = Cents
+
+const d = type(Cents)
+";
+    assert_eq!(format_source(source.as_bytes()).unwrap(), expected);
+    assert_canonical(expected);
+}
+
+#[test]
 fn fmt_preserves_fs_read_and_catalog_columns_argument_names() {
     let named = "\
 const bytes = fs.read(path: \"openapi.json\")

@@ -616,20 +616,66 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn bound_base(&mut self, m: usize, base: &TypeExpr) -> Option<()> {
-        match self.resolve_type(m, base)? {
-            Type::Int => Some(()),
-            other => {
-                let shown = self.show(&other);
-                self.report(
-                    m,
-                    "L020",
-                    base.span(),
-                    format!("a bound's base must be `Int`, not `{shown}`"),
-                );
-                None
+    /// The bounded type `ty`, a written `at least` or `in` whose atom resolved to `base`, its
+    /// bounds folded over `scopes` (see [`Self::fold_bound`]).
+    pub fn bounded(
+        &mut self,
+        m: usize,
+        ty: &TypeExpr,
+        base: Option<Type>,
+        scopes: &[Vec<(String, SymbolId)>],
+    ) -> Option<Type> {
+        let (span, atom, lo, hi) = match ty {
+            TypeExpr::AtLeast(span, atom, lo) => (*span, atom, lo, None),
+            TypeExpr::Range(span, atom, lo, hi) => (*span, atom, lo, Some(hi)),
+            _ => return base,
+        };
+        let base = base.filter(|base| {
+            if *base != Type::Int {
+                let shown = self.show(base);
+                let summary = format!("a bound's base must be `Int`, not `{shown}`");
+                self.report(m, "L020", atom.span(), summary);
             }
+            *base == Type::Int
+        });
+        let lo = self.fold_bound(m, lo, scopes);
+        let hi = hi.map_or(Some(i64::MAX), |hi| self.fold_bound(m, hi, scopes));
+        let (lo, hi) = (lo?, hi?);
+        base?;
+        if lo > hi {
+            let summary = format!("empty range: {lo} is greater than {hi}");
+            self.report(m, "L024", span, summary);
+            return None;
         }
+        Some(types::of_range(Range { lo, hi }))
+    }
+
+    /// `L066` for an `unquote` atom outside `type(...)`.
+    pub fn stray_type_unquote(&mut self, m: usize, span: Span) {
+        let summary = "`unquote` outside `quote` or `type(...)`".into();
+        let help = "write the type itself; only a `type(...)` value can `unquote` one".into();
+        self.report_help(m, "L066", span, summary, help);
+    }
+
+    /// Whether `name<...>` is a `List` or `Result` with `args` type arguments: `L020` or
+    /// `L028` at `span` otherwise.
+    pub fn type_arity(&mut self, m: usize, span: Span, name: &str, args: usize) -> Option<()> {
+        let want = match self.lookup(m, name) {
+            Some(Binding::Builtin(Builtin::List)) => 1,
+            Some(Binding::Builtin(Builtin::Result)) => 2,
+            _ => {
+                let summary = "only `List` and `Result` take type arguments".into();
+                self.report(m, "L020", span, summary);
+                return None;
+            }
+        };
+        if args != want {
+            let s = if want == 1 { "" } else { "s" };
+            let summary = format!("`{name}` takes {want} type argument{s}");
+            self.report(m, "L028", span, summary);
+            return None;
+        }
+        Some(())
     }
 
     /// The type `name` denotes as a written type atom, without expanding or resolving its
@@ -680,31 +726,7 @@ impl<'a> Checker<'a> {
                 ty => Some(ty),
             },
             TypeExpr::Apply(span, name, args) => {
-                let want = match self.lookup(m, name) {
-                    Some(Binding::Builtin(Builtin::List)) => 1,
-                    Some(Binding::Builtin(Builtin::Result)) => 2,
-                    _ => {
-                        self.report(
-                            m,
-                            "L020",
-                            *span,
-                            "only `List` and `Result` take type arguments".into(),
-                        );
-                        return None;
-                    }
-                };
-                if args.len() != want {
-                    self.report(
-                        m,
-                        "L028",
-                        *span,
-                        format!(
-                            "`{name}` takes {want} type argument{}",
-                            if want == 1 { "" } else { "s" }
-                        ),
-                    );
-                    return None;
-                }
+                self.type_arity(m, *span, name, args.len())?;
                 let args: Vec<Option<Type>> =
                     args.iter().map(|a| self.resolve_type(m, a)).collect();
                 let mut args = args.into_iter().collect::<Option<Vec<Type>>>()?.into_iter();
@@ -714,28 +736,13 @@ impl<'a> Checker<'a> {
                     None => Type::List(first),
                 })
             }
-            TypeExpr::AtLeast(_, base, lo) => {
-                let base_ok = self.bound_base(m, base);
-                let lo = self.fold_bound(m, lo, &[])?;
-                base_ok?;
-                Some(types::of_range(Range { lo, hi: i64::MAX }))
+            TypeExpr::AtLeast(_, atom, ..) | TypeExpr::Range(_, atom, ..) => {
+                let base = self.resolve_type(m, atom);
+                self.bounded(m, ty, base, &[])
             }
-            TypeExpr::Range(span, base, lo, hi) => {
-                let base_ok = self.bound_base(m, base);
-                let lo = self.fold_bound(m, lo, &[]);
-                let hi = self.fold_bound(m, hi, &[]);
-                let (lo, hi) = (lo?, hi?);
-                base_ok?;
-                if lo > hi {
-                    self.report(
-                        m,
-                        "L024",
-                        *span,
-                        format!("empty range: {lo} is greater than {hi}"),
-                    );
-                    return None;
-                }
-                Some(types::of_range(Range { lo, hi }))
+            TypeExpr::Unquote(span, _) => {
+                self.stray_type_unquote(m, *span);
+                None
             }
         }
     }

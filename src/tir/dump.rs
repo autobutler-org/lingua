@@ -363,6 +363,8 @@ impl Names<'_> {
             TirKind::CatalogColumns(table) => ("catalog-columns", vec![self.expr(table)]),
             TirKind::TypeValue(generated) => ("type-value", vec![generated_sexpr(generated)]),
             TirKind::TypeExpr(ty) => ("type-expr", vec![self.ty(ty)]),
+            TirKind::TypeList(elem) => ("type-list", vec![self.expr(elem)]),
+            TirKind::TypeResult(ok, err) => ("type-result", vec![self.expr(ok), self.expr(err)]),
             TirKind::Quote(template, holes) => (
                 "quote",
                 std::iter::once(string(&crate::ast::print::quote_body(template)))

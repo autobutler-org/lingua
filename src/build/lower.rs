@@ -341,6 +341,8 @@ impl<'a> FnLowerer<'a, '_> {
             | TirKind::CatalogColumns(_)
             | TirKind::TypeValue(_)
             | TirKind::TypeExpr(_)
+            | TirKind::TypeList(_)
+            | TirKind::TypeResult(..)
             | TirKind::Quote(..)
             | TirKind::ResourceCall(..) => {
                 return Err(internal(

@@ -263,6 +263,7 @@ fn type_sexpr(ty: &TypeExpr) -> Sexpr {
             "range",
             [type_sexpr(base), expr_sexpr(low), expr_sexpr(high)],
         ),
+        TypeExpr::Unquote(_, value) => node("unquote", [expr_sexpr(value)]),
     }
 }
 
@@ -420,6 +421,7 @@ fn expr_sexpr(expr: &Expr) -> Sexpr {
             }],
         ),
         Expr::Unquote(_, value) => node("unquote", [expr_sexpr(value)]),
+        Expr::TypeQuote(_, ty) => node("type-quote", [type_sexpr(ty)]),
         Expr::ClockNow(_) => node("clock-now", []),
         Expr::FsRead(_, path, named, broken) => node(
             "fs-read",

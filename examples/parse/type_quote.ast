@@ -1,0 +1,66 @@
+(module "type_quote"
+  (imports)
+  (decls
+    (const "name" nil pure (type-quote (named "Cents")))
+    (const "bound" nil pure
+      (type-quote
+        (range
+          (named "Int")
+          (int 1)
+          (comptime (call (name "next_pow2") (args (arg nil (int 100))) false)))))
+    (const "natural" nil pure (type-quote (at-least (named "Int") (int 0))))
+    (const "nested" nil pure
+      (type-quote
+        (apply "Result"
+          (args (apply "List" (args (named "Line"))) (named "ParseError")))))
+    (const "bare" nil pure (name "Cents"))
+    (const "broken" nil pure (type-quote (apply "List" (args (named "Line")))))
+    (fn "list_field"
+      (params
+        (param "name" (named "Text"))
+        (param "element" (named "TypeExpr")))
+      (named "RecordField")
+      pure
+      (examples
+        (example "a list of ints"
+          (bindings
+            (binding "name" (text (literal "lines")))
+            (binding "element" (name "Int")))
+          (body)
+          (value
+            (call
+              (name "RecordField")
+              (args
+                (arg "name" (text (literal "lines")))
+                (arg "field_type"
+                  (type-quote (apply "List" (args (named "Int"))))))
+              false))))
+      (statements
+        (return
+          (call
+            (name "RecordField")
+            (args
+              (arg "name" (name "name"))
+              (arg "field_type"
+                (type-quote (apply "List" (args (unquote (name "element")))))))
+            false))))
+    (fn "misplaced"
+      (params (param "x" (apply "List" (args (unquote (name "t"))))))
+      (unquote (name "t"))
+      pure
+      (examples
+        (example "parses"
+          (bindings (binding "x" (list (items) false)))
+          (body)
+          (value (int 1))))
+      (statements
+        (expr-stmt (type-quote (at-least (unquote (name "t")) (int 1))))
+        (return
+          (quote
+            (quoted-expr
+              (type-quote
+                (apply "Result"
+                  (args
+                    (unquote
+                      (call (name "f") (args (arg nil (name "t"))) false))
+                    (named "Cents")))))))))))

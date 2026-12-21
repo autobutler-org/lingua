@@ -1699,3 +1699,249 @@ fn a_const_type_expr_expands_as_written() {
     .unwrap();
     assert_eq!((text.as_str(), d), (source.as_str(), Vec::new()));
 }
+
+// ---- `type(...)` and the `unquote` type atom
+
+// `list_of(t)`, which wraps the type it is given
+const LIST_OF: &str = "fn list_of(t: TypeExpr) -> TypeExpr\n  pure\n  example \"ints\"\n    t: Int\n    -> type(List<Int>)\n  end\n\n  return type(List<unquote(t)>)\nend fn list_of\n\n";
+
+#[test]
+fn a_type_quote_is_a_type_expr_in_every_comptime_context() {
+    accepts(&format!(
+        "{CENTS}{SUM}const a = type(Cents)\nconst b: TypeExpr = type(Int in 1 through 100)\nconst c = [Cents, type(List<Light>), type(Result<Cents, BoundsError>)]\nconst d = type(\n  Int at least 0\n)\n\n{}",
+        main("  const inner = type(List<Cents>)")
+    ));
+    // The body and the example of a function that returns one, and a generative body
+    accepts(&format!(
+        "{CENTS}{}{}",
+        returns_type("type(List<Cents>)", "type(List<Cents>)"),
+        generative(
+            "pure",
+            &format!("    const u = type(List<Cents>)\n    return record_from_columns({COLUMNS})")
+        )
+    ));
+    // `type(Cents)` means `Cents`, and a bound is its folded integers
+    accepts(&format!("{CENTS}{}", returns_type("type(Cents)", "Cents")));
+    accepts(&returns_type(
+        "type(Int in 1 through comptime length([1, 2]))",
+        "type(Int in 2 - 1 through 2)",
+    ));
+    rejects(
+        &returns_type("type(Int in 1 through 2)", "type(Int in 1 through 3)"),
+        "L043",
+    );
+}
+
+#[test]
+fn l063_a_type_quote_in_a_runtime_body() {
+    let d = only(&with(CENTS, "  let t = type(List<Cents>)"));
+    assert_eq!(
+        (d.code, d.summary.as_str()),
+        (
+            "L063",
+            "`type(...)` here is a `TypeExpr`, which only exists at compile time"
+        )
+    );
+    let start = d.span.unwrap().start;
+    assert_eq!((start.line, start.column), (6, 11));
+    // Neither its type nor the enclosing expression reports anything more
+    rejects(&main("  let t = type(Nope)"), "L063");
+    rejects(&main("  log(type(Int))"), "L063");
+    rejects(&main("  type(Int)"), "L063");
+    rejects(&main("  let t = comptime type(Int)"), "L063");
+    // A comptime-only type inside one
+    rejects("const t = type(List<Expr>)\n", "L063");
+    rejects("const t = type(Result<Int, TypeExpr>)\n", "L063");
+}
+
+#[test]
+fn a_type_quote_gets_the_codes_of_a_written_type_where_it_is_written() {
+    let d = only(&format!("{CENTS}const t = type(List<Cnets>)\n"));
+    assert_eq!(
+        (d.code, d.summary.as_str()),
+        ("L011", "unknown type `Cnets`")
+    );
+    assert_eq!(d.span.unwrap().start.column, 21);
+    for (ty, code) in [
+        ("List", "L028"),
+        ("List<Int, Int>", "L028"),
+        ("Result<Int>", "L028"),
+        ("Cents<Int>", "L020"),
+        ("trim", "L020"),
+        ("Text at least 1", "L020"),
+        ("Cents at least 1", "L020"),
+        ("Int in 1 through \"a\"", "L020"),
+        ("Int in 5 through 1", "L024"),
+        ("Int at least 1 / 0", "L076"),
+    ] {
+        rejects(&format!("{CENTS}const t = type({ty})\n"), code);
+    }
+    // Text, `Type`, and other types do not mix with it
+    rejects("const t: Int = type(Int)\n", "L020");
+    rejects("const t = type(Int) == type(Int)\n", "L034");
+    rejects("example \"e\"\n  type(Int)\n  -> true\nend\n", "L029");
+}
+
+#[test]
+fn a_bound_in_a_type_quote_folds_at_its_site() {
+    // Consts are in scope, file-level and inner
+    accepts(&format!(
+        "const top = 9\n\n{}",
+        main("  const low = 1\n  const t = type(Int in low through top)")
+    ));
+    // A parameter is not known where the bound is checked
+    rejects(
+        "fn up_to(n: Int) -> TypeExpr\n  pure\n  example \"e\"\n    n: 9\n    -> type(Int in 1 through 9)\n  end\n\n  return type(Int in 1 through n)\nend fn up_to\n",
+        "L060",
+    );
+    // A cycle through a const that the bound reads
+    rejects("const n = length([type(Int at least n)])\n", "L061");
+}
+
+#[test]
+fn a_type_quote_does_not_expand_the_types_it_names() {
+    let body = |name: &str| {
+        format!(
+            "type {name}\n  pure\n  comptime\n    const both = type(Result<List<Left>, Right>)\n    return record_from_columns({COLUMNS})\n  end\nend type {name}\n\n"
+        )
+    };
+    accepts(&format!("{}{}", body("Left"), body("Right")));
+    // Nor does a bound on one, which is wrong whatever it expands to
+    rejects(
+        &generative(
+            "pure",
+            &format!(
+                "    const t = type(Row at least 1)\n    return record_from_columns({COLUMNS})"
+            ),
+        ),
+        "L020",
+    );
+}
+
+#[test]
+fn unquote_in_a_type_quote_inserts_a_type_expr() {
+    accepts(LIST_OF);
+    rejects(
+        &LIST_OF.replace("-> type(List<Int>)", "-> type(List<Text>)"),
+        "L043",
+    );
+    // Anywhere a type atom goes, of any `TypeExpr` expression, and through a call
+    accepts(&format!(
+        "{CENTS}{LIST_OF}const a = type(unquote(Cents))\nconst b = type(Result<unquote(list_of(a)), unquote(type(Int at least 1))>)\n\n{}",
+        returns_type(
+            "type(List<List<unquote(list_of(Cents))>>)",
+            "type(List<List<List<Cents>>>)"
+        )
+    ));
+    // Of anything else
+    rejects("const t = type(List<unquote(1)>)\n", "L020");
+    rejects("const t = type(unquote(quote(Int)))\n", "L020");
+    let d = only("const t = type(unquote(\"Int\"))\n");
+    assert_eq!(d.code, "L020");
+    assert!(d.summary.contains("write the type itself"), "{}", d.summary);
+    // A parameter needs `unquote`
+    let d = only(&LIST_OF.replace("unquote(t)", "t"));
+    assert_eq!(d.code, "L020");
+    assert!(d.help.unwrap().contains("unquote(t)"));
+}
+
+#[test]
+fn l020_a_bound_on_an_unquote_atom() {
+    for bound in ["at least 1", "in 1 through 2"] {
+        // Even one that is always `Int`: the base is not known where the bound is checked
+        let d = only(&format!("const t = type(unquote(Int) {bound})\n"));
+        assert_eq!(d.code, "L020");
+        assert!(d.summary.contains("`unquote`"), "{}", d.summary);
+        assert_eq!(d.span.unwrap().start.column, 16);
+        rejects(
+            &LIST_OF.replace(
+                "type(List<unquote(t)>)",
+                &format!("type(List<unquote(t)> {bound})"),
+            ),
+            "L020",
+        );
+    }
+}
+
+#[test]
+fn l066_an_unquote_atom_outside_a_type_quote() {
+    let d = only(&main("  let x: List<unquote(Int)> = []"));
+    assert_eq!(
+        (d.code, d.summary.as_str()),
+        ("L066", "`unquote` outside `quote` or `type(...)`")
+    );
+    assert_eq!(d.span.unwrap().start.column, 15);
+    rejects("type A = unquote(Int)\n", "L066");
+    rejects("type A = unquote(Int) at least 1\n", "L066");
+    rejects("type R\n  a: unquote(Int)\nend type R\n", "L066");
+    rejects("const t: unquote(Int) = 1\n", "L066");
+    let source = "fn f(a: unquote(Int)) -> Int\n  pure\n  example \"e\"\n    a: 1\n    -> 1\n  end\n\n  return 1\nend fn f\n";
+    // An unresolved parameter type also fails the example that binds it
+    assert_eq!(codes(source)[0], "L066");
+    // An `unquote` in a bound is an expression, not a type atom
+    rejects("const t = type(Int at least unquote(1))\n", "L066");
+    // An annotation inside `quote`, reported at the macro even when nothing splices it
+    let d = only(
+        "fn bad(t: TypeExpr) -> Expr\n  pure\n  example \"e\"\n    t: Int\n    -> quote(1)\n  end\n\n  return quote(\n    let x: List<unquote(t)> = []\n  )\nend fn bad\n",
+    );
+    assert_eq!((d.code, d.span.unwrap().start.line), ("L066", 9));
+}
+
+#[test]
+fn a_type_quote_inside_quote_is_checked_at_the_splice() {
+    let lib = "type Cents = Int at least 0\n\nfn cents() -> Expr\n  pure\n  example \"e\"\n    -> quote(type(List<Cents>))\n  end\n\n  return quote(type(List<Cents>))\nend fn cents\n\nfn wrap(e: Expr) -> Expr\n  pure\n  example \"e\"\n    e: quote(Int)\n    -> quote(type(List<unquote(Int)>))\n  end\n\n  return quote(type(List<unquote(unquote(e))>))\nend fn wrap\n";
+    // `Cents` is the macro module's; the caller does not import it
+    let user = |body: &str| format!("import cents, wrap from \"lib\"\n\n{body}");
+    let good = user("const t = comptime cents()\nconst u = comptime wrap(Text)\n");
+    assert_eq!(
+        codes_of(&[("lib.lf", lib), ("user.lf", &good)]),
+        Vec::<&str>::new()
+    );
+    let bad = user(&main("  let t = comptime cents()"));
+    assert_eq!(codes_of(&[("lib.lf", lib), ("user.lf", &bad)]), ["L063"]);
+    // An unknown name in one is `L011` on the macro
+    rejects(
+        "fn m() -> Expr\n  pure\n  example \"e\"\n    -> quote(1)\n  end\n\n  return quote(type(Nope))\nend fn m\n",
+        "L011",
+    );
+}
+
+#[test]
+fn a_type_built_by_recursion_stays_within_the_limits() {
+    let grow = |body: &str, n: usize| {
+        format!(
+            "fn grow(t: TypeExpr, n: Int) -> TypeExpr\n  pure\n  example \"stop\"\n    t: Int\n    n: 0\n    -> Int\n  end\n\n  if n == 0\n    return t\n  end\n  return grow(type({body}), n - 1)\nend fn grow\n\nconst grown = grow(Int, {n})\n"
+        )
+    };
+    accepts(&grow("List<unquote(t)>", 64));
+    // A type nested deeper than source may be
+    rejects(&grow("List<unquote(t)>", 65), "L047");
+    // One that doubles at each step
+    rejects(&grow("Result<unquote(t), unquote(t)>", 60), "L047");
+}
+
+#[test]
+fn the_tir_dump_and_expand_print_a_type_quote() {
+    let source = format!(
+        "{CENTS}{LIST_OF}const pair = type(Result<Cents, Int in 1 through 9>)\n\nexample \"unquotes\"\n  -> length([type(Result<Int, unquote(list_of(pair))>)]) == 1\nend\n\n{}",
+        main("  log(\"hi\")")
+    );
+    let root = package(&[("m.lf", &source)]);
+    let program = link(std::slice::from_ref(&root), &Options::default()).unwrap();
+    let text = crate::tir::dump(&program);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "(type-expr (result (nominal \"Cents\") (bound 1 9)) : type-expr-ast)",
+        "(type-result (type-expr int : type-expr-ast) (call \"list_of\"",
+    ] {
+        assert!(flat.contains(want), "{want}\n{text}");
+    }
+    let (text, d) = super::expand(&[root.join("m.lf")], &Options::default()).unwrap();
+    assert_eq!(d, Vec::new());
+    for want in [
+        "const pair = type(Result<Cents, Int in 1 through 9>)\n",
+        "  return type(List<unquote(t)>)\n",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+}

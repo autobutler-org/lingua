@@ -165,7 +165,7 @@ Two catalog rows widen. `L063`: "`Expr`, `Type`, `TypeExpr`, `SumVariant`, or `R
 
 `.ast`: `type(Cents)` is `(type-quote (named "Cents"))`. An `unquote` atom is `(unquote e)` in type position. A bare type name stays `(name "Cents")`.
 
-`.tir`: a `TypeExpr` literal is `(type-expr <type>)`, and its type prints `type-expr-ast`, beside `type-ast` and `expr-ast`.
+`.tir`: a `TypeExpr` literal is `(type-expr <type>)`, and its type prints `type-expr-ast`, beside `type-ast` and `expr-ast`. A `List` or `Result` around an `unquote` atom is `(type-list e)` or `(type-result t e)`, whose operands are `TypeExpr` expressions.
 
 ### Worked examples
 
@@ -393,7 +393,7 @@ Each step is one child issue and one PR, test first.
 
 1. **Spec.** Done in #96. Apply [Amendments to lingua1.md](#amendments-to-lingua1md), with the fixtures above as the normative inputs and outputs.
 2. **`TypeExpr` from bare names.** Done in #98. Prelude binding, `Type::TypeExprAst` in TIR, the interpreter value and its example equality, the `.tir` form. A bare type name in a comptime context resolves without `ensure`; elsewhere `L063`. Accepting and rejecting tests for each row of [Checking](#checking) that uses a bare name.
-3. **`type(...)` and the `unquote` atom.** Parser, AST, `.ast` head, unparse and `lingua fmt` round trip, `L066` for a misplaced atom, `L020` for a bound on one. Checker folds bounds at the use site.
+3. **`type(...)` and the `unquote` atom.** Done in #100. Parser, AST, `.ast` head, unparse and `lingua fmt` round trip, `L066` for a misplaced atom, `L020` for a bound on one. Checker folds bounds at the use site.
 4. **Comptime-only results.** Extend `runtime_type` and the comptime-context rule to `TypeExpr`, `SumVariant`, `RecordField`, and functions that return them. Widen `L063` text.
 5. **Builders take values.** `SumVariant.payload` and `RecordField.field_type` become `TypeExpr`, `Nothing` is no payload, the adopted declaration prints in the declaring module's spellings, `L079` with help. Typecheck generative bodies on a cache hit. Migrate `tests/providers/promo.lf` and add the mutual-reference and helper-module fixtures. `promo.expanded` must not change.
 6. **`type_from_text`.** Pending values, `"bad type text"`, resolution at expansion with the #46 codes at the generated name.

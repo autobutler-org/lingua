@@ -143,7 +143,7 @@ const CATALOG: &[(&str, &str)] = &[
         "L065",
         "Splice kind mismatch: statement splice in expression position, or the reverse",
     ),
-    ("L066", "`unquote` outside `quote`"),
+    ("L066", "`unquote` outside `quote` or `type(...)`"),
     (
         "L067",
         "`provide` parsed outside a package-level `comptime` block. The statement is in the grammar; this code rejects the placement",
