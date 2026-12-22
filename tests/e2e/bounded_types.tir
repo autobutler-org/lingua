@@ -15,45 +15,45 @@
             (value (int 7 : (bound 0 int-max)))))
         (statements (return (local "score" : (nominal "Score")))))
       (fn "half"
-        (params (param "p#48" (nominal "Percent")))
+        (params (param "p#49" (nominal "Percent")))
         (bound 0 50)
         pure
         (examples
           (example "odd" function
-            (inputs (input "p#48" (int 85 : (nominal "Percent"))))
+            (inputs (input "p#49" (int 85 : (nominal "Percent"))))
             (value (int 42 : (bound 0 50)))))
         (statements
           (return
             (div
-              (local "p#48" : (nominal "Percent"))
+              (local "p#49" : (nominal "Percent"))
               (int 2 : int)
               :
               (bound 0 50)))))
       (fn "last_digit"
-        (params (param "n#49" (bound 0 int-max)))
+        (params (param "n#50" (bound 0 int-max)))
         (bound 0 9)
         pure
         (examples
           (example "1234" function
-            (inputs (input "n#49" (int 1234 : (bound 0 int-max))))
+            (inputs (input "n#50" (int 1234 : (bound 0 int-max))))
             (value (int 4 : (bound 0 9)))))
         (statements
           (return
             (rem
-              (local "n#49" : (bound 0 int-max))
+              (local "n#50" : (bound 0 int-max))
               (int 10 : int)
               :
               (bound 0 9)))))
       (fn "signed_digit"
-        (params (param "n#50" int))
+        (params (param "n#51" int))
         (bound -9 9)
         pure
         (examples
           (example "negative" function
-            (inputs (input "n#50" (int -1234 : int)))
+            (inputs (input "n#51" (int -1234 : int)))
             (value (int -4 : (bound -9 9)))))
         (statements
-          (return (rem (local "n#50" : int) (int 10 : int) : (bound -9 9)))))
+          (return (rem (local "n#51" : int) (int 10 : int) : (bound -9 9)))))
       (fn "triple"
         (params (param "x" (bound 0 100)))
         int
@@ -84,13 +84,13 @@
                 text)
               :
               nothing))
-          (let "p#53" (int 85 : (nominal "Percent")))
+          (let "p#54" (int 85 : (nominal "Percent")))
           (expr
             (log
               (concat
                 (text "half " : text)
                 (call "half"
-                  (local "p#53" : (nominal "Percent"))
+                  (local "p#54" : (nominal "Percent"))
                   :
                   (bound 0 50))
                 :
@@ -133,7 +133,7 @@
                 text)
               :
               nothing))
-          (let "as_int" (local "p#53" : (nominal "Percent")))
+          (let "as_int" (local "p#54" : (nominal "Percent")))
           (expr
             (log
               (concat

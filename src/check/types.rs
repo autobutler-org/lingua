@@ -99,6 +99,7 @@ pub fn show(symbols: &[Symbol], ty: &Type) -> String {
         Type::ExprAst => "Expr".into(),
         Type::TypeAst => "Type".into(),
         Type::TypeExprAst => "TypeExpr".into(),
+        Type::Pending(text) => text.clone(),
     }
 }
 

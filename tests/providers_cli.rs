@@ -141,6 +141,47 @@ fn a_helper_built_type_the_module_cannot_see_is_l079() {
     );
 }
 
+#[test]
+fn type_from_text_resolves_where_the_type_is_generated() {
+    let dir = workdir("offer", &["money.lf", "offer.lf", "max_quantity.txt"]);
+    let output = lingua(&dir, &["expand", "offer.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "import Cents from \"money\"\n\n{}",
+            fixture("offer.expanded")
+        )
+    );
+    assert_eq!(
+        cache(&dir, "offer").as_deref(),
+        Some(&*fixture("offer.expanded"))
+    );
+    // Text that is not one `type-expr` fails at the call
+    std::fs::write(dir.join("max_quantity.txt"), "100 crates\n").unwrap();
+    let output = lingua(&dir, &["check", "--refresh", "offer.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with(
+            "L058: exception \"bad type text\" aborted the comptime evaluation of `type Offer` at offer.lf:9:49\n  --> offer.lf:3:6\n"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    // A name in the text resolves in the declaring module, at the generated name
+    std::fs::write(dir.join("max_quantity.txt"), "100\n").unwrap();
+    let offer =
+        fixture("offer.lf").replace("field_type: Cents", "field_type: type_from_text(\"Cnets\")");
+    std::fs::write(dir.join("offer.lf"), offer).unwrap();
+    let output = lingua(&dir, &["check", "--refresh", "offer.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("L011: unknown type `Cnets`\n  --> offer.lf:3:6\n"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 // What a cache hit stands for: the body's result, here a different record than the body
 // builds, so a hit is visible
 const EDITED: &str = "type OrderRow\n  id: Int\n  note: Text\nend type OrderRow\n";

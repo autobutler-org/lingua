@@ -14,30 +14,30 @@
       (type "Batch" (newtype int (range 1 128))))
     (functions
       (fn "next_pow2"
-        (params (param "n#52" (bound 1 int-max)))
+        (params (param "n#53" (bound 1 int-max)))
         (bound 1 int-max)
         pure
         (examples
           (example "one hundred" function
-            (inputs (input "n#52" (int 100 : (bound 1 int-max))))
+            (inputs (input "n#53" (int 100 : (bound 1 int-max))))
             (value (int 128 : (bound 1 int-max)))))
         (statements
           (let "state" (variant "Go" (int 1 : int) : (nominal "Step")))
-          (while-is "state" "Go" "p#55"
+          (while-is "state" "Go" "p#56"
             (statements
               (if
                 (cmp ge
-                  (local "p#55" : int)
-                  (local "n#52" : (bound 1 int-max))
+                  (local "p#56" : int)
+                  (local "n#53" : (bound 1 int-max))
                   :
                   bool)
                 (then
                   (set "state"
-                    (variant "Stop" (local "p#55" : int) : (nominal "Step"))))
+                    (variant "Stop" (local "p#56" : int) : (nominal "Step"))))
                 (else
                   (set "state"
                     (variant "Go"
-                      (add (local "p#55" : int) (local "p#55" : int) : int)
+                      (add (local "p#56" : int) (local "p#56" : int) : int)
                       :
                       (nominal "Step")))))))
           (return
@@ -45,30 +45,30 @@
               (local "state" : (nominal "Step"))
               (arms
                 (arm
-                  (variant "Stop" (bind "p#56"))
+                  (variant "Stop" (bind "p#57"))
                   (expr
                     (call "max"
                       (int 1 : int)
-                      (local "p#56" : int)
+                      (local "p#57" : int)
                       :
                       (bound 1 int-max))))
                 (arm (variant "Go" wild) (expr (int 1 : (bound 1 int-max)))))
               :
               (bound 1 int-max)))))
       (fn "squares"
-        (params (param "n#53" int))
+        (params (param "n#54" int))
         (list int)
         pure
         (examples
           (example "three" function
-            (inputs (input "n#53" (int 3 : int)))
+            (inputs (input "n#54" (int 3 : int)))
             (value
               (list (int 0 : int) (int 1 : int) (int 4 : int) : (list int)))))
         (statements
           (let "out" (list : (list int)))
           (for-range "i"
             (int 0 : int)
-            (local "n#53" : int)
+            (local "n#54" : int)
             (statements
               (set "out"
                 (call "join"
@@ -150,12 +150,12 @@
                 (result (bound 1 100) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "n#60"))
+                  (variant "Ok" (bind "n#61"))
                   (expr
                     (log
                       (concat
                         (text "parsed " : text)
-                        (local "n#60" : (bound 1 100))
+                        (local "n#61" : (bound 1 100))
                         :
                         text)
                       :

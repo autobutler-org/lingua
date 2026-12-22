@@ -1283,7 +1283,7 @@ type Offer
 end type Offer
 ```
 
-A file holding `lots` makes `type_from_text` fail with `"bad type text"`, which is `L058` at the call. Text naming an unknown type, such as `"Cnets"`, is `L011` at `Offer`.
+A file holding `100 crates` makes `type_from_text` fail with `"bad type text"`, which is `L058` at the call. A file holding `lots` parses, as a bound naming `lots`, and is `L011` at `Offer`. Text naming an unknown type, such as `"Cnets"`, is `L011` at `Offer`.
 
 **How a `TypeExpr` prints.** A generated declaration prints each `TypeExpr` in the formatter's layout, under the declaring module's spellings. A bound prints as its folded integers: `type(Int in 1 through comptime next_pow2(100))` expands to `Int in 1 through 128`. The cache file is ordinary `type` declarations and holds no `TypeExpr`, so it re-parses to the same declaration and resolves in the same module.
 

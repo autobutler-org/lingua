@@ -1660,8 +1660,12 @@ impl Checker<'_> {
                 let args: Vec<Option<TirExpr>> =
                     args.iter().map(|a| self.quoted_type(cx, a)).collect();
                 let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+                // A pending operand leaves the compound to the interpreter, which makes it
+                // pending as its text
                 let known = |e: &TirExpr| match &e.kind {
-                    TirKind::TypeExpr(t) => Some(Box::new(t.clone())),
+                    TirKind::TypeExpr(t) if !matches!(t, Type::Pending(_)) => {
+                        Some(Box::new(t.clone()))
+                    }
                     _ => None,
                 };
                 let kind = match args.as_slice() {
@@ -2265,6 +2269,23 @@ impl Checker<'_> {
                     return None;
                 }
                 Some(tx(Type::TypeAst, span, TirKind::Call(id, args)))
+            }
+            prelude::TYPE_FROM_TEXT => {
+                let params = [text()];
+                let matched = self.match_args(cx, span, name, &params, args)?;
+                let args = self.checked_args(cx, &matched, &params)?;
+                if !cx.comptime && !cx.example {
+                    self.report_help(
+                        m,
+                        "L063",
+                        span,
+                        "`type_from_text` returns a `TypeExpr`, which only exists at compile time"
+                            .into(),
+                        "call it in a const, a generative type's body, or a function that returns a `TypeExpr`".into(),
+                    );
+                    return None;
+                }
+                Some(tx(Type::TypeExprAst, span, TirKind::Call(id, args)))
             }
             _ => None,
         }

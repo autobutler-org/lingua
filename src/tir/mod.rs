@@ -108,6 +108,10 @@ pub enum Type {
     ExprAst,
     TypeAst,
     TypeExprAst,
+    /// A pending `TypeExpr` value from `type_from_text`: the formatted text of one
+    /// `type-expr`, its names resolved where the declaration is generated. Never the type of
+    /// an expression.
+    Pending(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -362,8 +366,10 @@ pub mod prelude {
     pub const NOT_FOUND: SymbolId = 36;
     pub const ESCAPES_ROOT: SymbolId = 37;
     pub const BAD_ENCODING: SymbolId = 38;
+    /// Comptime only: its result is a pending `TypeExpr`.
+    pub const TYPE_FROM_TEXT: SymbolId = 39;
     /// The first id after the prelude.
-    pub const END: SymbolId = 39;
+    pub const END: SymbolId = 40;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -408,6 +414,7 @@ pub mod prelude {
     /// The prelude symbols, indexed by the constants above. `Result`'s payload types are
     /// per use, so `Ok` and `Err` record none here.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn symbols() -> Vec<Symbol> {
         let function = |name| symbol(name, SymbolKind::PreludeFn, Type::Nothing);
         let at_least = |lo| Type::Bound { lo, hi: i64::MAX };
@@ -506,6 +513,10 @@ pub mod prelude {
             variant("NotFound", FS_ERROR, 0, Some(Type::Text)),
             variant("EscapesRoot", FS_ERROR, 1, Some(Type::Text)),
             variant("BadEncoding", FS_ERROR, 2, Some(Type::Text)),
+            Symbol {
+                ty: Type::TypeExprAst,
+                ..function("type_from_text")
+            },
         ]);
         symbols
     }
@@ -549,8 +560,8 @@ pub mod prelude {
                 ]
             );
             assert_eq!(
-                [FS_ERROR, BAD_ENCODING].map(name),
-                ["FsError", "BadEncoding"]
+                [FS_ERROR, BAD_ENCODING, TYPE_FROM_TEXT].map(name),
+                ["FsError", "BadEncoding", "type_from_text"]
             );
         }
     }

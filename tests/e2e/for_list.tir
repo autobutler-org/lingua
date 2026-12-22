@@ -15,14 +15,14 @@
               (text "edsger" : text)
               :
               (list text)))
-          (for-list "name#41"
+          (for-list "name#42"
             (local "names" : (list text))
             (statements
               (expr
                 (log
                   (concat
                     (text "hello " : text)
-                    (local "name#41" : text)
+                    (local "name#42" : text)
                     :
                     text)
                   :

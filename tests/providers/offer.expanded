@@ -1,0 +1,4 @@
+type Offer
+  price: Cents
+  quantity: Int in 1 through 100
+end type Offer
