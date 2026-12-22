@@ -99,7 +99,8 @@ impl Checker<'_> {
     }
 
     /// A generative `type Name`: its body, a comptime program under its own effect, must
-    /// return a `Type` on every path.
+    /// return a `Type` on every path. It is checked even on a cache hit, which skips only
+    /// the effect and the evaluation.
     pub(super) fn generative(
         &mut self,
         m: usize,
@@ -112,19 +113,27 @@ impl Checker<'_> {
             return;
         };
         let name_span = find_word(self.source(m), span, name);
-        let generated = if let Some(r) = self.cached(m, name) {
-            Some(r)
-        } else if !self.provider_effect(m, span, effect) {
+        let generated = if !self.provider_effect(m, span, effect) {
             None
-        } else if self.loaded.cache == Cache::Offline {
-            self.offline(m, name, name_span);
-            None
+        } else if let Some(stmts) = self.generative_body(m, name, name_span, effect, body) {
+            if let Some(r) = self.cached(m, name) {
+                Some(r)
+            } else if self.loaded.cache == Cache::Offline {
+                self.offline(m, name, name_span);
+                None
+            } else {
+                match self.eval_root(m, Root::Body(&stmts, name_span), &format!("`type {name}`")) {
+                    Some(Value::Type(generated)) => self.spell(m, name, name_span, &generated),
+                    _ => None,
+                }
+            }
         } else {
-            self.generative_body(m, name, name_span, effect, body)
+            None
         };
         self.adopt(m, id, name, name_span, generated);
     }
 
+    // The checked body, or `None` after a diagnostic
     fn generative_body(
         &mut self,
         m: usize,
@@ -132,7 +141,7 @@ impl Checker<'_> {
         name_span: Span,
         effect: &Effect,
         body: &[Stmt],
-    ) -> Option<Generated> {
+    ) -> Option<Vec<TirStmt>> {
         let mut cx = FnCx {
             ret: Type::TypeAst,
             ..FnCx::root(m, effect.clone())
@@ -145,13 +154,49 @@ impl Checker<'_> {
             self.report(m, "L012", name_span, summary);
         }
         let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
-        if !clean {
-            return None;
+        clean.then_some(stmts)
+    }
+
+    // A built `Type` as the declaration `name` in module `m` prints it: each type under `m`'s
+    // spellings, or `L079` at `span` for each named type `m` cannot see under its name
+    fn spell(
+        &mut self,
+        m: usize,
+        name: &str,
+        span: Span,
+        generated: &Generated<Type>,
+    ) -> Option<Generated> {
+        fn named(ty: &Type, out: &mut Vec<u32>) {
+            match ty {
+                Type::Nominal(id) if !out.contains(id) => out.push(*id),
+                Type::List(t) => named(t, out),
+                Type::Result(t, e) => {
+                    named(t, out);
+                    named(e, out);
+                }
+                _ => {}
+            }
         }
-        match self.eval_root(m, Root::Body(&stmts, name_span), &format!("`type {name}`"))? {
-            Value::Type(generated) => Some(generated.as_ref().clone()),
-            _ => None,
+        let mut ids = Vec::new();
+        for ty in generated.types() {
+            named(ty, &mut ids);
         }
+        let mut seen = true;
+        for id in ids {
+            let symbol = &self.symbols[id as usize];
+            let (tname, key) = (symbol.name.clone(), symbol.module.clone());
+            if self.lookup(m, &tname) == Some(Binding::Type(id)) {
+                continue;
+            }
+            seen = false;
+            let summary = format!(
+                "`type {name}` names `{tname}`, which {} cannot see",
+                self.path(m)
+            );
+            let help = format!("import {tname} from \"{key}\"");
+            self.report_help(m, "L079", span, summary, help);
+        }
+        seen.then(|| generated.map(|t| super::types::show(&self.symbols, t)))
     }
 
     // The expansion of `name` becomes a product or sum declaration that resolves like a
@@ -228,35 +273,39 @@ impl Checker<'_> {
             .map(|(name, ..)| self.cached(m, name))
             .collect();
         let all_cached = !provides.is_empty() && cached.iter().all(Option::is_some);
-        let expansions: Vec<Option<Generated>> = if all_cached {
-            cached
-        } else if !self.provider_effect(m, span, effect) {
-            vec![None; provides.len()]
-        } else if self.loaded.cache == Cache::Offline {
-            for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
-                if hit.is_none() {
-                    self.offline(m, name, *name_span);
-                }
-            }
-            cached
+        let steps = if self.provider_effect(m, span, effect) {
+            self.block_steps(m, effect, body)
         } else {
-            self.run_block(m, span, effect, body, provides.len())
+            None
+        };
+        let expansions: Vec<Option<Generated>> = match steps {
+            None => vec![None; provides.len()],
+            Some(_) if all_cached => cached,
+            Some(_) if self.loaded.cache == Cache::Offline => {
+                for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
+                    if hit.is_none() {
+                        self.offline(m, name, *name_span);
+                    }
+                }
+                cached
+            }
+            Some(steps) => {
+                let built = self.run_block(m, span, &steps, provides.len());
+                provides
+                    .iter()
+                    .zip(built)
+                    .map(|((name, name_span, _), g)| self.spell(m, name, *name_span, &g?))
+                    .collect()
+            }
         };
         for ((name, name_span, id), generated) in provides.into_iter().zip(expansions) {
             self.adopt(m, id, &name, name_span, generated);
         }
     }
 
-    // Checks the block's statements, then runs them in order; the expansion of each `provide`
-    // in source order, `None` for all of them after a diagnostic
-    fn run_block(
-        &mut self,
-        m: usize,
-        span: Span,
-        effect: &Effect,
-        body: &[Stmt],
-        n: usize,
-    ) -> Vec<Option<Generated>> {
+    // The block's statements, checked and split at each `provide`, or `None` after a
+    // diagnostic
+    fn block_steps(&mut self, m: usize, effect: &Effect, body: &[Stmt]) -> Option<Vec<Step>> {
         let mut cx = FnCx::root(m, effect.clone());
         let (mark, poison) = (self.diags.len(), self.hit_poison.replace(false));
         // Statements between `provide`s run as one body; nothing flows between steps but
@@ -275,12 +324,21 @@ impl Checker<'_> {
             }
         }
         let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
-        if !clean {
-            return vec![None; n];
-        }
+        clean.then_some(steps)
+    }
+
+    // Runs the checked steps in order; the built `Type` of each `provide` in source order,
+    // `None` for all of them after a failure
+    fn run_block(
+        &mut self,
+        m: usize,
+        span: Span,
+        steps: &[Step],
+        n: usize,
+    ) -> Vec<Option<Generated<Type>>> {
         let what = "the package `comptime` block";
         let mut out = Vec::new();
-        for step in &steps {
+        for step in steps {
             match step {
                 Step::Run(stmts) if stmts.is_empty() => {}
                 Step::Run(stmts) => {

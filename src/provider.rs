@@ -10,20 +10,49 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::ast::{Decl, Field, Span, TypeExpr, Variant};
 use crate::lex::Location;
+use crate::tir::Type;
 
-/// A comptime `Type`: one record or one sum. Each field type and payload is type text in the
-/// formatter's layout (docs/lingua1.md, Type text); names in it resolve at expansion.
+/// A comptime `Type`: one record or one sum. A builder's field types and payloads are
+/// resolved `TypeExpr`s; a cache entry's are type text in the formatter's layout, which is
+/// also what the checker prints a resolved one as when it adopts the declaration.
 // ponytail: no module `Type`, so `L073` waits for `schema` and `types_from_openapi`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Generated {
-    /// Each field's name and type text, in order.
-    Record(Vec<(String, String)>),
-    /// Each variant's name and payload type text, in order.
-    Sum(Vec<(String, Option<String>)>),
+pub enum Generated<T = String> {
+    /// Each field's name and type, in order.
+    Record(Vec<(String, T)>),
+    /// Each variant's name and payload type, in order.
+    Sum(Vec<(String, Option<T>)>),
+}
+
+impl<T> Generated<T> {
+    /// Every field type and payload, in order.
+    #[must_use]
+    pub fn types(&self) -> Vec<&T> {
+        match self {
+            Generated::Record(fields) => fields.iter().map(|(_, t)| t).collect(),
+            Generated::Sum(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).collect(),
+        }
+    }
+
+    /// The same declaration with each type mapped by `f`.
+    #[must_use]
+    pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Generated<U> {
+        match self {
+            Generated::Record(fields) => {
+                Generated::Record(fields.iter().map(|(n, t)| (n.clone(), f(t))).collect())
+            }
+            Generated::Sum(variants) => Generated::Sum(
+                variants
+                    .iter()
+                    .map(|(n, t)| (n.clone(), t.as_ref().map(&f)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 /// What a builder returns: the `Type`, or its `fail` message.
-pub type Built = Result<Generated, &'static str>;
+pub type Built<T = String> = Result<Generated<T>, &'static str>;
 
 /// Whether `text` is one Lingua `ident`: a raw ident that is not a keyword.
 #[must_use]
@@ -51,60 +80,60 @@ pub fn type_text(text: &str) -> Option<String> {
 ///
 /// # Errors
 /// `"no columns"`, `"bad column name"`, `"unknown sql type"`, or `"duplicate column"`.
-pub fn record_from_columns(columns: &[(String, String)]) -> Built {
+pub fn record_from_columns(columns: &[(String, String)]) -> Built<Type> {
     if columns.is_empty() {
         return Err("no columns");
     }
-    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut fields: Vec<(String, Type)> = Vec::new();
     for (name, sql_type) in columns {
         if !is_ident(name) {
             return Err("bad column name");
         }
         let ty = match sql_type.as_str() {
-            "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" => "Int",
-            "boolean" | "bool" => "Bool",
-            "text" | "varchar" | "character varying" | "bpchar" => "Text",
+            "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" => Type::Int,
+            "boolean" | "bool" => Type::Bool,
+            "text" | "varchar" | "character varying" | "bpchar" => Type::Text,
             _ => return Err("unknown sql type"),
         };
         if fields.iter().any(|(n, _)| n == name) {
             return Err("duplicate column");
         }
-        fields.push((name.clone(), ty.to_owned()));
+        fields.push((name.clone(), ty));
     }
     Ok(Generated::Record(fields))
 }
 
-/// `record_from_fields`: `(name, type_text)` pairs to one record, or the `fail` message.
+/// `record_from_fields`: `(name, type)` pairs to one record, or the `fail` message.
 ///
 /// # Errors
-/// `"no fields"`, `"bad field name"`, `"duplicate field"`, or `"bad field type"`.
-pub fn record_from_fields(fields: &[(String, String)]) -> Built {
+/// `"no fields"`, `"bad field name"`, or `"duplicate field"`.
+pub fn record_from_fields<T: Clone>(fields: &[(String, T)]) -> Built<T> {
     if fields.is_empty() {
         return Err("no fields");
     }
-    let mut out: Vec<(String, String)> = Vec::new();
-    for (name, text) in fields {
+    let mut out: Vec<(String, T)> = Vec::new();
+    for (name, ty) in fields {
         if !is_ident(name) {
             return Err("bad field name");
         }
         if out.iter().any(|(n, _)| n == name) {
             return Err("duplicate field");
         }
-        out.push((name.clone(), type_text(text).ok_or("bad field type")?));
+        out.push((name.clone(), ty.clone()));
     }
     Ok(Generated::Record(out))
 }
 
-/// `sum_from_variants`: `(name, payload)` pairs to one sum, or the `fail` message. An empty
+/// `sum_from_variants`: `(name, payload)` pairs to one sum, or the `fail` message. No
 /// payload is a zero-payload variant.
 ///
 /// # Errors
-/// `"no variants"`, `"bad variant name"`, `"duplicate variant"`, or `"bad payload type"`.
-pub fn sum_from_variants(variants: &[(String, String)]) -> Built {
+/// `"no variants"`, `"bad variant name"`, or `"duplicate variant"`.
+pub fn sum_from_variants<T: Clone>(variants: &[(String, Option<T>)]) -> Built<T> {
     if variants.is_empty() {
         return Err("no variants");
     }
-    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut out: Vec<(String, Option<T>)> = Vec::new();
     for (name, payload) in variants {
         if !is_ident(name) {
             return Err("bad variant name");
@@ -112,12 +141,7 @@ pub fn sum_from_variants(variants: &[(String, String)]) -> Built {
         if out.iter().any(|(n, _)| n == name) {
             return Err("duplicate variant");
         }
-        let payload = if payload.is_empty() {
-            None
-        } else {
-            Some(type_text(payload).ok_or("bad payload type")?)
-        };
-        out.push((name.clone(), payload));
+        out.push((name.clone(), payload.clone()));
     }
     Ok(Generated::Sum(out))
 }
@@ -237,15 +261,20 @@ pub fn read_cache(root: &Path, key: &str) -> HashMap<String, Generated> {
         .iter()
         .filter_map(|d| match d {
             Decl::Product { name, fields, .. } => {
-                let pairs: Vec<(String, String)> =
-                    fields.iter().map(|f| (f.name.clone(), ty(&f.ty))).collect();
+                let pairs = fields
+                    .iter()
+                    .map(|f| Some((f.name.clone(), type_text(&ty(&f.ty))?)))
+                    .collect::<Option<Vec<_>>>()?;
                 Some((name.clone(), record_from_fields(&pairs).ok()?))
             }
             Decl::Sum { name, variants, .. } => {
-                let pairs: Vec<(String, String)> = variants
+                let pairs = variants
                     .iter()
-                    .map(|v| (v.name.clone(), v.payload.as_ref().map_or_default(ty)))
-                    .collect();
+                    .map(|v| match &v.payload {
+                        Some(t) => Some((v.name.clone(), Some(type_text(&ty(t))?))),
+                        None => Some((v.name.clone(), None)),
+                    })
+                    .collect::<Option<Vec<_>>>()?;
                 Some((name.clone(), sum_from_variants(&pairs).ok()?))
             }
             _ => None,
@@ -323,6 +352,10 @@ mod tests {
             .collect()
     }
 
+    fn shown(record: &Generated<Type>) -> Generated {
+        record.map(|t| crate::check::types::show(&[], t))
+    }
+
     #[test]
     fn the_orders_column_fixture_expands_exactly() {
         let record = record_from_columns(&cols(&[
@@ -332,7 +365,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(
-            print("OrderRow", &record),
+            print("OrderRow", &shown(&record)),
             "type OrderRow\n  id: Int\n  name: Text\n  active: Bool\nend type OrderRow\n"
         );
     }
@@ -345,13 +378,13 @@ mod tests {
             Err(e) => Err(e),
         };
         for (sql, ty) in [
-            ("smallint", "Int"),
-            ("int8", "Int"),
-            ("bool", "Bool"),
-            ("character varying", "Text"),
-            ("bpchar", "Text"),
+            ("smallint", Type::Int),
+            ("int8", Type::Int),
+            ("bool", Type::Bool),
+            ("character varying", Type::Text),
+            ("bpchar", Type::Text),
         ] {
-            assert_eq!(types(sql).as_deref(), Ok(ty), "{sql}");
+            assert_eq!(types(sql), Ok(ty), "{sql}");
         }
         assert_eq!(types("int"), Err("unknown sql type"));
         assert_eq!(record_from_columns(&[]), Err("no columns"));
@@ -372,9 +405,17 @@ mod tests {
         cols(pairs)
     }
 
+    // Variants with an empty payload as no payload
+    fn payloads(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        pairs
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (!b.is_empty()).then(|| (*b).to_owned())))
+            .collect()
+    }
+
     #[test]
     fn the_promo_and_offer_fixtures_expand_exactly() {
-        let promo = sum_from_variants(&texts(&[
+        let promo = sum_from_variants(&payloads(&[
             ("NoPromo", ""),
             ("PercentOff", "Int in 1 through 100"),
             ("AmountOff", "Cents"),
@@ -416,12 +457,19 @@ mod tests {
                 "Int at least max(a: 1, b: 2)",
             ),
         ] {
-            let record = record_from_fields(&texts(&[("x", text)])).unwrap();
-            assert_eq!(
-                record,
-                Generated::Record(texts(&[("x", printed)])),
-                "{text}"
-            );
+            assert_eq!(type_text(text).as_deref(), Some(printed), "{text}");
+        }
+        for bad in [
+            "",
+            "Int Int",
+            "1",
+            "Int in 1",
+            "List<Int",
+            "Int\nText",
+            "\"Int\"",
+            "Int,",
+        ] {
+            assert_eq!(type_text(bad), None, "{bad:?}");
         }
     }
 
@@ -436,23 +484,11 @@ mod tests {
             fields(&[("a", "Int"), ("a", "Text")]),
             Err("duplicate field")
         );
-        for bad in [
-            "",
-            "Int Int",
-            "1",
-            "Int in 1",
-            "List<Int",
-            "Int\nText",
-            "\"Int\"",
-            "Int,",
-        ] {
-            assert_eq!(fields(&[("a", bad)]), Err("bad field type"), "{bad:?}");
-        }
     }
 
     #[test]
     fn sum_from_variants_rejects() {
-        let variants = |pairs: &[(&str, &str)]| sum_from_variants(&texts(pairs));
+        let variants = |pairs: &[(&str, &str)]| sum_from_variants(&payloads(pairs));
         assert_eq!(variants(&[]), Err("no variants"));
         for bad in ["Ok", "end", "1x", "_", "A-B", ""] {
             assert_eq!(variants(&[(bad, "")]), Err("bad variant name"), "{bad}");
@@ -461,9 +497,6 @@ mod tests {
             variants(&[("A", ""), ("A", "Int")]),
             Err("duplicate variant")
         );
-        for bad in ["Int Int", "1", "in", "List<Int"] {
-            assert_eq!(variants(&[("A", bad)]), Err("bad payload type"), "{bad:?}");
-        }
         assert_eq!(
             variants(&[("A", ""), ("B", "List<Int>")]),
             Ok(Generated::Sum(vec![

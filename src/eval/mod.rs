@@ -53,7 +53,7 @@ pub(crate) enum Value {
     Record(SymbolId, Rc<[Value]>),
     Variant(SymbolId, Option<Rc<Value>>),
     /// A comptime `Type`.
-    Type(Rc<crate::provider::Generated>),
+    Type(Rc<crate::provider::Generated<Type>>),
     /// A comptime `TypeExpr`, its names resolved to symbols where it was written.
     TypeExpr(Rc<Type>),
     /// A comptime `Expr`: a quoted tree, `unquote` already applied.
@@ -501,24 +501,50 @@ impl<'a> Machine<'a> {
     }
 
     // `record_from_columns`, `record_from_fields`, or `sum_from_variants` of `items`, a list
-    // of a two-text prelude product; a bad list is the prelude's `fail`
-    fn build_type(
-        &self,
-        span: Span,
-        items: &[Value],
-        build: fn(&[(String, String)]) -> crate::provider::Built,
-    ) -> Eval<Value> {
+    // of a prelude product whose first field is a name; a bad list is the prelude's `fail`
+    fn build_type(&self, span: Span, id: SymbolId, items: &[Value]) -> Eval<Value> {
         let pairs = items
             .iter()
             .map(|c| match c {
                 Value::Record(_, f) => match &f[..] {
-                    [Value::Text(a), Value::Text(b)] => Ok((a.to_string(), b.to_string())),
-                    _ => Err(internal("a builder item without two texts")),
+                    [Value::Text(a), b] => Ok((a.to_string(), b)),
+                    _ => Err(internal("a builder item without a name")),
                 },
                 v => Err(internal(&format!("expected a builder item, found {v:?}"))),
             })
             .collect::<Eval<Vec<_>>>()?;
-        build(&pairs)
+        let ty = |v: &Value| match v {
+            Value::TypeExpr(t) => Ok(t.as_ref().clone()),
+            v => Err(internal(&format!("expected a `TypeExpr`, found {v:?}"))),
+        };
+        let built = match id {
+            prelude::RECORD_FROM_COLUMNS => {
+                let columns = pairs
+                    .into_iter()
+                    .map(|(n, v)| match v {
+                        Value::Text(t) => Ok((n, t.to_string())),
+                        v => Err(internal(&format!("expected a sql type, found {v:?}"))),
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::record_from_columns(&columns)
+            }
+            prelude::RECORD_FROM_FIELDS => {
+                let fields = pairs
+                    .into_iter()
+                    .map(|(n, v)| Ok((n, ty(v)?)))
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::record_from_fields(&fields)
+            }
+            _ => {
+                // A `Nothing` payload is a zero-payload variant
+                let variants = pairs
+                    .into_iter()
+                    .map(|(n, v)| Ok((n, Some(ty(v)?).filter(|t| *t != Type::Nothing))))
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::sum_from_variants(&variants)
+            }
+        };
+        built
             .map(|r| Value::Type(Rc::new(r)))
             .map_err(|message| Stop::Exception {
                 message: message.to_owned(),
@@ -606,15 +632,9 @@ impl<'a> Machine<'a> {
             prelude::LENGTH => Ok(Value::Int(
                 i64::try_from(list(arg(0)?)?.len()).unwrap_or(i64::MAX),
             )),
-            prelude::RECORD_FROM_COLUMNS => {
-                self.build_type(span, &list(arg(0)?)?, crate::provider::record_from_columns)
-            }
-            prelude::RECORD_FROM_FIELDS => {
-                self.build_type(span, &list(arg(0)?)?, crate::provider::record_from_fields)
-            }
-            prelude::SUM_FROM_VARIANTS => {
-                self.build_type(span, &list(arg(0)?)?, crate::provider::sum_from_variants)
-            }
+            prelude::RECORD_FROM_COLUMNS
+            | prelude::RECORD_FROM_FIELDS
+            | prelude::SUM_FROM_VARIANTS => self.build_type(span, id, &list(arg(0)?)?),
             _ => self.call_fn(span, id, args),
         }
     }

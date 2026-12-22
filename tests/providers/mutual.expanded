@@ -1,0 +1,10 @@
+type Promo
+  NoPromo
+  AmountOff(Cents)
+  Bundle(List<Offer>)
+end type Promo
+
+type Offer
+  price: Cents
+  promo: Promo
+end type Offer

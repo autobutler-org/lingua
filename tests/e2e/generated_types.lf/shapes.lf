@@ -21,9 +21,9 @@ type Promo
   pure
   comptime
     return sum_from_variants([
-      SumVariant(name: "NoPromo", payload: ""),
-      SumVariant(name: "PercentOff", payload: "Int in 1 through 100"),
-      SumVariant(name: "AmountOff", payload: "Cents"),
+      SumVariant(name: "NoPromo", payload: Nothing),
+      SumVariant(name: "PercentOff", payload: type(Int in 1 through 100)),
+      SumVariant(name: "AmountOff", payload: Cents),
     ])
   end
 end type Promo
@@ -32,10 +32,10 @@ type Offer
   pure
   comptime
     return record_from_fields([
-      RecordField(name: "id", type_text: "Int"),
-      RecordField(name: "price", type_text: "Cents"),
-      RecordField(name: "quantity", type_text: "Int in 1 through 100"),
-      RecordField(name: "promo", type_text: "Promo"),
+      RecordField(name: "id", field_type: Int),
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "quantity", field_type: type(Int in 1 through 100)),
+      RecordField(name: "promo", field_type: Promo),
     ])
   end
 end type Offer

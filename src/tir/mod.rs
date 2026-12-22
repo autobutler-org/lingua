@@ -276,7 +276,7 @@ pub enum TirKind {
     CatalogColumns(Box<TirExpr>),
     /// A folded `Type` (a generated record or sum). Comptime only; never in the runtime
     /// residue.
-    TypeValue(crate::provider::Generated),
+    TypeValue(crate::provider::Generated<Type>),
     /// A `TypeExpr`: a type written as a value, its names resolved. Comptime only; never in
     /// the runtime residue.
     TypeExpr(Type),
@@ -352,7 +352,7 @@ pub mod prelude {
     /// `SumVariant`'s `name` and `payload`.
     pub const SUM_VARIANT_FIELD: SymbolId = 28;
     pub const RECORD_FIELD: SymbolId = 30;
-    /// `RecordField`'s `name` and `type_text`.
+    /// `RecordField`'s `name` and `field_type`.
     pub const RECORD_FIELD_FIELD: SymbolId = 31;
     /// Comptime only: its result is a `Type`.
     pub const RECORD_FROM_FIELDS: SymbolId = 33;
@@ -480,14 +480,14 @@ pub mod prelude {
                 Type::Nominal(SUM_VARIANT),
             ),
             field("name", SUM_VARIANT, 0, Type::Text),
-            field("payload", SUM_VARIANT, 1, Type::Text),
+            field("payload", SUM_VARIANT, 1, Type::TypeExprAst),
             symbol(
                 "RecordField",
                 SymbolKind::Type(TypeKind::Product),
                 Type::Nominal(RECORD_FIELD),
             ),
             field("name", RECORD_FIELD, 0, Type::Text),
-            field("type_text", RECORD_FIELD, 1, Type::Text),
+            field("field_type", RECORD_FIELD, 1, Type::TypeExprAst),
             Symbol {
                 ty: Type::TypeAst,
                 ..function("record_from_fields")
@@ -543,7 +543,7 @@ pub mod prelude {
                     "SumVariant",
                     "payload",
                     "RecordField",
-                    "type_text",
+                    "field_type",
                     "record_from_fields",
                     "sum_from_variants"
                 ]
