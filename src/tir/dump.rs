@@ -308,6 +308,29 @@ impl Names<'_> {
         )
     }
 
+    fn generated(&self, generated: &Generated<Type>) -> Sexpr {
+        match generated {
+            Generated::Record(fields) => node(
+                "record",
+                fields
+                    .iter()
+                    .map(|(name, ty)| node("field", [string(name), self.ty(ty)])),
+            ),
+            Generated::Sum(variants) => node(
+                "sum",
+                variants.iter().map(|(name, payload)| {
+                    node(
+                        "variant",
+                        [
+                            string(name),
+                            payload.as_ref().map_or_else(|| atom("nil"), |t| self.ty(t)),
+                        ],
+                    )
+                }),
+            ),
+        }
+    }
+
     fn kind(&self, expr: &TirExpr) -> (&'static str, Vec<Sexpr>) {
         match &expr.kind {
             TirKind::Int(value) => ("int", vec![integer(*value)]),
@@ -361,7 +384,7 @@ impl Names<'_> {
             TirKind::ClockNow => ("clock-now", vec![]),
             TirKind::FsRead(path) => ("fs-read", vec![self.expr(path)]),
             TirKind::CatalogColumns(table) => ("catalog-columns", vec![self.expr(table)]),
-            TirKind::TypeValue(generated) => ("type-value", vec![generated_sexpr(generated)]),
+            TirKind::TypeValue(generated) => ("type-value", vec![self.generated(generated)]),
             TirKind::TypeExpr(ty) => ("type-expr", vec![self.ty(ty)]),
             TirKind::TypeList(elem) => ("type-list", vec![self.expr(elem)]),
             TirKind::TypeResult(ok, err) => ("type-result", vec![self.expr(ok), self.expr(err)]),
@@ -441,29 +464,6 @@ impl Names<'_> {
                 node("newtype", children)
             }
         }
-    }
-}
-
-fn generated_sexpr(generated: &Generated) -> Sexpr {
-    match generated {
-        Generated::Record(fields) => node(
-            "record",
-            fields
-                .iter()
-                .map(|(name, ty)| node("field", [string(name), string(ty)])),
-        ),
-        Generated::Sum(variants) => node(
-            "sum",
-            variants.iter().map(|(name, payload)| {
-                node(
-                    "variant",
-                    [
-                        string(name),
-                        payload.as_deref().map_or_else(|| atom("nil"), string),
-                    ],
-                )
-            }),
-        ),
     }
 }
 

@@ -102,6 +102,45 @@ fn expand_prints_the_promo_and_offer_fixtures_and_their_cache() {
     assert_eq!(stdout(&output), residue);
 }
 
+#[test]
+fn generated_types_may_name_each_other() {
+    let dir = workdir("mutual", &["money.lf", "mutual.lf"]);
+    let output = lingua(&dir, &["expand", "mutual.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "import Cents from \"money\"\n\n{}",
+            fixture("mutual.expanded")
+        )
+    );
+    assert_eq!(
+        cache(&dir, "mutual").as_deref(),
+        Some(&*fixture("mutual.expanded"))
+    );
+}
+
+#[test]
+fn a_helper_built_type_the_module_cannot_see_is_l079() {
+    let dir = workdir("helper", &["money.lf", "promos.lf", "shop.lf"]);
+    let output = lingua(&dir, &["check", "shop.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "L079: `type Promo` names `Cents`, which shop.lf cannot see\n  --> shop.lf:3:6\n   |\n 3 | type Promo\n   |      ^^^^^\n   |\n   = help: import Cents from \"money\"\n"
+    );
+    assert_eq!(cache(&dir, "shop"), None);
+    // With the import added, `Promo` expands to `NoPromo` and `AmountOff(Cents)`
+    let shop = format!("import Cents from \"money\"\n{}", fixture("shop.lf"));
+    std::fs::write(dir.join("shop.lf"), shop).unwrap();
+    let output = lingua(&dir, &["expand", "shop.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        cache(&dir, "shop").as_deref(),
+        Some("type Promo\n  NoPromo\n  AmountOff(Cents)\nend type Promo\n")
+    );
+}
+
 // What a cache hit stands for: the body's result, here a different record than the body
 // builds, so a hit is visible
 const EDITED: &str = "type OrderRow\n  id: Int\n  note: Text\nend type OrderRow\n";

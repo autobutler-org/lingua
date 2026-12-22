@@ -1,0 +1,11 @@
+import amount_off from "promos"
+
+type Promo
+  pure
+  comptime
+    return sum_from_variants([
+      SumVariant(name: "NoPromo", payload: Nothing),
+      amount_off("AmountOff"),
+    ])
+  end
+end type Promo

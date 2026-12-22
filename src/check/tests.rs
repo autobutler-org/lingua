@@ -1126,12 +1126,29 @@ fn built(name: &str, builder: &str, items: &str) -> String {
     )
 }
 
-fn variant(name: &str, payload: &str) -> String {
-    format!("SumVariant(name: \"{name}\", payload: \"{payload}\")")
+// `t` as a `TypeExpr` value: `Nothing` for no payload, a bare name, or `type(...)`
+fn type_value(t: &str) -> String {
+    if t.is_empty() {
+        "Nothing".into()
+    } else if t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        t.into()
+    } else {
+        format!("type({t})")
+    }
 }
 
-fn field(name: &str, type_text: &str) -> String {
-    format!("RecordField(name: \"{name}\", type_text: \"{type_text}\")")
+fn variant(name: &str, payload: &str) -> String {
+    format!(
+        "SumVariant(name: \"{name}\", payload: {})",
+        type_value(payload)
+    )
+}
+
+fn field(name: &str, ty: &str) -> String {
+    format!(
+        "RecordField(name: \"{name}\", field_type: {})",
+        type_value(ty)
+    )
 }
 
 fn promo() -> String {
@@ -1191,11 +1208,6 @@ fn the_builders_fail_with_l058_and_the_spec_messages() {
             format!("{}, {}", variant("A", ""), variant("A", "Int")),
             "duplicate variant",
         ),
-        (
-            "sum_from_variants",
-            variant("A", "Int Int"),
-            "bad payload type",
-        ),
         ("record_from_fields", String::new(), "no fields"),
         ("record_from_fields", field("end", "Int"), "bad field name"),
         (
@@ -1203,8 +1215,6 @@ fn the_builders_fail_with_l058_and_the_spec_messages() {
             format!("{}, {}", field("a", "Int"), field("a", "Text")),
             "duplicate field",
         ),
-        ("record_from_fields", field("a", ""), "bad field type"),
-        ("record_from_fields", field("a", "List<"), "bad field type"),
     ];
     for (builder, items, message) in cases {
         let root = package(&[("m.lf", &built("T", builder, &items))]);
@@ -1240,27 +1250,40 @@ fn at_the_generated_name(source: &str, code: &str) {
     assert!(text.contains("m.lf:1:6\n"), "{text}");
 }
 
+// The one diagnostic of `source`, which must point at the builder argument on line 4
+#[track_caller]
+fn at_the_argument(source: &str, code: &str) {
+    let root = package(&[("m.lf", source)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(
+        d.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [code],
+        "{source}"
+    );
+    let text = d[0].to_string();
+    assert!(text.contains("m.lf:4:"), "{text}");
+}
+
 #[test]
-fn type_text_resolves_in_the_module_at_the_generated_name() {
-    // The code of the same text in a written field. A file-level bound has no runtime
-    // local, so a bound that does not fold is `L025` or `L076` here, not `L060`
-    let rest = "fn f() -> Int\n  pure\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n\nfn now() -> Int\n  reads clock\n  example \"e\"\n    clock: [1]\n    -> 1\n  end\n\n  let t = clock.now()\n  return t\nend fn now\n";
+fn a_builder_argument_resolves_where_it_is_written() {
+    // The code of the same type in a written field, at the argument, before the body runs
+    let rest = "fn f() -> Int\n  pure\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n";
     for (text, code) in [
         ("Centz", "L011"),
         ("List<Centz>", "L011"),
-        ("f", "L020"),
-        ("Int at least now()", "L025"),
         ("Int in 1 through 1 / 0", "L076"),
+        ("Int in 5 through 1", "L024"),
+        ("List<Int, Int>", "L028"),
     ] {
         rejects(&format!("type T\n  x: {text}\nend type T\n\n{rest}"), code);
-        at_the_generated_name(
+        at_the_argument(
             &format!(
                 "{}{rest}",
                 built("T", "record_from_fields", &field("x", text))
             ),
             code,
         );
-        at_the_generated_name(
+        at_the_argument(
             &format!(
                 "{}{rest}",
                 built("T", "sum_from_variants", &variant("X", text))
@@ -1268,6 +1291,15 @@ fn type_text_resolves_in_the_module_at_the_generated_name() {
             code,
         );
     }
+    // A string where a `TypeExpr` is expected says to write the type itself
+    at_the_argument(
+        &built(
+            "T",
+            "sum_from_variants",
+            "SumVariant(name: \"A\", payload: \"Int\")",
+        ),
+        "L020",
+    );
     // A bound folds in the module: consts, functions
     accepts(&format!(
         "const top = 9\n\n{}",
@@ -1277,6 +1309,72 @@ fn type_text_resolves_in_the_module_at_the_generated_name() {
             &field("x", "Int in 1 through top + 1")
         )
     ));
+}
+
+#[test]
+fn a_generative_body_is_checked_on_a_cache_hit() {
+    let source = built("T", "sum_from_variants", &variant("A", "Centz"));
+    let root = package(&[("m.lf", &source)]);
+    std::fs::create_dir_all(root.join("provided")).unwrap();
+    std::fs::write(root.join("provided/m.lf"), "type T\n  A(Int)\nend type T\n").unwrap();
+    for cache in [super::Cache::Default, super::Cache::Offline] {
+        assert_eq!(check_with(&root, cache), ["L011"], "{cache:?}");
+    }
+}
+
+// `promos.lf` from docs/types-as-values.md: a helper that builds variants and fields
+const PROMOS: &str = "import Cents from \"money\"\n\nfn amount_off(name: Text) -> SumVariant\n  pure\n  example \"pays in cents\"\n    name: \"AmountOff\"\n    -> SumVariant(name: \"AmountOff\", payload: Cents)\n  end\n\n  return SumVariant(name: name, payload: Cents)\nend fn amount_off\n\nfn list_field(name: Text, element: TypeExpr) -> RecordField\n  pure\n  example \"a list of ints\"\n    name: \"lines\"\n    element: Int\n    -> RecordField(name: \"lines\", field_type: type(List<Int>))\n  end\n\n  return RecordField(name: name, field_type: type(List<unquote(element)>))\nend fn list_field\n";
+
+fn shop(imports: &str) -> String {
+    format!(
+        "{imports}\ntype Promo\n  pure\n  comptime\n    return sum_from_variants([\n      SumVariant(name: \"NoPromo\", payload: Nothing),\n      amount_off(\"AmountOff\"),\n    ])\n  end\nend type Promo\n"
+    )
+}
+
+#[test]
+fn l079_a_generated_declaration_names_a_type_its_module_cannot_see() {
+    let root = package(&[
+        ("money.lf", CENTS),
+        ("promos.lf", PROMOS),
+        ("shop.lf", &shop("import amount_off from \"promos\"\n")),
+    ]);
+    let d = diagnostics(check(std::slice::from_ref(&root), &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L079"]);
+    let text = d[0].to_string();
+    assert!(
+        text.starts_with(
+            "L079: `type Promo` names `Cents`, which shop.lf cannot see\n  --> shop.lf:3:6\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("= help: import Cents from \"money\"\n"),
+        "{text}"
+    );
+    assert_eq!(cache_of(&root, "shop"), None);
+    // With the import, it expands under the module's spelling
+    let imports = "import Cents from \"money\"\nimport amount_off from \"promos\"\n";
+    std::fs::write(root.join("shop.lf"), shop(imports)).unwrap();
+    assert_eq!(check_with(&root, super::Cache::Default), Vec::<&str>::new());
+    assert_eq!(
+        cache_of(&root, "shop").as_deref(),
+        Some("type Promo\n  NoPromo\n  AmountOff(Cents)\nend type Promo\n")
+    );
+    // A name bound to a different type in the module is `L079` too
+    let own = "import amount_off from \"promos\"\n\ntype Cents = Int at least 5\n";
+    std::fs::write(root.join("shop.lf"), shop(own)).unwrap();
+    assert_eq!(check_with(&root, super::Cache::Refresh), ["L079"]);
+    // A helper's `type(List<unquote(element)>)` keeps the caller's element
+    std::fs::write(
+        root.join("shop.lf"),
+        "import list_field from \"promos\"\n\ntype Line\n  n: Int\nend type Line\n\ntype Order\n  pure\n  comptime\n    return record_from_fields([list_field(\"lines\", Line)])\n  end\nend type Order\n",
+    )
+    .unwrap();
+    assert_eq!(check_with(&root, super::Cache::Refresh), Vec::<&str>::new());
+    assert_eq!(
+        cache_of(&root, "shop").as_deref(),
+        Some("type Order\n  lines: List<Line>\nend type Order\n")
+    );
 }
 
 #[test]
@@ -1340,11 +1438,12 @@ fn the_builders_are_comptime_only() {
         )),
         "L063",
     );
-    // `SumVariant` and `RecordField` have two `Text` fields, so construction is named
-    rejects(
-        &built("T", "sum_from_variants", "SumVariant(\"A\", \"\")"),
-        "L021",
-    );
+    // Each product's two fields have distinct types, so positional construction is legal
+    accepts(&built(
+        "T",
+        "sum_from_variants",
+        "SumVariant(\"A\", Nothing), SumVariant(\"B\", Int)",
+    ));
 }
 
 // ---- macros: `quote`, `unquote`, and the splice
@@ -1786,7 +1885,7 @@ fn sum_variant_and_record_field_are_comptime_values() {
     ));
     // A parameter in a function that returns one is comptime too
     accepts(
-        "fn rename(v: SumVariant) -> SumVariant\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: \"\")\n    -> SumVariant(name: \"A\", payload: \"\")\n  end\n\n  return v\nend fn rename\n",
+        "fn rename(v: SumVariant) -> SumVariant\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: Nothing)\n    -> SumVariant(name: \"A\", payload: Nothing)\n  end\n\n  return v\nend fn rename\n",
     );
 }
 
@@ -1825,7 +1924,7 @@ fn l063_sum_variant_and_record_field_are_comptime_only() {
     rejects(&main(&format!("  let t = comptime {v}")), "L063");
     // As a runtime type: a parameter, a field, a payload, a `let` annotation
     rejects(
-        "fn f(v: SumVariant) -> Int\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: \"\")\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+        "fn f(v: SumVariant) -> Int\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: Nothing)\n    -> 1\n  end\n\n  return 1\nend fn f\n",
         "L063",
     );
     rejects("type R\n  f: RecordField\nend type R\n", "L063");

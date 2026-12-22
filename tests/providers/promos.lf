@@ -1,0 +1,22 @@
+import Cents from "money"
+
+fn amount_off(name: Text) -> SumVariant
+  pure
+  example "pays in cents"
+    name: "AmountOff"
+    -> SumVariant(name: "AmountOff", payload: Cents)
+  end
+
+  return SumVariant(name: name, payload: Cents)
+end fn amount_off
+
+fn list_field(name: Text, element: TypeExpr) -> RecordField
+  pure
+  example "a list of ints"
+    name: "lines"
+    element: Int
+    -> RecordField(name: "lines", field_type: type(List<Int>))
+  end
+
+  return RecordField(name: name, field_type: type(List<unquote(element)>))
+end fn list_field

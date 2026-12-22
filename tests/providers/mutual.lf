@@ -1,0 +1,22 @@
+import Cents from "money"
+
+type Promo
+  pure
+  comptime
+    return sum_from_variants([
+      SumVariant(name: "NoPromo", payload: Nothing),
+      SumVariant(name: "AmountOff", payload: Cents),
+      SumVariant(name: "Bundle", payload: type(List<Offer>)),
+    ])
+  end
+end type Promo
+
+type Offer
+  pure
+  comptime
+    return record_from_fields([
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "promo", field_type: Promo),
+    ])
+  end
+end type Offer

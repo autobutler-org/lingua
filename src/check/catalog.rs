@@ -184,6 +184,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L078",
         "The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main`",
     ),
+    (
+        "L079",
+        "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
