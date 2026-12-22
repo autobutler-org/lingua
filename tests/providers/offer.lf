@@ -1,0 +1,12 @@
+import Cents from "money"
+
+type Offer
+  reads fs
+  comptime
+    const cap = fs.read("max_quantity.txt") or fail "limits unavailable"
+    return record_from_fields([
+      RecordField(name: "price", field_type: Cents),
+      RecordField(name: "quantity", field_type: type_from_text("Int in 1 through {trim(cap)}")),
+    ])
+  end
+end type Offer

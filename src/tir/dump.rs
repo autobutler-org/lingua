@@ -449,6 +449,7 @@ impl Names<'_> {
             Type::ExprAst => atom("expr-ast"),
             Type::TypeAst => atom("type-ast"),
             Type::TypeExprAst => atom("type-expr-ast"),
+            Type::Pending(text) => node("pending", [string(text)]),
         }
     }
 

@@ -9,29 +9,29 @@
       (variant "Dot" "Shape" 2 nil))
     (functions
       (fn "area"
-        (params (param "shape#46" (nominal "Shape")))
+        (params (param "shape#47" (nominal "Shape")))
         int
         pure
         (examples
           (example "square" function
             (inputs
-              (input "shape#46"
+              (input "shape#47"
                 (variant "Square" (int 3 : int) : (nominal "Shape"))))
             (value (int 9 : int)))
           (example "rect" function
             (inputs
-              (input "shape#46"
+              (input "shape#47"
                 (variant "Rect"
                   (record "Dims" (int 2 : int) (int 5 : int) : (nominal "Dims"))
                   :
                   (nominal "Shape"))))
             (value (int 10 : int)))
           (example "dot" function
-            (inputs (input "shape#46" (variant "Dot" : (nominal "Shape"))))
+            (inputs (input "shape#47" (variant "Dot" : (nominal "Shape"))))
             (value (int 0 : int))))
         (statements
           (match
-            (local "shape#46" : (nominal "Shape"))
+            (local "shape#47" : (nominal "Shape"))
             (arms
               (arm
                 (variant "Square" (bind "side"))
@@ -63,14 +63,14 @@
               (variant "Dot" : (nominal "Shape"))
               :
               (list (nominal "Shape"))))
-          (for-list "shape#50"
+          (for-list "shape#51"
             (local "shapes" : (list (nominal "Shape")))
             (statements
               (expr
                 (log
                   (concat
                     (text "area " : text)
-                    (call "area" (local "shape#50" : (nominal "Shape")) : int)
+                    (call "area" (local "shape#51" : (nominal "Shape")) : int)
                     :
                     text)
                   :

@@ -121,7 +121,7 @@ pub(super) enum Item {
     Splice(SymbolId),
 }
 
-const COMPTIME_PRELUDE: [&str; 24] = [
+const COMPTIME_PRELUDE: [&str; 25] = [
     "Expr",
     "Type",
     "TypeExpr",
@@ -141,6 +141,7 @@ const COMPTIME_PRELUDE: [&str; 24] = [
     "record_from_columns",
     "record_from_fields",
     "sum_from_variants",
+    "type_from_text",
     "DbMetaError",
     "NotConfigured",
     "DbUnavailable",
@@ -186,6 +187,7 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "record_from_columns" => Binding::PreludeFn(prelude::RECORD_FROM_COLUMNS),
                     "record_from_fields" => Binding::PreludeFn(prelude::RECORD_FROM_FIELDS),
                     "sum_from_variants" => Binding::PreludeFn(prelude::SUM_FROM_VARIANTS),
+                    "type_from_text" => Binding::PreludeFn(prelude::TYPE_FROM_TEXT),
                     _ => Binding::Comptime,
                 };
                 (*n, binding)

@@ -24,17 +24,17 @@
         pure
         (examples)
         (statements
-          (let "id#44" (text "c-42" : (nominal "CustomerId")))
+          (let "id#45" (text "c-42" : (nominal "CustomerId")))
           (expr
             (log
-              (call "greet" (local "id#44" : (nominal "CustomerId")) : text)
+              (call "greet" (local "id#45" : (nominal "CustomerId")) : text)
               :
               nothing))
           (expr
             (log
               (concat
                 (text "id is " : text)
-                (local "id#44" : (nominal "CustomerId"))
+                (local "id#45" : (nominal "CustomerId"))
                 :
                 text)
               :
@@ -68,7 +68,7 @@
               (call "greet" (text "literal" : (nominal "CustomerId")) : text)
               :
               nothing))
-          (let "plain" (local "id#44" : (nominal "CustomerId")))
+          (let "plain" (local "id#45" : (nominal "CustomerId")))
           (expr
             (log
               (concat (text "eliminated " : text) (local "plain" : text) : text)

@@ -332,7 +332,7 @@ type Offer
 end type Offer
 ```
 
-With `max_quantity.txt` holding `100`, `Offer` expands to the `price: Cents` and `quantity: Int in 1 through 100` fields. A file holding `lots` makes `type_from_text` fail with `"bad type text"`: `L058` at the call. Text naming an unknown type, such as `"Cnets"`, is `L011` at `Offer`, as type text is today.
+With `max_quantity.txt` holding `100`, `Offer` expands to the `price: Cents` and `quantity: Int in 1 through 100` fields. A file holding `100 crates` makes `type_from_text` fail with `"bad type text"`: `L058` at the call. A file holding `lots` parses, as a bound naming `lots`, and is `L011` at `Offer`. Text naming an unknown type, such as `"Cnets"`, is `L011` at `Offer`, as type text is today.
 
 **Comptime only.** In a runtime function:
 
@@ -396,4 +396,4 @@ Each step is one child issue and one PR, test first.
 3. **`type(...)` and the `unquote` atom.** Done in #100. Parser, AST, `.ast` head, unparse and `lingua fmt` round trip, `L066` for a misplaced atom, `L020` for a bound on one. Checker folds bounds at the use site.
 4. **Comptime-only results.** Done in #105. Extend `runtime_type` and the comptime-context rule to `TypeExpr`, `SumVariant`, `RecordField`, and functions that return them. Widen `L063` text.
 5. **Builders take values.** Done in #106. `SumVariant.payload` and `RecordField.field_type` become `TypeExpr`, `Nothing` is no payload, the adopted declaration prints in the declaring module's spellings, `L079` with help. Typecheck generative bodies on a cache hit. Migrate `tests/providers/promo.lf` and add the mutual-reference and helper-module fixtures. `promo.expanded` must not change.
-6. **`type_from_text`.** Pending values, `"bad type text"`, resolution at expansion with the #46 codes at the generated name.
+6. **`type_from_text`.** Done in #107. Pending values, `"bad type text"`, resolution at expansion with the #46 codes at the generated name.

@@ -2147,3 +2147,116 @@ fn the_tir_dump_and_expand_print_a_type_quote() {
         assert!(text.contains(want), "{want}\n{text}");
     }
 }
+
+// ---- `type_from_text`: pending `TypeExpr` values
+
+// A function that returns `type_from_text(s)`, with one example of `s` and its result
+fn from_text(s: &str, expected: &str) -> String {
+    format!(
+        "fn from_text(s: Text) -> TypeExpr\n  pure\n  example \"e\"\n    s: {s}\n    -> {expected}\n  end\n\n  return type_from_text(s)\nend fn from_text\n\n"
+    )
+}
+
+#[test]
+fn type_from_text_is_a_pending_type_expr_compared_by_text() {
+    // Two pending values are equal when their formatted text is
+    accepts(&from_text(
+        "\"Int in 1 through  100\"",
+        "type_from_text(\"Int in 1 through 100\")",
+    ));
+    // A pending value never equals a resolved one
+    rejects(&from_text("\"Int\"", "Int"), "L043");
+    rejects(&from_text("\"Int\"", "type_from_text(\"Text\")"), "L043");
+    // Text that is not exactly one `type-expr` fails
+    for bad in [
+        "\"\"",
+        "\"Int Int\"",
+        "\"List<\"",
+        "\"Int in 1 through 100 crates\"",
+    ] {
+        accepts(&from_text(bad, "exception \"bad type text\""));
+    }
+    // It is comptime only, as every `TypeExpr` is
+    rejects(&main("  let t = type_from_text(\"Int\")"), "L063");
+}
+
+#[test]
+fn a_pending_value_resolves_where_the_type_is_generated() {
+    let offer = "import Cents from \"money\"\n\ntype Offer\n  reads fs\n  comptime\n    const cap = fs.read(\"max_quantity.txt\") or fail \"limits unavailable\"\n    return record_from_fields([\n      RecordField(name: \"price\", field_type: Cents),\n      RecordField(name: \"quantity\", field_type: type_from_text(\"Int in 1 through {trim(cap)}\")),\n    ])\n  end\nend type Offer\n";
+    let root = package(&[
+        ("money.lf", CENTS),
+        ("offer.lf", offer),
+        ("max_quantity.txt", "100\n"),
+    ]);
+    assert_eq!(check_with(&root, super::Cache::Default), Vec::<&str>::new());
+    assert_eq!(
+        cache_of(&root, "offer").as_deref(),
+        Some("type Offer\n  price: Cents\n  quantity: Int in 1 through 100\nend type Offer\n")
+    );
+    // A name in the text resolves in the declaring module, with a written type's codes at
+    // the generated name
+    let unknown = built(
+        "T",
+        "record_from_fields",
+        "RecordField(name: \"x\", field_type: type_from_text(\"Cnets\"))",
+    );
+    at_the_generated_name(&format!("{unknown}{CENTS}"), "L011");
+    at_the_generated_name(
+        &format!(
+            "{}fn f() -> Int\n  pure\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+            built(
+                "T",
+                "sum_from_variants",
+                "SumVariant(name: \"A\", payload: type_from_text(\"f\"))"
+            )
+        ),
+        "L020",
+    );
+    // A helper's text resolves in the caller, so a type only the caller sees is fine
+    let helper = "fn line_field() -> RecordField\n  pure\n  example \"e\"\n    -> RecordField(name: \"lines\", field_type: type_from_text(\"List<Line>\"))\n  end\n\n  return RecordField(name: \"lines\", field_type: type(List<unquote(type_from_text(\"Line\"))>))\nend fn line_field\n";
+    let root = package(&[
+        ("helper.lf", helper),
+        (
+            "m.lf",
+            "import line_field from \"helper\"\n\ntype Line\n  n: Int\nend type Line\n\ntype Order\n  pure\n  comptime\n    return record_from_fields([line_field()])\n  end\nend type Order\n",
+        ),
+    ]);
+    assert_eq!(check_with(&root, super::Cache::Default), Vec::<&str>::new());
+    assert_eq!(
+        cache_of(&root, "m").as_deref(),
+        Some("type Order\n  lines: List<Line>\nend type Order\n")
+    );
+}
+
+#[test]
+fn bad_type_text_in_a_generative_body_is_l058_at_the_call() {
+    let source = built(
+        "T",
+        "record_from_fields",
+        "\n      RecordField(name: \"x\", field_type: type_from_text(\"two words\")),\n    ",
+    );
+    let root = package(&[("m.lf", &source)]);
+    let d = diagnostics(check(std::slice::from_ref(&root), &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L058"]);
+    let text = d[0].to_string();
+    assert!(text.contains("\"bad type text\""), "{text}");
+    assert!(text.contains("at m.lf:5:42\n"), "{text}");
+    assert_eq!(cache_of(&root, "m"), None);
+}
+
+#[test]
+fn the_tir_dump_prints_a_pending_type_expr() {
+    let source = format!(
+        "const t = type_from_text(\"Int  at least 0\")\nconst u = type(List<unquote(t)>)\n\nexample \"pending\"\n  -> length([t, u]) == 2\nend\n\n{}",
+        main("  log(\"hi\")")
+    );
+    let program = link(&[package(&[("m.lf", &source)])], &Options::default()).unwrap();
+    let text = crate::tir::dump(&program);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "(type-expr (pending \"Int at least 0\") : type-expr-ast)",
+        "(type-expr (pending \"List<Int at least 0>\") : type-expr-ast)",
+    ] {
+        assert!(flat.contains(want), "{want}\n{text}");
+    }
+}

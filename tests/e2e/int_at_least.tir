@@ -4,19 +4,19 @@
     (types (type "Cents" (newtype int (range 0 int-max))))
     (functions
       (fn "bounds_name"
-        (params (param "problem#44" (nominal "BoundsError")))
+        (params (param "problem#45" (nominal "BoundsError")))
         text
         pure
         (examples
           (example "out of range" function
             (inputs
-              (input "problem#44"
+              (input "problem#45"
                 (variant "OutOfRange" : (nominal "BoundsError"))))
             (value (text "out of range" : text))))
         (statements
           (return
             (match
-              (local "problem#44" : (nominal "BoundsError"))
+              (local "problem#45" : (nominal "BoundsError"))
               (arms
                 (arm (variant "OutOfRange") (expr (text "out of range" : text)))
                 (arm
@@ -25,21 +25,21 @@
               :
               text))))
       (fn "at_least_zero"
-        (params (param "n#45" int))
+        (params (param "n#46" int))
         text
         pure
         (examples
           (example "zero" function
-            (inputs (input "n#45" (int 0 : int)))
+            (inputs (input "n#46" (int 0 : int)))
             (value (text "0 ok 0" : text)))
           (example "negative" function
-            (inputs (input "n#45" (int -1 : int)))
+            (inputs (input "n#46" (int -1 : int)))
             (value (text "-1 out of range" : text))))
         (statements
           (return
             (match
               (int-at-least
-                (local "n#45" : int)
+                (local "n#46" : int)
                 0
                 :
                 (result (bound 0 int-max) (nominal "BoundsError")))
@@ -48,19 +48,19 @@
                   (variant "Ok" (bind "value"))
                   (expr
                     (concat
-                      (local "n#45" : int)
+                      (local "n#46" : int)
                       (text " ok " : text)
                       (local "value" : (bound 0 int-max))
                       :
                       text)))
                 (arm
-                  (variant "Err" (bind "problem#48"))
+                  (variant "Err" (bind "problem#49"))
                   (expr
                     (concat
-                      (local "n#45" : int)
+                      (local "n#46" : int)
                       (text " " : text)
                       (call "bounds_name"
-                        (local "problem#48" : (nominal "BoundsError"))
+                        (local "problem#49" : (nominal "BoundsError"))
                         :
                         text)
                       :
@@ -68,12 +68,12 @@
               :
               text))))
       (fn "to_cents"
-        (params (param "n#46" int))
+        (params (param "n#47" int))
         (result (nominal "Cents") (nominal "BoundsError"))
         pure
         (examples
           (example "five" function
-            (inputs (input "n#46" (int 5 : int)))
+            (inputs (input "n#47" (int 5 : int)))
             (value
               (variant "Ok"
                 (int 5 : (nominal "Cents"))
@@ -83,14 +83,14 @@
           (let "amount"
             (match
               (int-at-least
-                (local "n#46" : int)
+                (local "n#47" : int)
                 0
                 :
                 (result (bound 0 int-max) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#50"))
-                  (expr (local "ok#50" : (bound 0 int-max))))
+                  (variant "Ok" (bind "ok#51"))
+                  (expr (local "ok#51" : (bound 0 int-max))))
                 (arm
                   (variant "Err" (bind "err"))
                   (statements
@@ -143,8 +143,8 @@
                 (result (bound 100 int-max) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#58"))
-                  (expr (local "ok#58" : (bound 100 int-max))))
+                  (variant "Ok" (bind "ok#59"))
+                  (expr (local "ok#59" : (bound 100 int-max))))
                 (arm
                   (variant "Err" wild)
                   (statements (fail "hundred is at least 100"))))
@@ -169,10 +169,10 @@
               (arms
                 (arm (variant "Ok" wild) (expr (text "unexpected" : text)))
                 (arm
-                  (variant "Err" (bind "problem#60"))
+                  (variant "Err" (bind "problem#61"))
                   (expr
                     (call "bounds_name"
-                      (local "problem#60" : (nominal "BoundsError"))
+                      (local "problem#61" : (nominal "BoundsError"))
                       :
                       text))))
               :
@@ -190,8 +190,8 @@
                 (result (nominal "Cents") (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#62"))
-                  (expr (local "ok#62" : (nominal "Cents"))))
+                  (variant "Ok" (bind "ok#63"))
+                  (expr (local "ok#63" : (nominal "Cents"))))
                 (arm (variant "Err" wild) (statements (fail "250 is cents"))))
               :
               (nominal "Cents")))
@@ -213,10 +213,10 @@
               (arms
                 (arm (variant "Ok" wild) (expr (text "unexpected" : text)))
                 (arm
-                  (variant "Err" (bind "problem#64"))
+                  (variant "Err" (bind "problem#65"))
                   (expr
                     (call "bounds_name"
-                      (local "problem#64" : (nominal "BoundsError"))
+                      (local "problem#65" : (nominal "BoundsError"))
                       :
                       text))))
               :

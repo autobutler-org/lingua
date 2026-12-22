@@ -8,17 +8,17 @@
       (variant "Green" "Light" 2 nil))
     (functions
       (fn "next_light"
-        (params (param "light#46" (nominal "Light")))
+        (params (param "light#47" (nominal "Light")))
         (nominal "Light")
         pure
         (examples
           (example "red to green" function
-            (inputs (input "light#46" (variant "Red" : (nominal "Light"))))
+            (inputs (input "light#47" (variant "Red" : (nominal "Light"))))
             (value (variant "Green" : (nominal "Light")))))
         (statements
           (return
             (match
-              (local "light#46" : (nominal "Light"))
+              (local "light#47" : (nominal "Light"))
               (arms
                 (arm
                   (variant "Red")
@@ -32,17 +32,17 @@
               :
               (nominal "Light")))))
       (fn "light_name"
-        (params (param "light#47" (nominal "Light")))
+        (params (param "light#48" (nominal "Light")))
         text
         pure
         (examples
           (example "red" function
-            (inputs (input "light#47" (variant "Red" : (nominal "Light"))))
+            (inputs (input "light#48" (variant "Red" : (nominal "Light"))))
             (value (text "red" : text))))
         (statements
           (return
             (match
-              (local "light#47" : (nominal "Light"))
+              (local "light#48" : (nominal "Light"))
               (arms
                 (arm (variant "Red") (expr (text "red" : text)))
                 (arm (variant "Yellow") (expr (text "yellow" : text)))

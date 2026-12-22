@@ -54,7 +54,8 @@ pub(crate) enum Value {
     Variant(SymbolId, Option<Rc<Value>>),
     /// A comptime `Type`.
     Type(Rc<crate::provider::Generated<Type>>),
-    /// A comptime `TypeExpr`, its names resolved to symbols where it was written.
+    /// A comptime `TypeExpr`, its names resolved to symbols where it was written, or a
+    /// `Type::Pending` text from `type_from_text`.
     TypeExpr(Rc<Type>),
     /// A comptime `Expr`: a quoted tree, `unquote` already applied.
     Expr(Ast),
@@ -465,14 +466,22 @@ impl<'a> Machine<'a> {
         }
     }
 
-    // `L047` when `ty` nests deeper than source can spell, so a generated declaration parses
+    // `L047` when `ty` nests deeper than source can spell, so a generated declaration parses.
+    // A pending operand makes the whole type pending, as its text.
     fn type_expr(&mut self, span: Span, ty: Type) -> Eval<Value> {
-        if type_size(&ty).1 > crate::parse::MAX_NESTING {
-            let max = crate::parse::MAX_NESTING;
-            let summary = format!("`type(...)` built a type nested deeper than {max}");
-            return Err(Stop::Limit(self.at(span), summary));
+        let max = crate::parse::MAX_NESTING;
+        let summary = format!("`type(...)` built a type nested deeper than {max}");
+        if !has_pending(&ty) {
+            if type_size(&ty).1 > max {
+                return Err(Stop::Limit(self.at(span), summary));
+            }
+            return Ok(Value::TypeExpr(Rc::new(ty)));
         }
-        Ok(Value::TypeExpr(Rc::new(ty)))
+        let text = crate::check::types::show(self.symbols, &ty);
+        match crate::provider::type_text(&text) {
+            Some(text) => Ok(Value::TypeExpr(Rc::new(Type::Pending(text)))),
+            None => Err(Stop::Limit(self.at(span), summary)),
+        }
     }
 
     // `fs.read(path)` as the prelude's `Result<Text, FsError>`
@@ -635,6 +644,15 @@ impl<'a> Machine<'a> {
             prelude::RECORD_FROM_COLUMNS
             | prelude::RECORD_FROM_FIELDS
             | prelude::SUM_FROM_VARIANTS => self.build_type(span, id, &list(arg(0)?)?),
+            prelude::TYPE_FROM_TEXT => {
+                let t = text(arg(0)?)?;
+                let text = crate::provider::type_text(&t).ok_or_else(|| Stop::Exception {
+                    message: "bad type text".to_owned(),
+                    at: self.at(span),
+                })?;
+                self.alloc(span, text.len())?;
+                Ok(Value::TypeExpr(Rc::new(Type::Pending(text))))
+            }
             _ => self.call_fn(span, id, args),
         }
     }
@@ -816,6 +834,16 @@ impl<'a> Machine<'a> {
                 crate::ast::print::quote_body(&ast.0)
             )),
         }
+    }
+}
+
+// Whether `ty` holds a pending `type_from_text` value
+fn has_pending(ty: &Type) -> bool {
+    match ty {
+        Type::Pending(_) => true,
+        Type::List(t) => has_pending(t),
+        Type::Result(t, e) => has_pending(t) || has_pending(e),
+        _ => false,
     }
 }
 

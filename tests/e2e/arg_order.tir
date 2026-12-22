@@ -54,11 +54,11 @@
                 (text "diff " : text)
                 (let
                   (bindings
-                    (binding "arg#48" (call "noisy" (int 1 : int) : int))
-                    (binding "arg#49" (call "noisy" (int 3 : int) : int)))
+                    (binding "arg#49" (call "noisy" (int 1 : int) : int))
+                    (binding "arg#50" (call "noisy" (int 3 : int) : int)))
                   (call "diff"
+                    (local "arg#50" : int)
                     (local "arg#49" : int)
-                    (local "arg#48" : int)
                     :
                     int)
                   :
@@ -70,11 +70,11 @@
           (let "p"
             (let
               (bindings
-                (binding "arg#50" (call "noisy" (int 2 : int) : int))
-                (binding "arg#51" (call "noisy" (int 1 : int) : int)))
+                (binding "arg#51" (call "noisy" (int 2 : int) : int))
+                (binding "arg#52" (call "noisy" (int 1 : int) : int)))
               (record "Pair"
+                (local "arg#52" : int)
                 (local "arg#51" : int)
-                (local "arg#50" : int)
                 :
                 (nominal "Pair"))
               :
@@ -96,11 +96,11 @@
                 (text "max " : text)
                 (let
                   (bindings
-                    (binding "arg#53" (call "noisy" (int 5 : int) : int))
-                    (binding "arg#54" (call "noisy" (int 4 : int) : int)))
+                    (binding "arg#54" (call "noisy" (int 5 : int) : int))
+                    (binding "arg#55" (call "noisy" (int 4 : int) : int)))
                   (call "max"
+                    (local "arg#55" : int)
                     (local "arg#54" : int)
-                    (local "arg#53" : int)
                     :
                     int)
                   :
@@ -112,12 +112,12 @@
           (let "parts"
             (let
               (bindings
-                (binding "arg#55" (call "noisy_text" (text "," : text) : text))
-                (binding "arg#56"
+                (binding "arg#56" (call "noisy_text" (text "," : text) : text))
+                (binding "arg#57"
                   (call "noisy_text" (text "x,y" : text) : text)))
               (call "split"
+                (local "arg#57" : text)
                 (local "arg#56" : text)
-                (local "arg#55" : text)
                 :
                 (list text))
               :
@@ -141,13 +141,13 @@
                 (call "length"
                   (let
                     (bindings
-                      (binding "arg#58"
-                        (list (call "noisy" (int 7 : int) : int) : (list int)))
                       (binding "arg#59"
+                        (list (call "noisy" (int 7 : int) : int) : (list int)))
+                      (binding "arg#60"
                         (list (call "noisy" (int 6 : int) : int) : (list int))))
                     (call "join"
+                      (local "arg#60" : (list int))
                       (local "arg#59" : (list int))
-                      (local "arg#58" : (list int))
                       :
                       (list int))
                     :
@@ -165,12 +165,12 @@
                 (text "never " : text)
                 (let
                   (bindings
-                    (binding "arg#61"
+                    (binding "arg#62"
                       (add (local "top" : int) (int 1 : int) : int))
-                    (binding "arg#62" (call "noisy" (int 9 : int) : int)))
+                    (binding "arg#63" (call "noisy" (int 9 : int) : int)))
                   (call "diff"
+                    (local "arg#63" : int)
                     (local "arg#62" : int)
-                    (local "arg#61" : int)
                     :
                     int)
                   :
