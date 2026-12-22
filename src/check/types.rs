@@ -102,11 +102,13 @@ pub fn show(symbols: &[Symbol], ty: &Type) -> String {
     }
 }
 
-/// Whether `ty` exists only at compile time: `Expr`, `Type`, or `TypeExpr`, alone or inside a
-/// list or a result (docs/lingua1.md, Sorts of types).
+/// Whether `ty` exists only at compile time: `Expr`, `Type`, `TypeExpr`, `SumVariant`, or
+/// `RecordField`, alone or inside a list or a result (docs/lingua1.md, Sorts of types).
 pub fn comptime_only(ty: &Type) -> bool {
+    use crate::tir::prelude::{RECORD_FIELD, SUM_VARIANT};
     match ty {
         Type::ExprAst | Type::TypeAst | Type::TypeExprAst => true,
+        Type::Nominal(id) => matches!(*id, SUM_VARIANT | RECORD_FIELD),
         Type::List(t) => comptime_only(t),
         Type::Result(t, e) => comptime_only(t) || comptime_only(e),
         _ => false,

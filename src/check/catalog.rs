@@ -136,7 +136,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L063",
-        "`Expr`, `Type`, or `TypeExpr` used as a runtime type. Includes a type written as a value in a runtime body, and a runtime call of a function that returns one of them",
+        "`Expr`, `Type`, `TypeExpr`, `SumVariant`, or `RecordField` used as a runtime type, or in a type. Includes a type written as a value in a runtime body, and a runtime call of a function that returns one of them",
     ),
     ("L064", "Splice is not a node the grammar can parse"),
     (

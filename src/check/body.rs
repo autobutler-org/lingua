@@ -1995,6 +1995,12 @@ impl Checker<'_> {
             Some(Binding::Type(id) | Binding::Variant(id)) if !self.ensure_parent(id) => None,
             Some(Binding::Type(id)) => match self.symbols[id as usize].kind.clone() {
                 SymbolKind::Type(TypeKind::Product) => {
+                    if comptime_only(&Type::Nominal(id)) && !cx.comptime && !cx.example {
+                        let summary = format!("a `{name}` only exists at compile time");
+                        let help = "build it in a comptime context: a `const`, a generative type, or a function that returns one";
+                        self.report_help(m, "L063", span, summary, help.into());
+                        return None;
+                    }
                     let fields = self.fields.get(&id)?.clone();
                     let matched = self.match_args(cx, span, name, &fields, args)?;
                     let args = self.checked_args(cx, &matched, &fields)?;

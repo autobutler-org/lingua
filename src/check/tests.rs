@@ -1754,6 +1754,109 @@ fn l063_a_type_quote_in_a_runtime_body() {
     rejects("const t = type(Result<Int, TypeExpr>)\n", "L063");
 }
 
+// A function that returns the comptime-only `ret`, built from `variant` and `field`
+fn returns_builder(ret: &str, value: &str) -> String {
+    format!(
+        "fn make() -> {ret}\n  pure\n  example \"e\"\n    -> {value}\n  end\n\n  return {value}\nend fn make\n\n"
+    )
+}
+
+#[test]
+fn sum_variant_and_record_field_are_comptime_values() {
+    let v = variant("A", "Int");
+    let f = field("a", "Int");
+    // Consts, alone and in lists, and `const` in a runtime body
+    accepts(&format!(
+        "const v = {v}\nconst f: RecordField = {f}\nconst vs: List<SumVariant> = [v]\n\n{}",
+        main(&format!("  const inner = {v}"))
+    ));
+    // A function that returns one, or a list or result of them, has a comptime body and is
+    // callable from a generative body
+    for (ret, value) in [
+        ("SumVariant", v.clone()),
+        ("RecordField", f.clone()),
+        ("List<SumVariant>", format!("[{v}]")),
+        ("Result<RecordField, Text>", format!("Ok({f})")),
+    ] {
+        accepts(&returns_builder(ret, &value));
+    }
+    accepts(&format!(
+        "{}type T\n  pure\n  comptime\n    return sum_from_variants(make())\n  end\nend type T\n",
+        returns_builder("List<SumVariant>", &format!("[{v}]"))
+    ));
+    // A parameter in a function that returns one is comptime too
+    accepts(
+        "fn rename(v: SumVariant) -> SumVariant\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: \"\")\n    -> SumVariant(name: \"A\", payload: \"\")\n  end\n\n  return v\nend fn rename\n",
+    );
+}
+
+#[test]
+fn l063_sum_variant_and_record_field_are_comptime_only() {
+    let v = variant("A", "Int");
+    let f = field("a", "Int");
+    // A runtime call of a function that returns one, alone or in a list or result
+    for (ret, value) in [
+        ("SumVariant", v.clone()),
+        ("RecordField", f.clone()),
+        ("List<SumVariant>", format!("[{v}]")),
+        ("Result<RecordField, Text>", format!("Ok({f})")),
+    ] {
+        let d = only(&format!(
+            "{}{}",
+            returns_builder(ret, &value),
+            main("  let t = make()")
+        ));
+        assert_eq!(
+            (d.code, d.summary.as_str()),
+            (
+                "L063",
+                format!("`make` returns `{ret}`, which only exists at compile time").as_str()
+            )
+        );
+    }
+    // Construction in a runtime body, and a runtime use of a const that holds one
+    rejects(&main(&format!("  let t = {v}")), "L063");
+    rejects(&main(&format!("  log({f}.name)")), "L063");
+    rejects(&with(&format!("const v = {v}\n\n"), "  let u = v"), "L063");
+    rejects(
+        &with(&format!("const rs = [{f}]\n\n"), "  let u = rs"),
+        "L063",
+    );
+    rejects(&main(&format!("  let t = comptime {v}")), "L063");
+    // As a runtime type: a parameter, a field, a payload, a `let` annotation
+    rejects(
+        "fn f(v: SumVariant) -> Int\n  pure\n  example \"e\"\n    v: SumVariant(name: \"A\", payload: \"\")\n    -> 1\n  end\n\n  return 1\nend fn f\n",
+        "L063",
+    );
+    rejects("type R\n  f: RecordField\nend type R\n", "L063");
+    rejects("type R\n  rs: List<RecordField>\nend type R\n", "L063");
+    rejects("type S\n  V(SumVariant)\nend type S\n", "L063");
+    // In a type, and as a type value
+    rejects("const t = type(List<SumVariant>)\n", "L063");
+    rejects("const t = RecordField\n", "L063");
+    // `let` in the body of a function that returns one is `L062`
+    rejects(
+        &format!(
+            "fn make() -> SumVariant\n  pure\n  example \"e\"\n    -> {v}\n  end\n\n  let n = \"A\"\n  return {v}\nend fn make\n"
+        ),
+        "L062",
+    );
+}
+
+#[test]
+fn l063_text_names_every_comptime_only_type() {
+    let d = only("type R\n  f: SumVariant\nend type R\n");
+    assert_eq!(d.code, "L063");
+    let help = d.help.unwrap();
+    for name in ["Expr", "Type", "TypeExpr", "SumVariant", "RecordField"] {
+        assert!(help.contains(name), "{help}");
+    }
+    let meaning = super::catalog::explain("L063").unwrap();
+    for name in ["`TypeExpr`", "`SumVariant`", "`RecordField`", "in a type"] {
+        assert!(meaning.contains(name), "{meaning}");
+    }
+}
+
 #[test]
 fn a_type_quote_gets_the_codes_of_a_written_type_where_it_is_written() {
     let d = only(&format!("{CENTS}const t = type(List<Cnets>)\n"));

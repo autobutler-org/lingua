@@ -368,7 +368,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.show(ty);
         let summary = format!("`{shown}` only exists at compile time; it is not a runtime type");
-        let help = "only a function that returns `Expr`, `Type`, or `TypeExpr` takes one";
+        let help = "only a function that returns `Expr`, `Type`, `TypeExpr`, `SumVariant`, or `RecordField` takes one";
         self.report_help(m, "L063", span, summary, help.into());
         false
     }
