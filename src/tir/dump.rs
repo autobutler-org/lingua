@@ -328,6 +328,12 @@ impl Names<'_> {
                     )
                 }),
             ),
+            Generated::Module(types) => node(
+                "module",
+                types
+                    .iter()
+                    .map(|(name, g)| node("schema", [string(name), self.generated(g)])),
+            ),
         }
     }
 

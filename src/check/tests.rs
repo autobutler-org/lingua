@@ -2148,6 +2148,64 @@ fn the_tir_dump_and_expand_print_a_type_quote() {
     }
 }
 
+// ---- `types_from_openapi` and `schema`
+
+// `types_from_openapi` of an object `T` whose field `x` has the schema `x`, as Lingua source
+fn openapi_of(x: &str) -> String {
+    let spec = format!(
+        r#"{{"components": {{"schemas": {{"T": {{"type": "object", "properties": {{"x": {x}}}, "required": ["x"]}}}}}}}}"#
+    );
+    format!("types_from_openapi({})", crate::eval::quote(&spec))
+}
+
+#[test]
+fn schema_takes_one_type_of_a_module_type() {
+    let int = openapi_of(r#"{"type": "integer"}"#);
+    accepts(&generative(
+        "pure",
+        &format!("    return schema({int}, \"T\")"),
+    ));
+    // A module may be a const, and its value prints
+    let module = format!("const spec = {int}\n\n");
+    accepts(&format!(
+        "{module}{}",
+        generative("pure", "    return schema(spec, \"T\")")
+    ));
+    rejects(
+        &generative("pure", &format!("    return schema({int}, \"U\")")),
+        "L058",
+    );
+    // One type has no schemas to take
+    rejects(
+        &generative(
+            "pure",
+            &format!("    return schema(schema({int}, \"T\"), \"T\")"),
+        ),
+        "L058",
+    );
+    at_the_generated_name(&generative("pure", &format!("    return {int}")), "L073");
+    rejects(&format!("comptime\n  provide A = {int}\nend\n"), "L073");
+    // The document is text, and a `Type` is comptime only
+    rejects(
+        &generative("pure", "    return schema(\"{{}}\", \"T\")"),
+        "L020",
+    );
+    rejects(&main(&format!("  let t = {int}")), "L063");
+}
+
+#[test]
+fn a_ref_resolves_where_the_type_is_generated() {
+    let own = openapi_of(r##"{"$ref": "#/components/schemas/T"}"##);
+    // A schema the module does not declare, then a recursive type, legal as a written one is
+    rejects(
+        &generative("pure", &format!("    return schema({own}, \"T\")")),
+        "L011",
+    );
+    accepts(&format!(
+        "comptime\n  provide T = schema({own}, \"T\")\nend\n"
+    ));
+}
+
 // ---- `type_from_text`: pending `TypeExpr` values
 
 // A function that returns `type_from_text(s)`, with one example of `s` and its result

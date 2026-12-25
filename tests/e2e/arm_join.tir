@@ -9,17 +9,17 @@
       (variant "Bonus" "Coupon" 2 int))
     (functions
       (fn "coupon_value"
-        (params (param "coupon#47" (nominal "Coupon")))
+        (params (param "coupon#49" (nominal "Coupon")))
         (nominal "Cents")
         pure
         (examples
           (example "none" function
             (inputs
-              (input "coupon#47" (variant "NoCoupon" : (nominal "Coupon"))))
+              (input "coupon#49" (variant "NoCoupon" : (nominal "Coupon"))))
             (value (int 0 : (nominal "Cents"))))
           (example "flat" function
             (inputs
-              (input "coupon#47"
+              (input "coupon#49"
                 (variant "Flat"
                   (int 250 : (nominal "Cents"))
                   :
@@ -28,7 +28,7 @@
         (statements
           (let "off"
             (match
-              (local "coupon#47" : (nominal "Coupon"))
+              (local "coupon#49" : (nominal "Coupon"))
               (arms
                 (arm (variant "NoCoupon") (expr (int 0 : (nominal "Cents"))))
                 (arm
@@ -83,10 +83,10 @@
                 text)
               :
               nothing))
-          (let "coupon#50" (variant "Bonus" (int 3 : int) : (nominal "Coupon")))
+          (let "coupon#52" (variant "Bonus" (int 3 : int) : (nominal "Coupon")))
           (let "code"
             (match
-              (local "coupon#50" : (nominal "Coupon"))
+              (local "coupon#52" : (nominal "Coupon"))
               (arms
                 (arm (variant "NoCoupon") (expr (int 0 : int)))
                 (arm (variant "Flat" wild) (expr (int 1 : int)))
@@ -100,7 +100,7 @@
               nothing))
           (let "label"
             (match
-              (local "coupon#50" : (nominal "Coupon"))
+              (local "coupon#52" : (nominal "Coupon"))
               (arms
                 (arm (variant "NoCoupon") (expr (text "none" : text)))
                 (arm (variant "Flat" wild) (expr (text "flat" : text)))

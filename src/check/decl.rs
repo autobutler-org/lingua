@@ -188,6 +188,8 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "record_from_fields" => Binding::PreludeFn(prelude::RECORD_FROM_FIELDS),
                     "sum_from_variants" => Binding::PreludeFn(prelude::SUM_FROM_VARIANTS),
                     "type_from_text" => Binding::PreludeFn(prelude::TYPE_FROM_TEXT),
+                    "types_from_openapi" => Binding::PreludeFn(prelude::TYPES_FROM_OPENAPI),
+                    "schema" => Binding::PreludeFn(prelude::SCHEMA),
                     _ => Binding::Comptime,
                 };
                 (*n, binding)

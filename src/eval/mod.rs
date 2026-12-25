@@ -553,10 +553,19 @@ impl<'a> Machine<'a> {
                 crate::provider::sum_from_variants(&variants)
             }
         };
+        self.built(span, built)
+    }
+
+    // A built `Type`, or the prelude's `fail` at `span`
+    fn built<E: Into<String>>(
+        &self,
+        span: Span,
+        built: Result<crate::provider::Generated<Type>, E>,
+    ) -> Eval<Value> {
         built
-            .map(|r| Value::Type(Rc::new(r)))
+            .map(|g| Value::Type(Rc::new(g)))
             .map_err(|message| Stop::Exception {
-                message: message.to_owned(),
+                message: message.into(),
                 at: self.at(span),
             })
     }
@@ -653,6 +662,19 @@ impl<'a> Machine<'a> {
                 self.alloc(span, text.len())?;
                 Ok(Value::TypeExpr(Rc::new(Type::Pending(text))))
             }
+            prelude::TYPES_FROM_OPENAPI => {
+                let spec = text(arg(0)?)?;
+                // The tree and the module are proportional to the document
+                self.alloc(span, 8 * spec.len())?;
+                self.built(span, crate::provider::types_from_openapi(&spec))
+            }
+            prelude::SCHEMA => match arg(0)? {
+                Value::Type(module) => {
+                    let name = text(arg(1)?)?;
+                    self.built(span, crate::provider::schema(module, &name))
+                }
+                v => Err(internal(&format!("expected a `Type`, found {v:?}"))),
+            },
             _ => self.call_fn(span, id, args),
         }
     }
@@ -826,6 +848,9 @@ impl<'a> Machine<'a> {
                 }
                 crate::provider::Generated::Sum(variants) => {
                     format!("type with {} variants", variants.len())
+                }
+                crate::provider::Generated::Module(types) => {
+                    format!("module with {} types", types.len())
                 }
             },
             Value::TypeExpr(ty) => crate::check::types::show(self.symbols, ty),

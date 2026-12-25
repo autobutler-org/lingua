@@ -368,8 +368,12 @@ pub mod prelude {
     pub const BAD_ENCODING: SymbolId = 38;
     /// Comptime only: its result is a pending `TypeExpr`.
     pub const TYPE_FROM_TEXT: SymbolId = 39;
+    /// Comptime only: its result is a module `Type`.
+    pub const TYPES_FROM_OPENAPI: SymbolId = 40;
+    /// Comptime only: its result is a `Type`.
+    pub const SCHEMA: SymbolId = 41;
     /// The first id after the prelude.
-    pub const END: SymbolId = 40;
+    pub const END: SymbolId = 42;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -517,6 +521,14 @@ pub mod prelude {
                 ty: Type::TypeExprAst,
                 ..function("type_from_text")
             },
+            Symbol {
+                ty: Type::TypeAst,
+                ..function("types_from_openapi")
+            },
+            Symbol {
+                ty: Type::TypeAst,
+                ..function("schema")
+            },
         ]);
         symbols
     }
@@ -560,8 +572,21 @@ pub mod prelude {
                 ]
             );
             assert_eq!(
-                [FS_ERROR, BAD_ENCODING, TYPE_FROM_TEXT].map(name),
-                ["FsError", "BadEncoding", "type_from_text"]
+                [
+                    FS_ERROR,
+                    BAD_ENCODING,
+                    TYPE_FROM_TEXT,
+                    TYPES_FROM_OPENAPI,
+                    SCHEMA
+                ]
+                .map(name),
+                [
+                    "FsError",
+                    "BadEncoding",
+                    "type_from_text",
+                    "types_from_openapi",
+                    "schema"
+                ]
             );
         }
     }

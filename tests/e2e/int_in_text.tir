@@ -3,19 +3,19 @@
   (module "int_in_text" "int_in_text.lf"
     (functions
       (fn "bounds_name"
-        (params (param "problem#43" (nominal "BoundsError")))
+        (params (param "problem#45" (nominal "BoundsError")))
         text
         pure
         (examples
           (example "out of range" function
             (inputs
-              (input "problem#43"
+              (input "problem#45"
                 (variant "OutOfRange" : (nominal "BoundsError"))))
             (value (text "out of range" : text))))
         (statements
           (return
             (match
-              (local "problem#43" : (nominal "BoundsError"))
+              (local "problem#45" : (nominal "BoundsError"))
               (arms
                 (arm (variant "OutOfRange") (expr (text "out of range" : text)))
                 (arm
@@ -24,21 +24,21 @@
               :
               text))))
       (fn "probe"
-        (params (param "raw#44" text))
+        (params (param "raw#46" text))
         text
         pure
         (examples
           (example "in range" function
-            (inputs (input "raw#44" (text "7" : text)))
+            (inputs (input "raw#46" (text "7" : text)))
             (value (text "[7] -> 7" : text)))
           (example "not a number" function
-            (inputs (input "raw#44" (text "x" : text)))
+            (inputs (input "raw#46" (text "x" : text)))
             (value (text "[x] -> not an integer" : text))))
         (statements
           (return
             (match
               (int-in
-                (local "raw#44" : text)
+                (local "raw#46" : text)
                 -10
                 10
                 :
@@ -49,20 +49,20 @@
                   (expr
                     (concat
                       (text "[" : text)
-                      (local "raw#44" : text)
+                      (local "raw#46" : text)
                       (text "] -> " : text)
                       (local "value" : (bound -10 10))
                       :
                       text)))
                 (arm
-                  (variant "Err" (bind "problem#46"))
+                  (variant "Err" (bind "problem#48"))
                   (expr
                     (concat
                       (text "[" : text)
-                      (local "raw#44" : text)
+                      (local "raw#46" : text)
                       (text "] -> " : text)
                       (call "bounds_name"
-                        (local "problem#46" : (nominal "BoundsError"))
+                        (local "problem#48" : (nominal "BoundsError"))
                         :
                         text)
                       :
@@ -96,9 +96,9 @@
               (text "99999999999999999999" : text)
               :
               (list text)))
-          (for-list "raw#48"
+          (for-list "raw#50"
             (local "inputs" : (list text))
             (statements
               (expr
-                (log (call "probe" (local "raw#48" : text) : text) : nothing))))
+                (log (call "probe" (local "raw#50" : text) : text) : nothing))))
           (return (nothing : nothing)))))))

@@ -12,8 +12,8 @@
 //! caller's check goes on (`splice.rs`); the macro itself is comptime only and is not linked.
 //!
 //! Out of scope until their PRs, and reported per declaration as
-//! `error: ... not supported yet` rather than guessed at: `http_get`, `catalog.columns`,
-//! `schema`, and `types_from_openapi`. Such a diagnostic does not stop the module's examples,
+//! `error: ... not supported yet` rather than guessed at: `http_get` and
+//! `catalog.columns`. Such a diagnostic does not stop the module's examples,
 //! only those of functions whose check had a diagnostic or met the unsupported declaration, and
 //! of examples that call them.
 
