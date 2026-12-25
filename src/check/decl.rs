@@ -97,16 +97,18 @@ pub(super) struct Checker<'a> {
     pub consts: HashMap<SymbolId, crate::tir::TirExpr>,
     /// Set when a use meets a poisoned name, which reports nothing more.
     pub hit_poison: Cell<bool>,
-    /// Each module's `provided/` cache, read on first use.
-    pub caches: HashMap<usize, HashMap<String, crate::provider::Generated>>,
+    /// Each module's `provided/` cache, read on first use; `None` for a corrupt file.
+    pub caches: HashMap<usize, Option<HashMap<String, crate::provider::Generated>>>,
     /// Expansions: module, the generated name's span, the name, and what it expanded to.
     pub generated: Vec<(usize, Span, String, crate::provider::Generated)>,
     /// Modules where a provider failed: their cache is left as it was.
     pub provider_failed: HashSet<usize>,
     /// Package `comptime` blocks already run: module and the block's start.
     pub blocks_done: HashSet<(usize, usize, usize)>,
-    /// Splices: module, the call site, and the tree that replaced it, for `lingua expand`.
-    pub spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// The splices no other splice holds, for `lingua expand`.
+    pub spliced: Vec<super::splice::Splice>,
+    /// How many splices there have been: each one's number makes its binders fresh.
+    pub splices: usize,
     /// Comptime roots: module, the root's span, and its value as literal TIR, for
     /// `lingua expand`.
     pub folded: Vec<(usize, Span, crate::tir::TirExpr)>,
@@ -310,6 +312,7 @@ impl<'a> Checker<'a> {
             provider_failed: HashSet::new(),
             blocks_done: HashSet::new(),
             spliced: Vec::new(),
+            splices: 0,
             folded: Vec::new(),
         }
     }

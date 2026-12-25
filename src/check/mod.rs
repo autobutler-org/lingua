@@ -164,8 +164,8 @@ pub struct Checked {
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.
     generated: Vec<(usize, Span, String, crate::provider::Generated)>,
-    /// Splices: module index, the call site, and the tree that replaced it.
-    spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Macro calls and the trees that replaced them.
+    spliced: Vec<splice::Splice>,
     /// Comptime roots: module index, the root's span, and its value as literal TIR.
     folded: Vec<(usize, Span, crate::tir::TirExpr)>,
 }
@@ -331,10 +331,12 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
         .iter()
         .filter_map(|key| {
             let m = loaded.index(key)?;
+            let source = &loaded.sources[m];
             Some(pack::residue(
                 &checked,
                 m,
-                loaded.sources[m].module.as_deref()?,
+                source.module.as_deref()?,
+                &source.text,
             ))
         })
         .collect::<Vec<_>>()
@@ -343,7 +345,8 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
 }
 
 // The modules whose examples run: those with no diagnostic but a "not yet" one, whose imports
-// all run too, since a function with a diagnostic may be missing from the residue. Sources
+// all run too, since a function with a diagnostic may be missing from the residue. One in a
+// module's `provided/` file is the module's: its generated names did not expand. Sources
 // come imports first, so one pass sees every import before its importer. `diagnostics` must
 // include the loader's.
 fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
@@ -352,10 +355,11 @@ fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
         let Some(module) = &source.module else {
             continue;
         };
+        let provided = crate::provider::cache_name(&source.key);
         if diagnostics
             .iter()
             .chain(&loaded.diagnostics)
-            .all(|d| d.path != source.path || d.code == NOT_YET)
+            .all(|d| (d.path != source.path && d.path != provided) || d.code == NOT_YET)
             && module.imports.iter().all(|i| out.contains(&i.path))
         {
             out.insert(source.key.clone());

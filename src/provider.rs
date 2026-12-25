@@ -65,15 +65,15 @@ const NOWHERE: Span = Span {
     end: Location { line: 1, column: 1 },
 };
 
-/// `text` in the formatter's layout when it is exactly one `type-expr`: the `lingua fmt` printer.
-// ponytail: a newline inside a bound's call is dropped before printing, so a broken call prints
-// on one line; the cache reader takes one line per field, so it would need to read broken
-// layout first.
+/// `text` in the formatter's layout when it is exactly one `type-expr`: the `lingua fmt`
+/// printer. A call broken over lines in a bound stays broken, so the text may have several.
 #[must_use]
 pub fn type_text(text: &str) -> Option<String> {
-    crate::parse::parse_type_text(text, NOWHERE)?;
-    let ty = crate::parse::parse_type_text(&text.replace(['\r', '\n'], " "), NOWHERE)?;
-    Some(crate::lex::unlex(&crate::parse::unparse_type(&ty)))
+    crate::parse::parse_type_text(text, NOWHERE).map(|ty| formatted(&ty))
+}
+
+fn formatted(ty: &TypeExpr) -> String {
+    crate::lex::unlex(&crate::parse::unparse_type(ty))
 }
 
 /// `record_from_columns`: `(name, sql_type)` pairs to one record, or the `fail` message.
@@ -188,15 +188,17 @@ pub fn decl(name: &str, generated: &Generated, span: Span) -> Decl {
 /// newline.
 #[must_use]
 pub fn print(name: &str, generated: &Generated) -> String {
+    // A broken bound's later lines sit in the declaration too
+    let inside = |ty: &str| ty.replace('\n', "\n  ");
     let lines: Vec<String> = match generated {
         Generated::Record(fields) => fields
             .iter()
-            .map(|(field, ty)| format!("  {field}: {ty}\n"))
+            .map(|(field, ty)| format!("  {field}: {}\n", inside(ty)))
             .collect(),
         Generated::Sum(variants) => variants
             .iter()
             .map(|(variant, payload)| match payload {
-                Some(ty) => format!("  {variant}({ty})\n"),
+                Some(ty) => format!("  {variant}({})\n", inside(ty)),
                 None => format!("  {variant}\n"),
             })
             .collect(),
@@ -214,72 +216,107 @@ pub fn print_all(decls: &[(&str, &Generated)]) -> String {
         .join("\n")
 }
 
+/// The cache file of `key` as diagnostics name it, relative to the source root.
+#[must_use]
+pub fn cache_name(key: &str) -> String {
+    format!("provided/{key}.lf")
+}
+
 /// `{root}/provided/{key}.lf`.
 #[must_use]
 pub fn cache_path(root: &Path, key: &str) -> PathBuf {
-    root.join("provided").join(format!("{key}.lf"))
+    root.join(cache_name(key))
 }
 
-// `text`'s lines as the lexer counts them: `\n`, `\r\n`, or `\r` ends one
-fn char_lines(text: &str) -> Vec<Vec<char>> {
-    text.replace("\r\n", "\n")
-        .split(['\n', '\r'])
-        .map(|l| l.chars().collect())
-        .collect()
+/// A cache file that is not the records and sums [`print_all`] writes.
+#[derive(Debug)]
+pub struct Corrupt {
+    pub text: String,
+    /// Each error, at its place in `text`.
+    pub errors: Vec<crate::parse::Diagnostic>,
 }
 
-// The source text a span covers on its first line
-fn spanned(lines: &[Vec<char>], span: Span) -> String {
-    let Some(line) = lines.get(span.start.line.wrapping_sub(1)) else {
-        return String::new();
-    };
-    let end = if span.end.line == span.start.line {
-        span.end.column.saturating_sub(1)
-    } else {
-        line.len()
-    };
-    line.get(span.start.column.saturating_sub(1)..end)
-        .map_or_else(String::new, |chars| chars.iter().collect())
-}
-
-/// The records and sums in a cache file, by name, rebuilt from their text as the builders
-/// would. A missing file, or one that does not parse, is empty.
-// ponytail: an entry the user edited into something else (an alias, a function, a field
-// type spread over lines) is a miss, not a diagnostic.
-#[must_use]
-pub fn read_cache(root: &Path, key: &str) -> HashMap<String, Generated> {
+/// The records and sums in a cache file, by name, as the builders would make them. A missing
+/// file is empty.
+///
+/// # Errors
+/// The file does not parse, or a declaration in it is something no provider writes: neither a
+/// record nor a sum, or one with a repeated name.
+pub fn read_cache(root: &Path, key: &str) -> Result<HashMap<String, Generated>, Corrupt> {
     let Ok(bytes) = std::fs::read(cache_path(root, key)) else {
-        return HashMap::new();
+        return Ok(HashMap::new());
     };
-    let Ok(module) = crate::parse::parse_source(&bytes, key) else {
-        return HashMap::new();
+    let corrupt = |errors| Corrupt {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        errors,
     };
-    let lines = char_lines(&String::from_utf8_lossy(&bytes));
-    let ty = |t: &TypeExpr| spanned(&lines, t.span());
-    module
-        .decls
-        .iter()
-        .filter_map(|d| match d {
-            Decl::Product { name, fields, .. } => {
-                let pairs = fields
-                    .iter()
-                    .map(|f| Some((f.name.clone(), type_text(&ty(&f.ty))?)))
-                    .collect::<Option<Vec<_>>>()?;
-                Some((name.clone(), record_from_fields(&pairs).ok()?))
+    let module = crate::parse::parse_source(&bytes, key).map_err(corrupt)?;
+    let mut decls = HashMap::new();
+    let mut errors = Vec::new();
+    for decl in &module.decls {
+        match generated(decl, key) {
+            Ok((name, generated)) => {
+                decls.insert(name, generated);
             }
-            Decl::Sum { name, variants, .. } => {
-                let pairs = variants
-                    .iter()
-                    .map(|v| match &v.payload {
-                        Some(t) => Some((v.name.clone(), Some(type_text(&ty(t))?))),
-                        None => Some((v.name.clone(), None)),
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some((name.clone(), sum_from_variants(&pairs).ok()?))
-            }
-            _ => None,
-        })
-        .collect()
+            Err(error) => errors.push(error),
+        }
+    }
+    if errors.is_empty() {
+        Ok(decls)
+    } else {
+        Err(corrupt(errors))
+    }
+}
+
+// One declaration of the cache file of `key`
+fn generated(decl: &Decl, key: &str) -> Result<(String, Generated), crate::parse::Diagnostic> {
+    let (name, span, built) = match decl {
+        Decl::Product { span, name, fields } => {
+            let fields: Vec<(String, String)> = fields
+                .iter()
+                .map(|f| (f.name.clone(), formatted(&f.ty)))
+                .collect();
+            (name, span, record_from_fields(&fields))
+        }
+        Decl::Sum {
+            span,
+            name,
+            variants,
+        } => {
+            let variants: Vec<(String, Option<String>)> = variants
+                .iter()
+                .map(|v| (v.name.clone(), v.payload.as_ref().map(formatted)))
+                .collect();
+            (name, span, sum_from_variants(&variants))
+        }
+        Decl::Alias { span, .. }
+        | Decl::Generative { span, .. }
+        | Decl::ComptimeBlock { span, .. }
+        | Decl::Resource { span, .. }
+        | Decl::Function { span, .. }
+        | Decl::PackageExample { span, .. }
+        | Decl::Provide { span, .. }
+        | Decl::Const { span, .. } => {
+            let message = format!(
+                "{} holds a declaration that is not a record or a sum",
+                cache_name(key)
+            );
+            return Err(corrupt_at(*span, message));
+        }
+    };
+    match built {
+        Ok(generated) => Ok((name.clone(), generated)),
+        Err(why) => Err(corrupt_at(*span, format!("{why} in `type {name}`"))),
+    }
+}
+
+fn corrupt_at(span: Span, message: String) -> crate::parse::Diagnostic {
+    crate::parse::Diagnostic {
+        code: "L001",
+        message,
+        location: span.start,
+        help: None,
+    }
 }
 
 /// Writes `text` to the cache file of `key` when it differs from what is there.
@@ -454,7 +491,7 @@ mod tests {
             ),
             (
                 "Int at least max(\r  a: 1,\r\n  b: 2,\n)",
-                "Int at least max(a: 1, b: 2)",
+                "Int at least max(\n  a: 1,\n  b: 2,\n)",
             ),
         ] {
             assert_eq!(type_text(text).as_deref(), Some(printed), "{text}");
@@ -555,11 +592,11 @@ mod tests {
             "{text}"
         );
         write_cache(&root, "m", &text).unwrap();
-        let read = read_cache(&root, "m");
+        let read = read_cache(&root, "m").unwrap();
         assert_eq!(
             ["A", "B", "Promo", "Offer"].map(|n| read.get(n)),
             [Some(&a), Some(&b), Some(&promo), Some(&offer)]
         );
-        assert!(read_cache(&root, "other").is_empty());
+        assert!(read_cache(&root, "other").unwrap().is_empty());
     }
 }

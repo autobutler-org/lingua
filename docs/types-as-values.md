@@ -383,7 +383,7 @@ These are applied (#96).
 
 **Pending `type_from_text`.** One `TypeExpr` type with two resolution times is simpler to learn than two types, and it lets a value carry an error that surfaces only at expansion. A separate `TypeText` type would make the late resolution visible in signatures.
 
-**Spliced types in `lingua expand`.** A macro's splice is printed in the caller, and its hygienic names may not resolve there. That gap exists for `Expr` today (#88). `TypeExpr` does not enter a quote in this design, so it does not widen the gap.
+**Spliced types in `lingua expand`.** A macro's splice is printed in the caller, where its hygienic names may not be imported. `lingua expand` adds the import, or prints the call as written when the caller uses the spelling for something else (#145). `TypeExpr` does not enter a quote in this design, so it adds no case.
 
 ---
 

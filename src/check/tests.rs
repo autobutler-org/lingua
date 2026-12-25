@@ -1574,6 +1574,112 @@ fn splices_are_hygienic() {
     ));
 }
 
+// A macro `m` over one `Expr` parameter `value`, whose body is `return quote(template)`; its
+// example passes `1`, and `expected` is the tree it builds
+fn macro_of(template: &str, expected: &str) -> String {
+    format!(
+        "fn m(value: Expr) -> Expr\n  pure\n  example \"e\"\n    value: quote(1)\n    -> quote({expected})\n  end\n\n  return quote({template})\nend fn m\n\n"
+    )
+}
+
+const SIZE: &str =
+    "fn size() -> Int\n  pure\n  example \"seven\"\n    -> 7\n  end\n\n  return 7\nend fn size\n\n";
+
+// `template` with `unquote(value)` as the macro's argument in its own example
+fn same_macro(template: &str) -> String {
+    macro_of(template, &template.replace("unquote(value)", "1"))
+}
+
+#[test]
+fn a_quote_binder_covers_only_its_own_scope() {
+    // `size` is a binder in one branch and the macro module's function in its sibling, and in
+    // the binder's own initializer
+    let branches = same_macro(
+        "\n    if unquote(value) == 1\n      let size = size()\n      log(\"{size}\")\n    else\n      log(\"{size()}\")\n    end\n  ",
+    );
+    accepts(&with(&format!("{SIZE}{branches}"), "  comptime m(2)"));
+    // The same spelling bound in both branches
+    let both = same_macro(
+        "\n    if unquote(value) == 1\n      let t = 1\n      log(\"{t}\")\n    else\n      let t = \"b\"\n      log(t)\n    end\n  ",
+    );
+    accepts(&with(&both, "  let t = 1\n  comptime m(t)"));
+    // A loop's bound is outside its binder's scope
+    let bound = same_macro(
+        "\n    for size in unquote(value) until size()\n      log(\"{size}\")\n    end\n  ",
+    );
+    accepts(&with(&format!("{SIZE}{bound}"), "  comptime m(2)"));
+    // Match arms, each with its own pattern binder
+    let arms = same_macro(
+        "\n    for i in 0 until 1\n      let n = match int_in(\"{unquote(value)}\", 1 through 9)\n        Ok(size) -> \"{size}\"\n        Err(_) -> \"{size()}\"\n      end\n      log(n)\n    end\n  ",
+    );
+    accepts(&with(&format!("{SIZE}{arms}"), "  comptime m(2)"));
+    // A use after the binder's scope ends is `L011` on the macro, not at the splice
+    let d = only(&macro_of(
+        "\n    for i in 0 until 1\n      if i == 0\n        let tmp = i\n      end\n      log(\"{tmp}\")\n    end\n  ",
+        "1",
+    ));
+    assert_eq!((d.code, d.span.unwrap().start.line), ("L011", 13));
+}
+
+#[test]
+fn a_macros_locals_are_on_the_quotes_scope_stack() {
+    // The quote's binder is innermost, so it hides the parameter in its body
+    let hides = same_macro("\n    for value in 0 until 2\n      log(\"{value}\")\n    end\n  ");
+    accepts(&with(&hides, "  comptime m(2)"));
+    // ...and outside its body the parameter is what the name means: not the module's, not
+    // the caller's, and not the binder
+    let source = with(
+        &macro_of(
+            "\n    for value in 0 until value\n      log(\"{value}\")\n    end\n  ",
+            "1",
+        ),
+        "  let value = 2\n  comptime m(value)",
+    );
+    let d = only(&source);
+    assert_eq!(d.span.unwrap().start.line, 9);
+    assert!(d.summary.contains("the macro's local `value`"), "{d}");
+    assert!(d.summary.contains("unquote(value)"), "{d}");
+}
+
+#[test]
+fn a_quote_inside_a_quote_is_its_own_template() {
+    // The inner `unquote` belongs to the inner quote and the one inside it to the outer
+    let nest = macro_of(
+        "quote(unquote(unquote(value)) + 1)",
+        "quote(unquote(1) + 1)",
+    );
+    let user = "const tree = comptime m(quote(2))\n\nfn get() -> Expr\n  pure\n  example \"sum\"\n    -> quote(2 + 1)\n  end\n\n  return tree\nend fn get\n";
+    accepts(&format!("{nest}{user}"));
+    rejects(&format!("{nest}{}", user.replace("2 + 1", "2 + 2")), "L043");
+    // Names in the inner quote resolve on the macro's scope too: `size` is not imported here
+    let lib = format!(
+        "{SIZE}{}",
+        macro_of(
+            "quote(\n    for t in 0 until size()\n      log(\"{t}\")\n    end\n  )",
+            "quote(\n    for t in 0 until size()\n      log(\"{t}\")\n    end\n  )",
+        )
+    );
+    assert_eq!(
+        codes_of(&[
+            ("lib.lf", &lib),
+            (
+                "user.lf",
+                "import m from \"lib\"\n\nconst tree = comptime m(2)\n"
+            ),
+        ]),
+        Vec::<&str>::new()
+    );
+    rejects(&macro_of("quote(nope())", "1"), "L011");
+    // An inner binder is not in scope in the inner `unquote`, which is the outer template's
+    rejects(
+        &macro_of(
+            "quote(\n    for t in 0 until 1\n      log(unquote(t))\n    end\n  )",
+            "1",
+        ),
+        "L011",
+    );
+}
+
 #[test]
 fn a_quoted_free_name_resolves_on_the_macros_scope() {
     let lib = "fn helper() -> Int\n  pure\n  example \"one\"\n    -> 1\n  end\n\n  return 1\nend fn helper\n\nfn call_helper() -> Expr\n  pure\n  example \"quotes\"\n    -> quote(helper())\n  end\n\n  return quote(helper())\nend fn call_helper\n";
