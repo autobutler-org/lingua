@@ -8,18 +8,18 @@
       (variant "Box" "Shape" 1 (nominal "Point")))
     (functions
       (fn "area"
-        (params (param "shape#48" (nominal "Shape")))
+        (params (param "shape#51" (nominal "Shape")))
         int
         pure
         (examples
           (example "circle" function
             (inputs
-              (input "shape#48"
+              (input "shape#51"
                 (variant "Circle" (int 2 : int) : (nominal "Shape"))))
             (value (int 12 : int)))
           (example "box" function
             (inputs
-              (input "shape#48"
+              (input "shape#51"
                 (variant "Box"
                   (record "Point"
                     (int 3 : int)
@@ -31,7 +31,7 @@
             (value (int 12 : int))))
         (statements
           (match
-            (local "shape#48" : (nominal "Shape"))
+            (local "shape#51" : (nominal "Shape"))
             (arms
               (arm
                 (variant "Circle" (bind "radius"))
@@ -52,19 +52,19 @@
                       :
                       int))))))))
       (fn "shape_name"
-        (params (param "shape#49" (nominal "Shape")))
+        (params (param "shape#52" (nominal "Shape")))
         text
         pure
         (examples
           (example "circle" function
             (inputs
-              (input "shape#49"
+              (input "shape#52"
                 (variant "Circle" (int 1 : int) : (nominal "Shape"))))
             (value (text "circle" : text))))
         (statements
           (return
             (match
-              (local "shape#49" : (nominal "Shape"))
+              (local "shape#52" : (nominal "Shape"))
               (arms
                 (arm (variant "Circle" wild) (expr (text "circle" : text)))
                 (arm (variant "Box" wild) (expr (text "box" : text))))
@@ -73,21 +73,21 @@
   (module "report" "report.lf"
     (functions
       (fn "describe"
-        (params (param "shape#51" (nominal "Shape")))
+        (params (param "shape#54" (nominal "Shape")))
         text
         pure
         (examples
           (example "circle" function
             (inputs
-              (input "shape#51"
+              (input "shape#54"
                 (variant "Circle" (int 2 : int) : (nominal "Shape"))))
             (value (text "circle with area 12" : text))))
         (statements
           (return
             (concat
-              (call "shape_name" (local "shape#51" : (nominal "Shape")) : text)
+              (call "shape_name" (local "shape#54" : (nominal "Shape")) : text)
               (text " with area " : text)
-              (call "area" (local "shape#51" : (nominal "Shape")) : int)
+              (call "area" (local "shape#54" : (nominal "Shape")) : int)
               :
               text))))))
   (module "main" "main.lf"
@@ -115,13 +115,13 @@
                 (nominal "Shape"))
               :
               (list (nominal "Shape"))))
-          (for-list "shape#56"
+          (for-list "shape#59"
             (local "shapes" : (list (nominal "Shape")))
             (statements
               (expr
                 (log
                   (call "describe"
-                    (local "shape#56" : (nominal "Shape"))
+                    (local "shape#59" : (nominal "Shape"))
                     :
                     text)
                   :

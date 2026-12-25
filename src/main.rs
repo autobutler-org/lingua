@@ -84,8 +84,9 @@ a record or a sum whose field and payload types are type text, such as \"Int in 
 `schema(module, \"Customer\")` takes one of them.
 A macro is a function that returns `Expr`, built with `quote` and `unquote`; `comptime f(...)`
 splices its tree into the caller before the caller is checked. `fs.read` reads under the
-source root in a `reads fs` provider or const. `http_get` and `catalog.columns`
-are reported as not supported yet.";
+source root in a `reads fs` provider or const. `catalog.columns(\"orders\")` reads a table's
+columns from the PostgreSQL database at `[db] url` in `lingua.toml`, in a `reads catalog`
+provider or const. `http_get` is reported as not supported yet.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

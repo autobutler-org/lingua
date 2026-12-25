@@ -372,8 +372,11 @@ pub mod prelude {
     pub const TYPES_FROM_OPENAPI: SymbolId = 40;
     /// Comptime only: its result is a `Type`.
     pub const SCHEMA: SymbolId = 41;
+    pub const DB_META_ERROR: SymbolId = 42;
+    pub const NOT_CONFIGURED: SymbolId = 43;
+    pub const DB_UNAVAILABLE: SymbolId = 44;
     /// The first id after the prelude.
-    pub const END: SymbolId = 42;
+    pub const END: SymbolId = 45;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -529,6 +532,13 @@ pub mod prelude {
                 ty: Type::TypeAst,
                 ..function("schema")
             },
+            symbol(
+                "DbMetaError",
+                SymbolKind::Type(TypeKind::Sum),
+                Type::Nominal(DB_META_ERROR),
+            ),
+            variant("NotConfigured", DB_META_ERROR, 0, None),
+            variant("DbUnavailable", DB_META_ERROR, 1, Some(Type::Text)),
         ]);
         symbols
     }

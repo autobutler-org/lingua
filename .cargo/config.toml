@@ -1,6 +1,7 @@
 # Ship the compiler as a static executable on Linux, like Go. macOS has no
 # static executables; libSystem is always linked there.
-# ponytail: static glibc warns on getaddrinfo (NSS); move to the musl target
-# when http_get / catalog.columns need DNS.
+# ponytail: static glibc needs the system's NSS libraries for getaddrinfo, so in
+# the scratch Docker image `catalog.columns` reaches localhost and IP addresses
+# but no DNS name; move to the musl target when that matters.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "target-feature=+crt-static"]

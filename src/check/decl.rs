@@ -98,6 +98,12 @@ pub(super) struct Checker<'a> {
     pub consts: HashMap<SymbolId, crate::tir::TirExpr>,
     /// Set when a use meets a poisoned name, which reports nothing more.
     pub hit_poison: Cell<bool>,
+    /// Set while checking a provider body whose result is already known, from the cache or as
+    /// `L071`: how deep `stack` was, so a declaration the body reaches still runs its own
+    /// effects.
+    pub dry: Option<usize>,
+    /// Set when a dry root stopped at an effect, which reports nothing.
+    pub skipped: bool,
     /// Each module's `provided/` cache, read on first use; `None` for a corrupt file.
     pub caches: HashMap<usize, Option<HashMap<String, crate::provider::Generated>>>,
     /// Expansions: module, the generated name's span, the name, and what it expanded to.
@@ -186,6 +192,9 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "NotFound" => Binding::Variant(prelude::NOT_FOUND),
                     "EscapesRoot" => Binding::Variant(prelude::ESCAPES_ROOT),
                     "BadEncoding" => Binding::Variant(prelude::BAD_ENCODING),
+                    "DbMetaError" => Binding::Type(prelude::DB_META_ERROR),
+                    "NotConfigured" => Binding::Variant(prelude::NOT_CONFIGURED),
+                    "DbUnavailable" => Binding::Variant(prelude::DB_UNAVAILABLE),
                     "Column" => Binding::Type(prelude::COLUMN),
                     "SumVariant" => Binding::Type(prelude::SUM_VARIANT),
                     "RecordField" => Binding::Type(prelude::RECORD_FIELD),
@@ -291,6 +300,10 @@ impl<'a> Checker<'a> {
                 prelude::BAD_ENCODING,
             ],
         );
+        variants.insert(
+            prelude::DB_META_ERROR,
+            vec![prelude::NOT_CONFIGURED, prelude::DB_UNAVAILABLE],
+        );
         Checker {
             loaded,
             symbols,
@@ -312,6 +325,8 @@ impl<'a> Checker<'a> {
             tainted: HashSet::new(),
             consts: HashMap::new(),
             hit_poison: Cell::new(false),
+            dry: None,
+            skipped: false,
             caches: HashMap::new(),
             generated: Vec::new(),
             provider_failed: HashSet::new(),
