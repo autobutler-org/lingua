@@ -1,0 +1,890 @@
+//! The bytecode machine: one value stack holding every frame's slots and operands, and one
+//! frame stack, so Lingua recursion uses no Rust stack. `compile.rs` is the instruction set.
+
+use std::collections::{HashSet, VecDeque};
+use std::rc::Rc;
+
+use super::compile::{Code, NONE, Op, Pat};
+use super::{Ast, At, DEPTH, Eval, FUEL, File, Functions, HEAP, Items, Stop, Value, internal};
+use crate::ast::{QuoteBody, Span};
+use crate::tir::{
+    CmpOp, Symbol, SymbolId, SymbolKind, TirExpr, TirFn, TirModule, TirStmt, Type, prelude,
+};
+
+/// Where a call returns to.
+struct Frame {
+    module: usize,
+    pc: usize,
+    base: usize,
+}
+
+pub(super) struct Machine<'a> {
+    pub symbols: &'a [Symbol],
+    /// The source root `fs.read` resolves against; `None` outside a comptime root.
+    pub root: Option<&'a crate::check::Loaded>,
+    pub files: Vec<File<'a>>,
+    code: Code<'a>,
+    fuel: u64,
+    heap: usize,
+    /// Each running frame's slots, then its operands.
+    stack: Vec<Value>,
+    /// The callers of the running frame.
+    frames: Vec<Frame>,
+    pub script: VecDeque<Value>,
+    pub logs: Vec<String>,
+    /// The submit op and the values it received, in order. A call of that op records its
+    /// argument instead of popping a script.
+    pub sink: Option<(SymbolId, Vec<Value>)>,
+    /// The module whose code is running.
+    module: usize,
+    /// The step that entered the last expression, which a statement or back-edge out of fuel
+    /// points at: an index into `Code.ticks`.
+    last: u32,
+    /// `clock.now` reads the host clock instead of popping the script (`lingua run`).
+    pub live_clock: bool,
+    /// `log` writes stderr as it runs instead of only buffering in `logs` (`lingua run`).
+    pub stream_logs: bool,
+}
+
+fn expected(what: &str, v: &Value) -> Stop {
+    internal(&format!("expected {what}, found {v:?}"))
+}
+
+#[inline]
+fn int(v: &Value) -> Eval<i64> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        v => Err(expected("an integer", v)),
+    }
+}
+
+fn text(v: &Value) -> Eval<Rc<str>> {
+    match v {
+        Value::Text(t) => Ok(t.clone()),
+        v => Err(expected("text", v)),
+    }
+}
+
+fn list(v: &Value) -> Eval<Items> {
+    match v {
+        Value::List(items) => Ok(items.clone()),
+        v => Err(expected("a list", v)),
+    }
+}
+
+impl<'a> Machine<'a> {
+    /// The machine for `modules`, without the functions in `skip`.
+    pub fn new(symbols: &'a [Symbol], modules: &'a [TirModule], skip: &HashSet<SymbolId>) -> Self {
+        let functions = modules
+            .iter()
+            .enumerate()
+            .flat_map(|(m, module)| module.functions.iter().map(move |f| (f.id, (m, f))))
+            .filter(|(id, _)| !skip.contains(id))
+            .collect();
+        let files = modules
+            .iter()
+            .map(|module| File {
+                path: &module.path,
+                source: &module.source,
+            })
+            .collect();
+        Machine::with(symbols, files, functions)
+    }
+
+    pub fn with(symbols: &'a [Symbol], files: Vec<File<'a>>, functions: Functions<'a>) -> Self {
+        Machine {
+            symbols,
+            root: None,
+            files,
+            code: Code::new(functions),
+            fuel: FUEL,
+            heap: 0,
+            stack: Vec::new(),
+            frames: Vec::new(),
+            script: VecDeque::new(),
+            logs: Vec::new(),
+            sink: None,
+            module: 0,
+            last: 0,
+            live_clock: false,
+            stream_logs: false,
+        }
+    }
+
+    /// A fresh budget for the next roots.
+    pub fn reset(&mut self, fuel: u64) {
+        self.fuel = fuel;
+        self.heap = 0;
+        self.script.clear();
+        self.logs.clear();
+    }
+
+    /// Runs `stmts` in module `m`, then returns the value of `value`, or `nothing`; or what
+    /// `stmts` returned.
+    pub fn eval(
+        &mut self,
+        m: usize,
+        stmts: &'a [TirStmt],
+        value: Option<&'a TirExpr>,
+    ) -> Eval<Value> {
+        let (entry, locals) = self.code.compile_root(stmts, value);
+        self.start(m, Vec::new(), locals as usize);
+        self.run(entry as usize, 1)
+    }
+
+    /// Calls the function `id` with `args`.
+    pub fn call(&mut self, id: SymbolId, args: Vec<Value>) -> Eval<Value> {
+        let i = self.code.function(id).ok_or(Stop::Missing(id))?;
+        let (module, entry, locals) = self.enter(i);
+        self.start(module, args, locals);
+        self.run(entry, 0)
+    }
+
+    // One frame holding `args`
+    fn start(&mut self, module: usize, args: Vec<Value>, locals: usize) {
+        self.module = module;
+        self.frames.clear();
+        self.stack = args;
+        self.stack.resize(locals, Value::Nothing);
+    }
+
+    // The module, first op, and slot count of `fns[i]`, compiled
+    fn enter(&mut self, i: u32) -> (usize, usize, usize) {
+        if self.code.fns[i as usize].entry == NONE {
+            self.code.compile_fn(i);
+        }
+        let f = &self.code.fns[i as usize];
+        (f.module, f.entry as usize, f.locals as usize)
+    }
+
+    /// The function `id` and its module's index.
+    pub fn function(&mut self, id: SymbolId) -> Option<(usize, &'a TirFn)> {
+        let i = self.code.function(id)?;
+        let f = &self.code.fns[i as usize];
+        Some((f.module, f.f))
+    }
+
+    fn at(&self, span: Span) -> At {
+        At {
+            module: self.module,
+            span,
+        }
+    }
+
+    // `L042` at the first of the steps `start..` there is no fuel for: at its expression, or
+    // the last one entered before it
+    #[cold]
+    fn starved(&self, start: u32) -> Stop {
+        let start = start as usize;
+        let step = start + usize::try_from(self.fuel).unwrap_or(usize::MAX);
+        let span = self.code.ticks[start..=step]
+            .iter()
+            .rev()
+            .find_map(|span| *span)
+            .or(self.code.ticks[self.last as usize]);
+        self.fault("L042", span.unwrap_or(super::NOWHERE))
+    }
+
+    fn alloc(&mut self, span: Span, bytes: usize) -> Eval<()> {
+        self.heap = self.heap.saturating_add(bytes);
+        if self.heap > HEAP {
+            return Err(Stop::Heap(self.at(span)));
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, span: Span, text: String) -> Eval<Value> {
+        self.alloc(span, 8 + text.len().next_multiple_of(8))?;
+        Ok(Value::Text(text.into()))
+    }
+
+    fn list(&mut self, span: Span, items: Vec<Value>) -> Eval<Value> {
+        self.alloc(span, 8 + 8 * items.len())?;
+        Ok(Value::List(items.into_iter().collect()))
+    }
+
+    fn variant(&mut self, span: Span, id: SymbolId, payload: Option<Value>) -> Eval<Value> {
+        if payload.is_some() {
+            self.alloc(span, 16)?;
+        }
+        Ok(Value::Variant(
+            id,
+            payload.map(|p| std::iter::once(p).collect()),
+        ))
+    }
+
+    fn fault(&self, code: &'static str, span: Span) -> Stop {
+        Stop::Fault {
+            code,
+            at: self.at(span),
+        }
+    }
+
+    fn pop(&mut self) -> Value {
+        self.stack.pop().unwrap_or(Value::Nothing)
+    }
+
+    // The index of the first of the top `n` operands
+    fn top(&self, n: u32) -> usize {
+        self.stack.len().saturating_sub(n as usize)
+    }
+
+    #[inline]
+    fn arith(&mut self, span: Span, op: impl Fn(i64, i64) -> Option<i64>) -> Eval<()> {
+        let [.., Value::Int(a), Value::Int(b)] = self.stack.as_mut_slice() else {
+            return Err(internal("arithmetic of non-integers"));
+        };
+        let Some(n) = op(*a, *b) else {
+            return Err(self.fault("L040", span));
+        };
+        *a = n;
+        self.pop();
+        Ok(())
+    }
+
+    #[inline]
+    fn divide(&mut self, span: Span, op: impl Fn(i64, i64) -> Option<i64>) -> Eval<()> {
+        if let Some(Value::Int(0)) = self.stack.last() {
+            return Err(self.fault("L076", span));
+        }
+        self.arith(span, op)
+    }
+
+    // Runs from `pc` until the first frame returns. `outer` is 1 when that frame is a root,
+    // which is not a call and does not count toward `DEPTH`.
+    #[allow(clippy::too_many_lines)]
+    fn run(&mut self, mut pc: usize, outer: usize) -> Eval<Value> {
+        let mut base = 0;
+        loop {
+            let (op, at) = (self.code.ops[pc], pc);
+            pc += 1;
+            let value = match op {
+                Op::Fuel { n, start, last } => {
+                    if self.fuel < u64::from(n) {
+                        return Err(self.starved(start));
+                    }
+                    self.fuel -= u64::from(n);
+                    if last != NONE {
+                        self.last = last;
+                    }
+                    continue;
+                }
+                Op::Int(n) => Value::Int(n),
+                Op::Bool(b) => Value::Bool(b),
+                Op::Nothing => Value::Nothing,
+                Op::Const(i) => self.code.pool[i as usize].clone(),
+                Op::Load(slot) => self.stack[base + slot as usize].clone(),
+                Op::Store(slot) => {
+                    self.stack[base + slot as usize] = self.pop();
+                    continue;
+                }
+                Op::Pop => {
+                    self.pop();
+                    continue;
+                }
+                Op::Field(i) => match &self.pop() {
+                    Value::Record(_, fields) => fields
+                        .get(i as usize)
+                        .cloned()
+                        .ok_or_else(|| internal("field index out of range"))?,
+                    v => return Err(expected("a record", v)),
+                },
+                Op::Add => {
+                    self.arith(self.code.spans[at], i64::checked_add)?;
+                    continue;
+                }
+                Op::Sub => {
+                    self.arith(self.code.spans[at], i64::checked_sub)?;
+                    continue;
+                }
+                Op::Mul => {
+                    self.arith(self.code.spans[at], i64::checked_mul)?;
+                    continue;
+                }
+                Op::Div => {
+                    self.divide(self.code.spans[at], i64::checked_div)?;
+                    continue;
+                }
+                Op::Rem => {
+                    self.divide(self.code.spans[at], i64::checked_rem)?;
+                    continue;
+                }
+                Op::Cmp(op) => {
+                    let (b, a) = (self.pop(), self.pop());
+                    Value::Bool(compare(op, &a, &b)?)
+                }
+                Op::Jump(to) => {
+                    pc = to as usize;
+                    continue;
+                }
+                Op::JumpUnless(to) => {
+                    if !matches!(self.pop(), Value::Bool(true)) {
+                        pc = to as usize;
+                    }
+                    continue;
+                }
+                Op::JumpUnlessVariant { slot, id, to } => {
+                    if !matches!(&self.stack[base + slot as usize], Value::Variant(v, _) if *v == id)
+                    {
+                        pc = to as usize;
+                    }
+                    continue;
+                }
+                Op::Payload { slot, into } => {
+                    if let Value::Variant(_, Some(p)) = &self.stack[base + slot as usize] {
+                        self.stack[base + into as usize] = p[0].clone();
+                    }
+                    continue;
+                }
+                Op::Match { slot, pat, to } => {
+                    let value = self.stack[base + slot as usize].clone();
+                    let pat = &self.code.pats[pat as usize];
+                    if !bind(pat, &value, &mut self.stack[base..]) {
+                        pc = to as usize;
+                    }
+                    continue;
+                }
+                Op::RangeNext { state, slot, to } => {
+                    let state = base + state as usize;
+                    let (i, high) = (int(&self.stack[state])?, int(&self.stack[state + 1])?);
+                    if i < high {
+                        self.stack[state] = Value::Int(i + 1);
+                        self.stack[base + slot as usize] = Value::Int(i);
+                    } else {
+                        pc = to as usize;
+                    }
+                    continue;
+                }
+                Op::ListNext { state, slot, to } => {
+                    let state = base + state as usize;
+                    let i = int(&self.stack[state])?;
+                    let Value::List(items) = &self.stack[state + 1] else {
+                        return Err(expected("a list", &self.stack[state + 1]));
+                    };
+                    match usize::try_from(i).ok().and_then(|i| items.get(i)).cloned() {
+                        Some(item) => {
+                            self.stack[state] = Value::Int(i + 1);
+                            self.stack[base + slot as usize] = item;
+                        }
+                        None => pc = to as usize,
+                    }
+                    continue;
+                }
+                Op::Call(i) => {
+                    if self.frames.len() + 1 >= DEPTH + outer {
+                        return Err(Stop::Depth(self.at(self.code.spans[at])));
+                    }
+                    let (module, entry, locals) = self.enter(i);
+                    let args = self.code.fns[i as usize].f.params.len();
+                    let module = std::mem::replace(&mut self.module, module);
+                    self.frames.push(Frame { module, pc, base });
+                    base = self.stack.len() - args;
+                    pc = entry;
+                    self.stack.resize(base + locals, Value::Nothing);
+                    continue;
+                }
+                Op::TailCall(i) => {
+                    let (module, entry, locals) = self.enter(i);
+                    let args = self.code.fns[i as usize].f.params.len();
+                    // The arguments are all evaluated: drop the frame under them
+                    let start = self.stack.len() - args;
+                    for i in 0..args {
+                        self.stack.swap(base + i, start + i);
+                    }
+                    self.stack.truncate(base + args);
+                    self.stack.resize(base + locals, Value::Nothing);
+                    (self.module, pc) = (module, entry);
+                    continue;
+                }
+                Op::Return => {
+                    let value = self.pop();
+                    self.stack.truncate(base);
+                    let Some(frame) = self.frames.pop() else {
+                        return Ok(value);
+                    };
+                    (self.module, pc, base) = (frame.module, frame.pc, frame.base);
+                    value
+                }
+                op => {
+                    if let Some(value) = self.build(op, self.code.spans[at])? {
+                        value
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            self.stack.push(value);
+        }
+    }
+
+    // The ops that allocate, have effects, or only run at compile time, which touch no slot
+    // and no frame. Returns the value to push.
+    #[allow(clippy::too_many_lines)]
+    fn build(&mut self, op: Op, span: Span) -> Eval<Option<Value>> {
+        let value = match op {
+            Op::List(n) => {
+                let items = self.stack.split_off(self.top(n));
+                self.list(span, items)?
+            }
+            Op::Record(id, n) => {
+                self.alloc(span, 8 * n as usize)?;
+                let at = self.top(n);
+                Value::Record(id, self.stack.drain(at..).collect())
+            }
+            Op::Variant(id, has_payload) => {
+                let payload = has_payload.then(|| self.pop());
+                self.variant(span, id, payload)?
+            }
+            Op::Index(checked) => {
+                let (i, items) = (self.pop(), self.pop());
+                let Value::List(items) = &items else {
+                    return Err(expected("a list", &items));
+                };
+                let i = int(&i)?;
+                let item = usize::try_from(i).ok().and_then(|i| items.get(i)).cloned();
+                match (item, checked) {
+                    (Some(item), false) => item,
+                    (None, false) => return Err(internal("a static index was out of range")),
+                    (Some(item), true) => self.variant(span, prelude::OK, Some(item))?,
+                    (None, true) => self.err(span, prelude::OUT_OF_RANGE)?,
+                }
+            }
+            Op::Neg => {
+                let n = int(&self.pop())?.checked_neg();
+                Value::Int(n.ok_or_else(|| self.fault("L040", span))?)
+            }
+            Op::Concat(n) => {
+                let mut out = String::new();
+                for part in self.stack.drain(self.top(n)..) {
+                    match &part {
+                        Value::Text(t) => out.push_str(t),
+                        Value::Int(n) => out.push_str(&n.to_string()),
+                        v => return Err(internal(&format!("a text hole holds {v:?}"))),
+                    }
+                }
+                self.text(span, out)?
+            }
+            Op::IntIn(range) => self.int_in(span, range)?,
+            Op::Prelude(id, n) => {
+                let args = self.stack.split_off(self.top(n));
+                self.prelude(span, id, &args)?
+            }
+            Op::Primitive(i) => {
+                let f = self.code.fns[i as usize].f;
+                let args = self.stack.split_off(self.stack.len() - f.params.len());
+                self.primitive(f, &args)?
+            }
+            Op::Resource(op, n) => self.resource(span, op, n)?,
+            Op::Missing(id) => return Err(Stop::Missing(id)),
+            Op::ClockNow if self.live_clock => Value::Int(super::unix_seconds()),
+            Op::ClockNow => self.unscript(span, "clock")?,
+            Op::FsRead => {
+                let path = text(&self.pop())?;
+                self.fs_read(span, &path)?
+            }
+            Op::CatalogColumns => {
+                let table = text(&self.pop())?;
+                self.catalog_columns(span, &table)?
+            }
+            Op::Log => {
+                let message = text(&self.pop())?;
+                if self.stream_logs {
+                    // `eprintln!` takes the lock per line, and stderr is unbuffered
+                    eprintln!("{message}");
+                } else {
+                    self.logs.push(message.to_string());
+                }
+                Value::Nothing
+            }
+            Op::Assert(_) if self.pop() == Value::Bool(true) => return Ok(None),
+            Op::Assert(message) | Op::Fail(message) => {
+                return Err(Stop::Exception {
+                    message: self.code.messages[message as usize].to_string(),
+                    at: self.at(span),
+                });
+            }
+            Op::TypeOperand => {
+                let Some(Value::TypeExpr(ty)) = self.stack.last() else {
+                    let v = self.pop();
+                    return Err(internal(&format!("`unquote` of {v:?} in a type")));
+                };
+                self.alloc(span, 16 * type_size(ty).0)?;
+                return Ok(None);
+            }
+            Op::TypeList => {
+                let elem = self.type_operand()?;
+                self.type_expr(span, Type::List(Box::new(elem)))?
+            }
+            Op::TypeResult => {
+                let (err, ok) = (self.type_operand()?, self.type_operand()?);
+                self.type_expr(span, Type::Result(Box::new(ok), Box::new(err)))?
+            }
+            Op::Quote(template, n) => {
+                let holes = self.stack.split_off(self.top(n));
+                let values = holes
+                    .iter()
+                    .map(|h| match h {
+                        Value::Expr(ast) => Ok(ast.0.as_ref()),
+                        v => Err(internal(&format!("`unquote` of {v:?}"))),
+                    })
+                    .collect::<Eval<Vec<&QuoteBody>>>()?;
+                let mut body = self.code.quotes[template as usize].clone();
+                crate::ast::quote::fill(&mut body, &values)
+                    .map_err(|_| Stop::Splice(self.at(span)))?;
+                Value::Expr(Ast(Rc::new(body)))
+            }
+            Op::Bug(what) => return Err(internal(&self.code.messages[what as usize])),
+            op => return Err(internal(&format!("{op:?} is not a building op"))),
+        };
+        Ok(Some(value))
+    }
+
+    fn resource(&mut self, span: Span, op: SymbolId, n: u32) -> Eval<Value> {
+        let values = self.stack.split_off(self.top(n));
+        if let Some((_, submitted)) = self.sink.as_mut().filter(|(sink, _)| *sink == op) {
+            submitted.extend(values);
+            return Ok(Value::Nothing);
+        }
+        let symbols = self.symbols;
+        match symbols.get(op as usize).map(|s| &s.kind) {
+            Some(SymbolKind::ResourceOp { resource }) => {
+                self.unscript(span, &symbols[*resource as usize].name)
+            }
+            _ => Err(internal("a resource call of a non-operation")),
+        }
+    }
+
+    // An operand `Op::TypeOperand` has charged
+    fn type_operand(&mut self) -> Eval<Type> {
+        match &self.pop() {
+            Value::TypeExpr(ty) => Ok(ty.as_ref().clone()),
+            v => Err(internal(&format!("`unquote` of {v:?} in a type"))),
+        }
+    }
+
+    // `Err(error)` for a variant with no payload
+    fn err(&mut self, span: Span, error: SymbolId) -> Eval<Value> {
+        self.variant(span, prelude::ERR, Some(Value::Variant(error, None)))
+    }
+
+    fn int_in(&mut self, span: Span, range: u32) -> Eval<Value> {
+        let (lo, hi) = self.code.ranges[range as usize];
+        let parsed = match &self.pop() {
+            Value::Int(n) => Some(i128::from(*n)),
+            Value::Text(t) => parse_int(t),
+            v => return Err(internal(&format!("int_in of {v:?}"))),
+        };
+        match parsed.map(|n| i64::try_from(n).ok().filter(|n| (lo..=hi).contains(n))) {
+            Some(Some(n)) => self.variant(span, prelude::OK, Some(Value::Int(n))),
+            Some(None) => self.err(span, prelude::OUT_OF_RANGE),
+            None => self.err(span, prelude::NOT_AN_INTEGER),
+        }
+    }
+
+    // `L047` when `ty` nests deeper than source can spell, so a generated declaration parses.
+    // A pending operand makes the whole type pending, as its text.
+    fn type_expr(&mut self, span: Span, ty: Type) -> Eval<Value> {
+        let max = crate::parse::MAX_NESTING;
+        let summary = format!("`type(...)` built a type nested deeper than {max}");
+        if !has_pending(&ty) {
+            if type_size(&ty).1 > max {
+                return Err(Stop::Limit(self.at(span), summary));
+            }
+            return Ok(Value::TypeExpr(Rc::new(ty)));
+        }
+        let text = crate::check::types::show(self.symbols, &ty);
+        match crate::provider::type_text(&text) {
+            Some(text) => Ok(Value::TypeExpr(Rc::new(Type::Pending(text)))),
+            None => Err(Stop::Limit(self.at(span), summary)),
+        }
+    }
+
+    // `catalog.columns(table)` as the prelude's `Result<List<Column>, DbMetaError>`
+    fn catalog_columns(&mut self, span: Span, table: &str) -> Eval<Value> {
+        let root = self.root.ok_or(Stop::Skipped)?;
+        let error = match root.catalog_columns(table) {
+            Some(Ok(columns)) => {
+                let columns = columns
+                    .into_iter()
+                    .map(|(name, sql_type)| {
+                        let fields = [self.text(span, name)?, self.text(span, sql_type)?];
+                        self.alloc(span, 16)?;
+                        Ok(Value::Record(prelude::COLUMN, fields.into_iter().collect()))
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                let columns = self.list(span, columns)?;
+                return self.variant(span, prelude::OK, Some(columns));
+            }
+            Some(Err(reason)) => {
+                let reason = self.text(span, reason)?;
+                self.variant(span, prelude::DB_UNAVAILABLE, Some(reason))?
+            }
+            None => self.variant(span, prelude::NOT_CONFIGURED, None)?,
+        };
+        self.variant(span, prelude::ERR, Some(error))
+    }
+
+    // `fs.read(path)` as the prelude's `Result<Text, FsError>`
+    fn fs_read(&mut self, span: Span, path: &str) -> Eval<Value> {
+        let root = self.root.ok_or(Stop::Skipped)?;
+        let error = match root.fs_read(path) {
+            Ok(text) => {
+                let text = self.text(span, text)?;
+                return self.variant(span, prelude::OK, Some(text));
+            }
+            Err(crate::provider::FsFail::TooBig) => {
+                return Err(Stop::Limit(
+                    self.at(span),
+                    format!("`fs.read(\"{path}\")`: the file is over the 1 MiB limit"),
+                ));
+            }
+            Err(crate::provider::FsFail::NotFound) => prelude::NOT_FOUND,
+            Err(crate::provider::FsFail::EscapesRoot) => prelude::ESCAPES_ROOT,
+            Err(crate::provider::FsFail::BadEncoding) => prelude::BAD_ENCODING,
+        };
+        let path = self.text(span, path.to_owned())?;
+        let error = self.variant(span, error, Some(path))?;
+        self.variant(span, prelude::ERR, Some(error))
+    }
+
+    // `record_from_columns`, `record_from_fields`, or `sum_from_variants` of `items`, a list
+    // of a prelude product whose first field is a name; a bad list is the prelude's `fail`
+    fn build_type(&self, span: Span, id: SymbolId, items: &[Value]) -> Eval<Value> {
+        let pairs = items
+            .iter()
+            .map(|c| match c {
+                Value::Record(_, f) => match &f[..] {
+                    [Value::Text(a), b] => Ok((a.to_string(), b)),
+                    _ => Err(internal("a builder item without a name")),
+                },
+                v => Err(internal(&format!("expected a builder item, found {v:?}"))),
+            })
+            .collect::<Eval<Vec<_>>>()?;
+        let ty = |v: &Value| match v {
+            Value::TypeExpr(t) => Ok(t.as_ref().clone()),
+            v => Err(internal(&format!("expected a `TypeExpr`, found {v:?}"))),
+        };
+        let built = match id {
+            prelude::RECORD_FROM_COLUMNS => {
+                let columns = pairs
+                    .into_iter()
+                    .map(|(n, v)| match v {
+                        Value::Text(t) => Ok((n, t.to_string())),
+                        v => Err(internal(&format!("expected a sql type, found {v:?}"))),
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::record_from_columns(&columns)
+            }
+            prelude::RECORD_FROM_FIELDS => {
+                let fields = pairs
+                    .into_iter()
+                    .map(|(n, v)| Ok((n, ty(v)?)))
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::record_from_fields(&fields)
+            }
+            _ => {
+                // A `Nothing` payload is a zero-payload variant
+                let variants = pairs
+                    .into_iter()
+                    .map(|(n, v)| Ok((n, Some(ty(v)?).filter(|t| *t != Type::Nothing))))
+                    .collect::<Eval<Vec<_>>>()?;
+                crate::provider::sum_from_variants(&variants)
+            }
+        };
+        self.built(span, built)
+    }
+
+    // A built `Type`, or the prelude's `fail` at `span`
+    fn built<E: Into<String>>(
+        &self,
+        span: Span,
+        built: Result<crate::provider::Generated<Type>, E>,
+    ) -> Eval<Value> {
+        built
+            .map(|g| Value::Type(Rc::new(g)))
+            .map_err(|message| Stop::Exception {
+                message: message.into(),
+                at: self.at(span),
+            })
+    }
+
+    // The next script element, or `L041`
+    fn unscript(&mut self, span: Span, resource: &str) -> Eval<Value> {
+        self.script.pop_front().ok_or_else(|| Stop::Script {
+            resource: resource.to_owned(),
+            at: self.at(span),
+        })
+    }
+
+    // A prelude function of `args`
+    fn prelude(&mut self, span: Span, id: SymbolId, args: &[Value]) -> Eval<Value> {
+        let arg = |i: usize| {
+            args.get(i)
+                .ok_or_else(|| internal("a prelude call is missing an argument"))
+        };
+        match id {
+            prelude::TRIM => {
+                let t = text(arg(0)?)?;
+                self.text(span, t.trim_matches([' ', '\t', '\n', '\r']).to_owned())
+            }
+            prelude::LOWER => {
+                let t = text(arg(0)?)?;
+                self.text(span, t.to_ascii_lowercase())
+            }
+            prelude::SPLIT => {
+                let (t, separator) = (text(arg(0)?)?, text(arg(1)?)?);
+                if separator.is_empty() {
+                    return Err(self.fault("L046", span));
+                }
+                let parts = t
+                    .split(&*separator)
+                    .map(|part| self.text(span, part.to_owned()))
+                    .collect::<Eval<Vec<_>>>()?;
+                self.list(span, parts)
+            }
+            prelude::JOIN => {
+                let (left, right) = (list(arg(0)?)?, list(arg(1)?)?);
+                self.list(span, left.iter().chain(right.iter()).cloned().collect())
+            }
+            prelude::MAX => Ok(Value::Int(int(arg(0)?)?.max(int(arg(1)?)?))),
+            prelude::LENGTH => Ok(Value::Int(
+                i64::try_from(list(arg(0)?)?.len()).unwrap_or(i64::MAX),
+            )),
+            prelude::RECORD_FROM_COLUMNS
+            | prelude::RECORD_FROM_FIELDS
+            | prelude::SUM_FROM_VARIANTS => self.build_type(span, id, &list(arg(0)?)?),
+            prelude::TYPE_FROM_TEXT => {
+                let t = text(arg(0)?)?;
+                let text = crate::provider::type_text(&t).ok_or_else(|| Stop::Exception {
+                    message: "bad type text".to_owned(),
+                    at: self.at(span),
+                })?;
+                self.alloc(span, text.len())?;
+                Ok(Value::TypeExpr(Rc::new(Type::Pending(text))))
+            }
+            prelude::TYPES_FROM_OPENAPI => {
+                let spec = text(arg(0)?)?;
+                // The tree and the module are proportional to the document
+                self.alloc(span, 8 * spec.len())?;
+                self.built(span, crate::provider::types_from_openapi(&spec))
+            }
+            prelude::SCHEMA => match arg(0)? {
+                Value::Type(module) => {
+                    let name = text(arg(1)?)?;
+                    self.built(span, crate::provider::schema(module, &name))
+                }
+                v => Err(expected("a `Type`", v)),
+            },
+            _ => Err(internal(
+                "a call of a prelude symbol that is not a function",
+            )),
+        }
+    }
+
+    // `money.percent`, the one allowlisted primitive (lingua1.md, Examples): an exact
+    // product, floored, plus one when rounding `half_up` leaves a remainder of 50 or more
+    fn primitive(&self, f: &TirFn, args: &[Value]) -> Eval<Value> {
+        let symbol = &self.symbols[f.id as usize];
+        let (Some(Value::Int(part)), Some(Value::Int(of)), Some(Value::Variant(round, _))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err(internal("`percent` called with the wrong arguments"));
+        };
+        if (symbol.module.as_str(), symbol.name.as_str()) != ("money", "percent") {
+            return Err(internal("a primitive other than `money.percent`"));
+        }
+        let product = i128::from(*part) * i128::from(*of);
+        let (q, r) = (product.div_euclid(100), product.rem_euclid(100));
+        let half_up = self.symbols[*round as usize].name == "half_up";
+        let result = if half_up && r >= 50 { q + 1 } else { q };
+        i64::try_from(result)
+            .map(Value::Int)
+            .map_err(|_| internal("`percent` out of range"))
+    }
+}
+
+#[inline]
+fn compare(op: CmpOp, a: &Value, b: &Value) -> Eval<bool> {
+    let ordering = match (a, b) {
+        _ if op == CmpOp::Eq => return Ok(a == b),
+        _ if op == CmpOp::Ne => return Ok(a != b),
+        (Value::Int(a), Value::Int(b)) => a.cmp(b),
+        _ => return Err(internal("an ordering of non-integers")),
+    };
+    Ok(match op {
+        CmpOp::Lt => ordering.is_lt(),
+        CmpOp::Le => ordering.is_le(),
+        CmpOp::Gt => ordering.is_gt(),
+        _ => ordering.is_ge(),
+    })
+}
+
+// Tests `value` against `pat`, binding into the frame's `slots` as it goes
+fn bind(pat: &Pat, value: &Value, slots: &mut [Value]) -> bool {
+    match (pat, value) {
+        (Pat::Wild, _) => true,
+        (Pat::Bind(slot), v) => {
+            slots[*slot as usize] = v.clone();
+            true
+        }
+        (Pat::Variant(id, inner), Value::Variant(v, payload)) if id == v => {
+            match (inner, payload) {
+                (None, _) => true,
+                (Some(inner), Some(payload)) => bind(inner, &payload[0], slots),
+                (Some(_), None) => false,
+            }
+        }
+        (Pat::Int(n), Value::Int(v)) => n == v,
+        (Pat::Text(t), Value::Text(v)) => *t == &**v,
+        (Pat::List(pats), Value::List(items)) => {
+            pats.len() == items.len()
+                && pats
+                    .iter()
+                    .zip(items.iter())
+                    .all(|(p, v)| bind(p, v, slots))
+        }
+        _ => false,
+    }
+}
+
+// Whether `ty` holds a pending `type_from_text` value
+fn has_pending(ty: &Type) -> bool {
+    match ty {
+        Type::Pending(_) => true,
+        Type::List(t) => has_pending(t),
+        Type::Result(t, e) => has_pending(t) || has_pending(e),
+        _ => false,
+    }
+}
+
+// How many nodes `ty` has, and how deep its `<` `>` nest
+fn type_size(ty: &Type) -> (usize, usize) {
+    match ty {
+        Type::List(elem) => {
+            let (nodes, depth) = type_size(elem);
+            (nodes + 1, depth + 1)
+        }
+        Type::Result(ok, err) => {
+            let (ok, err) = (type_size(ok), type_size(err));
+            (ok.0 + err.0 + 1, ok.1.max(err.1) + 1)
+        }
+        _ => (1, 0),
+    }
+}
+
+// lingua1.md `int_in` on text: an optional `-` and at least one digit, nothing else. The
+// value saturates past `Int` so it reads as out of range.
+fn parse_int(text: &str) -> Option<i128> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let cap = i128::from(i64::MAX) + 2;
+    let magnitude = digits
+        .bytes()
+        .fold(0_i128, |n, b| (n * 10 + i128::from(b - b'0')).min(cap));
+    Some(if negative { -magnitude } else { magnitude })
+}

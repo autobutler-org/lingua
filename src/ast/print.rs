@@ -173,7 +173,8 @@ fn precedence(e: &Expr) -> u8 {
     }
 }
 
-fn op_text(op: BinOp) -> &'static str {
+/// The operator as source.
+pub(crate) fn op_text(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",

@@ -392,19 +392,15 @@ fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
 // [`check_loaded`], with what checked even when there are diagnostics
 fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
     let mut diagnostics = loaded.diagnostics.clone();
-    // Comptime roots and examples may recurse deeper than the main thread's stack allows
-    let (checked, more) = crate::eval::on_big_stack(|| {
-        let (checked, mut more) = decl::check_package(loaded);
-        let runnable = runnable(loaded, &more);
-        more.extend(crate::eval::run_examples(
-            &checked.symbols,
-            &checked.modules,
-            &checked.skip,
-            &checked.fields,
-            &|module| runnable.contains(&module.key),
-        ));
-        (checked, more)
-    });
+    let (checked, mut more) = decl::check_package(loaded);
+    let runnable = runnable(loaded, &more);
+    more.extend(crate::eval::run_examples(
+        &checked.symbols,
+        &checked.modules,
+        &checked.skip,
+        &checked.fields,
+        &|module| runnable.contains(&module.key),
+    ));
     diagnostics.extend(more);
     (checked, finish(diagnostics))
 }
@@ -419,7 +415,7 @@ fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
 pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagnostic>), Error> {
     let loaded = package::load(paths, options, &parse_module)?;
     let mut diagnostics = loaded.diagnostics.clone();
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let (checked, more) = decl::check_package(&loaded);
     diagnostics.extend(more);
     let text = checked
         .requested

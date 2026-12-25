@@ -427,7 +427,7 @@ A hole is parsed as `cmp-expr` (no `match`, no `or return`, no newline). Nested 
 
 `log` uses the same conversion because its parameter is `Text`; the caller writes `"loaded {n} orders"` rather than passing an `Int` directly.
 
-**Limits.** Source file size at most 1 MiB (`L047`). Parser nesting of `()`, `[]`, `match`, and `fn` at most 64 (`L047`). A `TypeExpr` that `unquote` builds nests `<` `>` at most 64 deep (`L047`), so it always prints as source that parses. A list literal of more than 10_000 elements is `L047`.
+**Limits.** Source file size at most 1 MiB (`L047`). Parser nesting of `()`, `[]`, `match`, and `fn` at most 64 (`L047`). A `TypeExpr` that `unquote` builds nests `<` `>` at most 64 deep (`L047`), so it always prints as source that parses. A list literal of more than 10_000 elements is `L047`. The interpreter nests at most 10_000 calls (`L047`), on every host; a `return` of a call to a user function replaces its caller and does not nest.
 
 ### Operator precedence and associativity
 
