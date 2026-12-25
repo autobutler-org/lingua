@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::build::lir::{
-    BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site, Term,
-    dump, site_symbol, text_block,
+    Abi, BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site,
+    Term, dump, site_symbol, text_block,
 };
 use crate::build::lir_eval::{Machine, run_full};
 use crate::build::{Profile, check, lower_with, runtime};
@@ -57,27 +57,35 @@ fn spawn<'scope, T: Send + 'scope>(
         .unwrap()
 }
 
-// The `Debug` and `Release` runs of `source` in the evaluator
-fn eval(source: &Path) -> Result<(Run, Run), String> {
+// The `Debug` run of `source` in the evaluator, and the `Release` run for each ABI, which
+// differ in their tail calls
+fn eval(source: &Path) -> Result<(Run, [Run; 2]), String> {
     let program = check(&[source.to_path_buf()], &Options::default())
         .map_err(|err| format!("check: {err:?}"))?;
-    let [debug, release] = [Profile::Debug, Profile::Release].map(|profile| {
-        lower_with(&program, profile).map_err(|err| format!("{profile:?} lower: {err:?}"))
-    });
-    let (debug, release) = (debug?, release?);
+    let lower = |profile, abi| {
+        lower_with(&program, profile, abi)
+            .map(|lowered| (lowered, profile))
+            .map_err(|err| format!("{profile:?} {abi:?} lower: {err:?}"))
+    };
+    let lowered = [
+        lower(Profile::Debug, Abi::Stack)?,
+        lower(Profile::Release, Abi::Stack)?,
+        lower(Profile::Release, Abi::Register)?,
+    ];
     std::thread::scope(|scope| {
-        let [debug, release] =
-            [(&debug, Profile::Debug), (&release, Profile::Release)].map(|(lowered, profile)| {
-                spawn(scope, move || {
-                    run_full(lowered, profile, &[b"./lingua-out"], MAX_DEPTH)
-                })
-            });
-        let (debug, release) = (debug.join().unwrap(), release.join().unwrap());
+        let runs = lowered.each_ref().map(|(lowered, profile)| {
+            spawn(scope, move || {
+                run_full(lowered, *profile, &[b"./lingua-out"], MAX_DEPTH)
+            })
+        });
+        let [debug, stack, register] = runs.map(|run| run.join().unwrap());
         // Only a fault or an exception leaves references behind
-        if release.output.2 == 0 && release.live > 0 {
-            return Err(format!("release leaks {} blocks", release.live));
+        for release in [&stack, &register] {
+            if release.output.2 == 0 && release.live > 0 {
+                return Err(format!("release leaks {} blocks", release.live));
+            }
         }
-        Ok((debug.output, release.output))
+        Ok((debug.output, [stack.output, register.output]))
     })
 }
 
@@ -92,7 +100,7 @@ fn show((stdout, stderr, exit): &Run) -> String {
 #[test]
 fn release_lir_behaves_as_debug_lir_on_every_case() {
     let cases = cases();
-    let runs: Vec<Result<(Run, Run), String>> = std::thread::scope(|scope| {
+    let runs: Vec<Result<(Run, [Run; 2]), String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = cases
             .iter()
             .map(|source| spawn(scope, move || eval(source)))
@@ -112,10 +120,11 @@ fn release_lir_behaves_as_debug_lir_on_every_case() {
                     show(&want),
                     show(&debug)
                 )),
-                Ok((debug, release)) if release != debug => Some(format!(
-                    "{name}: release LIR differs from debug\n    debug   {}\n    release {}",
+                Ok((debug, release)) if release.iter().any(|run| *run != debug) => Some(format!(
+                    "{name}: release LIR differs from debug\n    debug    {}\n    stack    {}\n    register {}",
                     show(&debug),
-                    show(&release)
+                    show(&release[0]),
+                    show(&release[1])
                 )),
                 Ok(_) => None,
             }
@@ -424,7 +433,7 @@ fn folding_agrees_with_the_evaluator() {
         }
     }
     for entry in functions {
-        let reports = ["first", "second"];
+        let reports = ["first\n", "second\n"];
         let mut program = LirProgram {
             functions: vec![],
             entry,
@@ -535,11 +544,27 @@ fn a_tail_call_reads_its_parameters() {
     let mut b = FnBuilder::new("f", 1, None);
     let one = b.konst(1);
     b.mov(0, one);
-    b.tail_call("g");
+    b.tail_call("g", 1);
     assert_eq!(
         simplified(b.finish()),
         "fn f params=1 vregs=1\nb0:\n  v0 = const 1\n  tailcall g\n"
     );
+}
+
+#[test]
+fn the_arguments_of_a_wider_tail_call_keep_their_registers() {
+    let mut b = FnBuilder::new("f", 1, None);
+    b.reserve(6);
+    let one = b.konst(1);
+    let sum = b.bin(BinOp::Add, 0, one);
+    b.mov(1, sum);
+    b.mov(2, one);
+    b.tail_call("g", 3);
+    let text = simplified(b.finish());
+    assert!(text.starts_with("fn f params=1 vregs=4\n"), "{text}");
+    assert!(text.contains("  v1 = add v0, v"), "{text}");
+    assert!(text.contains("  v2 = const 1\n"), "{text}");
+    assert!(text.ends_with("  tailcall g args=3\n"), "{text}");
 }
 
 #[test]
@@ -562,7 +587,7 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
         b.finish()
     };
     let mut tail = FnBuilder::new("m.tail", 1, Some(0));
-    tail.tail_call("m.half");
+    tail.tail_call("m.half", 1);
     let mut functions = vec![
         half.finish(),
         calls("m.user", "m.half"),
@@ -594,7 +619,7 @@ fn counts(source: &str, profile: Profile) -> [usize; 3] {
         &Options::default(),
     )
     .unwrap();
-    let mut lowered = lower_with(&program, Profile::Debug).unwrap();
+    let mut lowered = lower_with(&program, Profile::Debug, Abi::Stack).unwrap();
     if profile == Profile::Release {
         super::optimize(&mut lowered);
     }
@@ -630,7 +655,7 @@ fn allocs(
     setup: impl FnOnce(&mut Machine) -> Vec<u64>,
 ) -> (u64, usize) {
     let program = check(&[root().join(source)], &Options::default()).unwrap();
-    let lowered = lower_with(&program, profile).unwrap();
+    let lowered = lower_with(&program, profile, Abi::Stack).unwrap();
     let functions: Vec<LirFn> = lowered
         .functions
         .iter()
@@ -683,7 +708,7 @@ fn release(source: &str) -> LirProgram {
         &Options::default(),
     )
     .unwrap();
-    lower_with(&program, Profile::Release).unwrap()
+    lower_with(&program, Profile::Release, Abi::Stack).unwrap()
 }
 
 #[test]

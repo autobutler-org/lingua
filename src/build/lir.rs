@@ -15,6 +15,19 @@ pub type SiteId = u32;
 /// An index into `LirProgram.shapes`.
 pub type ShapeId = u32;
 
+/// How functions pass arguments (docs/build.md, Lingua ABI). Lowering needs to know only which
+/// functions a tail call can reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Abi {
+    /// Every argument and the result in the caller's outgoing area.
+    Stack,
+    /// The first [`REGISTER_ARGS`] arguments and the result in registers.
+    Register,
+}
+
+/// The arguments [`Abi::Register`] passes in registers.
+pub const REGISTER_ARGS: u32 = 6;
+
 /// A read-only data symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoData {
@@ -109,6 +122,16 @@ pub struct LirFn {
     /// Only TIR lowering for [`Profile::Debug`](super::Profile::Debug) sets it, and `opt` does
     /// not keep it up to date. Not in the dump.
     pub lines: Lines,
+}
+
+impl LirFn {
+    /// How many registers, from `v0`, have a fixed number: the parameters, and the arguments of
+    /// every `TailCall`.
+    #[must_use]
+    pub fn fixed(&self) -> u32 {
+        let passed = self.blocks.iter().map(|block| block.term.passed());
+        passed.fold(self.params, u32::max)
+    }
 }
 
 /// Where a function's code came from; empty when that is not tracked.
@@ -296,19 +319,30 @@ pub enum Term {
     Ret(Option<VReg>),
     /// Stops with report `index` of the site ([`site_symbol`]). Never returns.
     Raise(SiteId, usize),
-    /// Tears down this frame and jumps to the callee's entry, prologue included. The
-    /// parameters already hold its arguments, and both share one incoming area and result
-    /// slot, so the callee returns straight to this function's caller.
-    TailCall(SymName),
+    /// Tears down this frame and jumps to the callee's entry, prologue included. The first `n`
+    /// registers already hold its arguments, and it returns straight to this function's caller.
+    /// `n` is this function's parameter count, except that it is any number up to
+    /// [`REGISTER_ARGS`] where both functions have no more parameters than that and the program
+    /// is lowered for [`Abi::Register`].
+    TailCall(SymName, u32),
 }
 
 impl Term {
-    /// The register it reads. A `TailCall` also reads every parameter.
+    /// The register it reads. A `TailCall` reads its arguments besides.
     #[must_use]
     pub fn operand(&self) -> Option<VReg> {
         match self {
             Term::Branch(v, _, _) | Term::Ret(Some(v)) => Some(*v),
-            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(_) => None,
+            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(..) => None,
+        }
+    }
+
+    /// How many registers, from `v0`, a `TailCall` passes on. 0 for the rest.
+    #[must_use]
+    pub fn passed(&self) -> u32 {
+        match self {
+            Term::TailCall(_, args) => *args,
+            _ => 0,
         }
     }
 
@@ -316,7 +350,7 @@ impl Term {
     pub fn operand_mut(&mut self) -> Option<&mut VReg> {
         match self {
             Term::Branch(v, _, _) | Term::Ret(Some(v)) => Some(v),
-            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(_) => None,
+            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(..) => None,
         }
     }
 
@@ -324,7 +358,7 @@ impl Term {
         match self {
             Term::Jump(to) => vec![to],
             Term::Branch(_, then, otherwise) => vec![then, otherwise],
-            Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => vec![],
+            Term::Ret(_) | Term::Raise(..) | Term::TailCall(..) => vec![],
         }
     }
 }
@@ -402,6 +436,11 @@ impl FnBuilder {
             }
             self.lines.blocks[block].push(loc);
         }
+    }
+
+    /// Keeps `v0 .. v(count - 1)` for the arguments of a `TailCall`.
+    pub fn reserve(&mut self, count: u32) {
+        self.vregs = self.vregs.max(count);
     }
 
     pub fn fresh(&mut self) -> VReg {
@@ -528,8 +567,8 @@ impl FnBuilder {
         self.terminate(Term::Raise(site, 0));
     }
 
-    pub fn tail_call(&mut self, f: &str) {
-        self.terminate(Term::TailCall(f.to_owned()));
+    pub fn tail_call(&mut self, f: &str, args: u32) {
+        self.terminate(Term::TailCall(f.to_owned(), args));
     }
 
     /// Runs `then` when `cond != 0`, then continues after it.
@@ -685,7 +724,10 @@ fn dump_fn(out: &mut String, function: &LirFn) {
             Term::Ret(Some(v)) => writeln!(out, "  ret v{v}"),
             Term::Ret(None) => writeln!(out, "  ret"),
             Term::Raise(site, index) => writeln!(out, "  raise {}", site_symbol(*site, *index)),
-            Term::TailCall(f) => writeln!(out, "  tailcall {f}"),
+            Term::TailCall(f, args) if *args == function.params => {
+                writeln!(out, "  tailcall {f}")
+            }
+            Term::TailCall(f, args) => writeln!(out, "  tailcall {f} args={args}"),
         };
     }
 }
@@ -793,6 +835,16 @@ b3:
     }
 
     #[test]
+    fn dump_counts_tail_arguments_that_differ_from_the_parameters() {
+        let mut b = FnBuilder::new("m.f", 2, None);
+        b.tail_call("m.h", 1);
+        assert_eq!(
+            dump(&[b.finish()], &[]),
+            "fn m.f params=2 vregs=2\nb0:\n  tailcall m.h args=1\n"
+        );
+    }
+
+    #[test]
     fn dump_prints_every_form_and_the_sites() {
         let function = LirFn {
             name: "m.f".to_owned(),
@@ -827,7 +879,7 @@ b3:
                 },
                 Block {
                     insts: vec![],
-                    term: Term::TailCall("m.g".to_owned()),
+                    term: Term::TailCall("m.g".to_owned(), 2),
                 },
             ],
             stack_site: Some(0),

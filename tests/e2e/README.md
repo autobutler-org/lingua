@@ -97,6 +97,7 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `sum_payload` | payload variants (`Int` and product), statement match where every arm returns |
 | `arm_join` | match-arm join: a flexible `0` adopts `Cents`; all-literal arms synthesize `Int` and `Text` |
 | `match_open` | `Int` and `Text` scrutinees with literal patterns (including `-1`) and `_` |
+| `match_dispatch` | six variants and eight integers, enough for release to search: arms out of order, two or three arms for one variant with payload patterns, integers on both sides of the listed ones, `INT_MAX`, a binding for the rest |
 | `list_patterns` | `[]`, `[x]`, `["cmd", x]`, `[a, b]`, `_`; matching on `split` results |
 | `result_match` | user error sum, `Ok`/`Err` match, payload error |
 | `or_return` | bare `or return` across calls; `log` in a pure function shows it short-circuits |
@@ -105,6 +106,7 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `int_at_least` | `int_at_least` on `Int` values including `INT_MIN`/`INT_MAX`, adoption into `Cents` under bare `or return` |
 | `bounded_types` | elimination to wider bounds, `/` and `%` bound synthesis, a loop index as a static list-literal index |
 | `arg_order` | named arguments written out of order evaluate in source order (user functions, constructors, `max`, `split`, `join`); an out-of-order `L040` faults before the later argument logs |
+| `many_args` | eight arguments, in order and reversed; tail calls 300000 deep between functions of two, four, and five parameters, with `Text` some of them do not take, and between two and eight; a sum that lives across calls |
 | `max_bound` | `max` restoring `Cents` (either argument order), named args in any order, extremes |
 | `list_basics` | literals, a trailing comma, a multi-line list, `length`, `join` (with `[]` on either side), `List<List<Int>>` |
 | `list_index` | static literal index, checked index returning `Ok`/`Err` (negative, past the end, `INT_MAX`, empty list) |

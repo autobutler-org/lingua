@@ -1,5 +1,21 @@
 use super::*;
 
+// With every register caller-saved, and every parameter in a slot
+fn allocate(blocks: &[Steps], params: u32, vregs: u32, registers: &[Reg]) -> Allocation {
+    let registers = Registers {
+        caller_saved: registers,
+        callee_saved: &[],
+        params: 0,
+    };
+    super::allocate(
+        blocks,
+        params,
+        vregs,
+        &registers,
+        &vec![None; vregs as usize],
+    )
+}
+
 fn step(def: Option<VReg>, reads: &[VReg]) -> Step {
     Step {
         reads: reads.to_vec(),
@@ -152,6 +168,65 @@ fn the_interval_that_ends_last_is_spilled_and_slots_are_shared() {
     assert_eq!(allocation.slots, 1);
 }
 
+#[test]
+fn a_value_used_in_a_loop_keeps_its_register() {
+    // b0: v0, v1 = ...; b1: branch v0; b2: jump b1; b3: ret v1. v0 ends first, but is used more.
+    let blocks = |inner: VReg, outer: VReg| {
+        [
+            block(
+                vec![step(Some(0), &[]), step(Some(1), &[]), step(None, &[])],
+                &[1],
+            ),
+            block(vec![step(None, &[inner])], &[2, 3]),
+            block(vec![step(None, &[])], &[1]),
+            block(vec![step(None, &[outer])], &[]),
+        ]
+    };
+    for (inner, outer) in [(0, 1), (1, 0)] {
+        let homes = allocate(&blocks(inner, outer), 0, 2, &[3]).homes;
+        assert_eq!(homes[inner as usize], Some(Home::Reg(3)));
+        assert_eq!(homes[outer as usize], Some(Home::Slot(0)));
+    }
+}
+
+#[test]
+fn a_loop_is_what_reaches_its_back_edge() {
+    let to = |targets: &[BlockId]| block(vec![], targets);
+    // b1 to b4 is a loop around b2 and b3, whose code comes after its exit, b5
+    let blocks = [
+        to(&[1]),
+        to(&[2, 5]),
+        to(&[3]),
+        to(&[2, 4]),
+        to(&[1]),
+        to(&[]),
+    ];
+    assert_eq!(loop_depths(&blocks), [0, 1, 2, 2, 1, 0]);
+    let blocks = [to(&[2]), to(&[]), to(&[3, 1]), to(&[2])];
+    assert_eq!(loop_depths(&blocks), [0, 0, 1, 1]);
+}
+
+#[test]
+fn a_call_leaves_callee_saved_registers_and_register_parameters_get_slots() {
+    // v0, v1, v2 arrive, v2 on the stack; call(); f(v0, v1, v2)
+    let blocks = [block(vec![call(None, &[]), step(None, &[0, 1, 2, 0])], &[])];
+    let registers = Registers {
+        caller_saved: &[3, 6],
+        callee_saved: &[12],
+        params: 2,
+    };
+    let allocation = super::allocate(&blocks, 3, 3, &registers, &[None, Some(3), None]);
+    assert_eq!(
+        allocation.homes,
+        [Some(Home::Reg(12)), Some(Home::Slot(0)), Some(Home::Param)]
+    );
+    assert_eq!((allocation.slots, allocation.entry), (1, vec![0, 1]));
+    // With no call each has what it wants
+    let blocks = [block(vec![step(None, &[0, 1])], &[])];
+    let allocation = super::allocate(&blocks, 2, 2, &registers, &[Some(6), Some(3)]);
+    assert_eq!(allocation.homes, [6, 3].map(|r| Some(Home::Reg(r))));
+}
+
 // xorshift64
 fn random(state: &mut u64) -> impl FnMut(u32) -> u32 {
     move |n| {
@@ -163,7 +238,7 @@ fn random(state: &mut u64) -> impl FnMut(u32) -> u32 {
 }
 
 // Two registers live at once never share a home, and nothing live across a call is in a
-// register, on random graphs with loops
+// caller-saved register, on random graphs with loops
 #[test]
 fn live_registers_never_share_a_home_on_random_graphs() {
     let mut state = 0x9e37_79b9_7f4a_7c15;
@@ -184,16 +259,23 @@ fn live_registers_never_share_a_home_on_random_graphs() {
             let targets = (0..below(3)).map(|_| below(blocks)).collect();
             graph.push(Steps { steps, targets });
         }
-        let registers = &[3, 6, 7, 8][..=below(4) as usize];
-        let allocation = allocate(&graph, params, vregs, registers);
+        let registers = Registers {
+            caller_saved: &[3, 6, 7, 8][..=below(4) as usize],
+            callee_saved: &[12, 13][..below(3) as usize],
+            params: below(4),
+        };
+        let wants: Vec<Option<Reg>> = (0..vregs)
+            .map(|_| [None, Some(3), Some(7), Some(12)][below(4) as usize])
+            .collect();
+        let allocation = super::allocate(&graph, params, vregs, &registers, &wants);
         // A parameter's own slot is its alone
         let home = |v: VReg| match allocation.homes[v as usize].unwrap() {
             Home::Param => {
-                assert!(v < params);
+                assert!((registers.params..params).contains(&v));
                 (Home::Param, v)
             }
             Home::Slot(slot) => {
-                assert!(v >= params && slot < allocation.slots);
+                assert!(!(registers.params..params).contains(&v) && slot < allocation.slots);
                 (Home::Slot(slot), 0)
             }
             reg @ Home::Reg(_) => (reg, 0),
@@ -219,7 +301,10 @@ fn live_registers_never_share_a_home_on_random_graphs() {
                 }
                 if step.call {
                     assert!(
-                        members(&live).all(|v| !matches!(home(v).0, Home::Reg(_))),
+                        members(&live).all(|v| match home(v).0 {
+                            Home::Reg(reg) => registers.callee_saved.contains(&reg),
+                            _ => true,
+                        }),
                         "{graph:?}\n{allocation:?}"
                     );
                 }
@@ -228,8 +313,8 @@ fn live_registers_never_share_a_home_on_random_graphs() {
             }
         }
         for v in members(&live_in[0]).filter(|v| *v < params) {
-            let in_register = matches!(home(v).0, Home::Reg(_));
-            assert_eq!(allocation.entry.contains(&v), in_register);
+            let moves = home(v).0 != Home::Param;
+            assert_eq!(allocation.entry.contains(&v), moves);
         }
     }
 }

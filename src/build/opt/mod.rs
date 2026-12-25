@@ -5,7 +5,8 @@
 //! and range-checked again, and constant divisors reduced. `tests.rs` is the differential oracle
 //! each pass must keep green.
 //! The passes rely on two facts about lowered LIR: no path reads a register before defining
-//! it, and a `TailCall` reads the parameters.
+//! it, and a `TailCall` reads its arguments,
+//! whose registers keep their numbers.
 
 mod cfg;
 mod constprop;

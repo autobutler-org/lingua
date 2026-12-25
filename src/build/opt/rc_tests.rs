@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use crate::build::lir::{LirProgram, dump};
+use crate::build::lir::{Abi, LirProgram, dump};
 use crate::build::lir_eval::{Machine, Run, run_full};
 use crate::build::runtime::{self, COUNT, SIZE};
 use crate::build::{Profile, lower_with};
@@ -13,7 +13,12 @@ use crate::check::link_source;
 const MIB: usize = 1 << 20;
 
 fn lowered(source: &str) -> LirProgram {
-    lower_with(&link_source("m", source).unwrap(), Profile::Release).unwrap()
+    lower_with(
+        &link_source("m", source).unwrap(),
+        Profile::Release,
+        Abi::Stack,
+    )
+    .unwrap()
 }
 
 // `types`, then a `main` of `body`, which logs `want` and leaves nothing on the heap

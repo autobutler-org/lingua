@@ -2,11 +2,11 @@
 //! `--dynamic`, written as `Prog` lists (docs/build.md, Per-target layer).
 
 use crate::build::arch::amd64::{
-    ADDQ, ANDQ, AX, BX, CMPQ, CX, DI, DX, JCS, JEQ, JNE, LEAQ, MOVQ, R8, R9, R10, SHLQ, SHRQ, SI,
-    SP, SUBQ, SYSCALL, TESTQ,
+    ADDQ, ANDQ, ARGS, AX, BX, CMPQ, CX, DI, DX, JCS, JEQ, JNE, LEAQ, MOVQ, R8, R9, R10, SHLQ, SHRQ,
+    SI, SP, SUBQ, SYSCALL, TESTQ,
 };
 use crate::build::link::slot;
-use crate::build::lir::{RoData, text_block};
+use crate::build::lir::{Abi, RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, LABEL, Prog, RET, TEXT};
 use crate::build::runtime::OOM;
 
@@ -31,6 +31,20 @@ pub const STACK_RESERVE: i64 = 64 << 10;
 
 fn sp(off: i32) -> Addr {
     Addr::Mem { base: SP, off }
+}
+
+// Argument `i` of a shim, which has no frame: at `8 + 8i(SP)`, or in its register
+fn arg(abi: Abi, i: u8) -> Addr {
+    match abi {
+        Abi::Stack => sp(8 + 8 * i32::from(i)),
+        Abi::Register => reg(ARGS[usize::from(i)]),
+    }
+}
+
+// Returns `AX` from a shim of `args` arguments: in the slot after them, or as it is
+fn result(abi: Abi, args: i32) -> Vec<Prog> {
+    let slot = (abi == Abi::Stack).then(|| mov(reg(AX), sp(8 + 8 * args)));
+    slot.into_iter().chain([ret()]).collect()
 }
 
 fn reg(r: u8) -> Addr {
@@ -61,17 +75,21 @@ pub fn rodata() -> Vec<RoData> {
 /// The kernel enters with `SP` 16-byte aligned at `argc`; the stack top is page-aligned, and
 /// each call reserves 16 bytes, so `SP` stays aligned at every call.
 #[must_use]
-pub fn rt0() -> Vec<Prog> {
-    vec![
+pub fn rt0(abi: Abi) -> Vec<Prog> {
+    let mut out = vec![
         Prog::new(TEXT, Addr::sym("_rt0_linux_amd64"), Addr::None),
         mov(reg(SP), reg(AX)),
         op(LEAQ, Addr::sym("rt.argp"), reg(CX)),
         mov(reg(AX), Addr::Mem { base: CX, off: 0 }),
         op(SUBQ, Addr::Imm(16), reg(SP)),
         mov(Addr::Imm(STACK_SIZE), reg(AX)),
-        mov(reg(AX), sp(0)),
-        op(CALL, Addr::None, Addr::sym("rt.sys_mmap")),
-        mov(sp(8), reg(AX)),
+    ];
+    let map = op(CALL, Addr::None, Addr::sym("rt.sys_mmap"));
+    out.extend(match abi {
+        Abi::Stack => vec![mov(reg(AX), sp(0)), map, mov(sp(8), reg(AX))],
+        Abi::Register => vec![map],
+    });
+    out.extend([
         op(TESTQ, reg(AX), reg(AX)),
         Prog::new(JEQ, Addr::None, Addr::Label(0)),
         mov(Addr::Imm(STACK_RESERVE), reg(CX)),
@@ -90,27 +108,32 @@ pub fn rt0() -> Vec<Prog> {
         Prog::new(LABEL, Addr::Label(0), Addr::None),
         op(LEAQ, Addr::sym(OOM), reg(AX)),
         op(JMP, Addr::None, Addr::sym("rt.fault")),
-    ]
+    ]);
+    out
 }
 
 /// `rt.fault`, entered by `JMP` with a report's address in `AX` from any frame (including a
 /// prologue whose stack check failed). It aligns `SP` and calls `rt.die(report)`, which
 /// writes the report and exits 1; it runs inside the stack reserve.
 #[must_use]
-pub fn fault() -> Vec<Prog> {
-    vec![
+pub fn fault(abi: Abi) -> Vec<Prog> {
+    let mut out = vec![
         Prog::new(TEXT, Addr::sym("rt.fault"), Addr::None),
         op(ANDQ, Addr::Imm(-16), reg(SP)),
-        op(SUBQ, Addr::Imm(16), reg(SP)),
-        mov(reg(AX), sp(0)),
-        op(CALL, Addr::None, Addr::sym("rt.die")),
-    ]
+    ];
+    // `Abi::Register` passes the report in `AX` too
+    if abi == Abi::Stack {
+        out.extend([op(SUBQ, Addr::Imm(16), reg(SP)), mov(reg(AX), sp(0))]);
+    }
+    out.push(op(CALL, Addr::None, Addr::sym("rt.die")));
+    out
 }
 
-// A shim: Lingua arguments at 8+8i(SP) (no frame) into the syscall registers, `syscall`, and
-// the result (if any) into the slot after the arguments. `syscall` clobbers CX and R11, which
-// are scratch.
-fn shim(name: &str, number: i64, args: &[Addr], result: Option<i32>) -> Vec<Prog> {
+// A shim: Lingua arguments into the syscall registers, `syscall`, and `tail`, which returns the
+// result. `syscall` clobbers CX and R11, which no Lingua function relies on across a call, and
+// leaves the callee-saved registers alone. Moving the arguments in order never overwrites a
+// later one: of `ARGS`, only the fourth on are syscall registers, and no shim has as many.
+fn shim(name: &str, number: i64, args: &[Addr], tail: Vec<Prog>) -> Vec<Prog> {
     let registers = [DI, SI, DX, R10, R8, R9];
     let mut out = vec![Prog::new(TEXT, Addr::sym(name), Addr::None)];
     out.extend(
@@ -122,66 +145,63 @@ fn shim(name: &str, number: i64, args: &[Addr], result: Option<i32>) -> Vec<Prog
         mov(Addr::Imm(number), reg(AX)),
         op(SYSCALL, Addr::None, Addr::None),
     ]);
-    if let Some(slot) = result {
-        out.push(mov(reg(AX), sp(slot)));
-    }
-    out.push(op(RET, Addr::None, Addr::None));
+    out.extend(tail);
     out
 }
 
 /// The raw shims, one function each.
 #[must_use]
-pub fn shims() -> Vec<Vec<Prog>> {
+pub fn shims(abi: Abi) -> Vec<Vec<Prog>> {
     let imm = Addr::Imm;
+    let arg = |i| arg(abi, i);
     // rt.sys_mmap(size) -> ptr, or 0 for -4095..-1
-    let mut mmap = shim(
+    let mut mapped = vec![
+        mov(imm(-4096), reg(CX)),
+        op(CMPQ, reg(CX), reg(AX)),
+        Prog::new(JCS, Addr::None, Addr::Label(0)),
+    ];
+    mapped.extend(result(abi, 1));
+    mapped.extend([
+        Prog::new(LABEL, Addr::Label(0), Addr::None),
+        mov(imm(0), reg(AX)),
+    ]);
+    mapped.extend(result(abi, 1));
+    let mmap = shim(
         "rt.sys_mmap",
         SYS_MMAP,
         &[
             imm(0),
-            sp(8),
+            arg(0),
             imm(PROT_READ_WRITE),
             imm(MAP_PRIVATE_ANONYMOUS),
             imm(-1),
             imm(0),
         ],
-        None,
+        mapped,
     );
-    mmap.pop();
-    mmap.extend([
-        mov(imm(-4096), reg(CX)),
-        op(CMPQ, reg(CX), reg(AX)),
-        Prog::new(JCS, Addr::None, Addr::Label(0)),
-        mov(reg(AX), sp(16)),
-        op(RET, Addr::None, Addr::None),
-        Prog::new(LABEL, Addr::Label(0), Addr::None),
-        mov(imm(0), reg(AX)),
-        mov(reg(AX), sp(16)),
-        op(RET, Addr::None, Addr::None),
-    ]);
     vec![
         shim(
             "rt.sys_write",
             SYS_WRITE,
-            &[sp(8), sp(16), sp(24)],
-            Some(32),
+            &[arg(0), arg(1), arg(2)],
+            result(abi, 3),
         ),
-        shim("rt.sys_exit", SYS_EXIT_GROUP, &[sp(8)], None),
+        shim("rt.sys_exit", SYS_EXIT_GROUP, &[arg(0)], vec![ret()]),
         mmap,
         shim(
             "rt.sys_clock",
             SYS_CLOCK_GETTIME,
-            &[imm(CLOCK_REALTIME), sp(8)],
-            None,
+            &[imm(CLOCK_REALTIME), arg(0)],
+            vec![ret()],
         ),
-        shim("rt.sys_munmap", SYS_MUNMAP, &[sp(8), sp(16)], None),
-        shim("rt.sys_getpid", SYS_GETPID, &[], Some(8)),
-        shim("rt.sys_gettid", SYS_GETTID, &[], Some(8)),
+        shim("rt.sys_munmap", SYS_MUNMAP, &[arg(0), arg(1)], vec![ret()]),
+        shim("rt.sys_getpid", SYS_GETPID, &[], result(abi, 0)),
+        shim("rt.sys_gettid", SYS_GETTID, &[], result(abi, 0)),
         shim(
             "rt.sys_getaffinity",
             SYS_SCHED_GETAFFINITY,
-            &[imm(0), imm(AFFINITY_BYTES), sp(8)],
-            Some(16),
+            &[imm(0), imm(AFFINITY_BYTES), arg(0)],
+            result(abi, 1),
         ),
     ]
 }
@@ -199,9 +219,10 @@ pub const IMPORTS: [&str; 8] = [
     "sched_getaffinity",
 ];
 
-// A C shim: Lingua arguments at 8+8i(SP) into the C argument registers, `SP` saved in BX
-// (callee-saved in C, scratch in Lingua) and aligned to 16 for the C ABI, a call through
-// `symbol`'s import slot, and `SP` restored. `tail` adapts the result in AX and returns.
+// A C shim: Lingua arguments into the C argument registers, in an order that suits them as in
+// `shim`, `SP` saved in BX (callee-saved in C, not in Lingua) and aligned to 16 for the C ABI, a
+// call through `symbol`'s import slot, and `SP` restored. C also keeps every register that Lingua
+// functions rely on across a call. `tail` adapts the result in AX and returns.
 fn c_shim(name: &str, symbol: &str, args: &[Addr], tail: Vec<Prog>) -> Vec<Prog> {
     let registers = [DI, SI, DX, CX, R8, R9];
     let mut out = vec![Prog::new(TEXT, Addr::sym(name), Addr::None)];
@@ -225,11 +246,6 @@ fn ret() -> Prog {
     op(RET, Addr::None, Addr::None)
 }
 
-// Stores AX in the result slot and returns
-fn result(slot: i32) -> Vec<Prog> {
-    vec![mov(reg(AX), sp(slot)), ret()]
-}
-
 // A C `int` in EAX, zero-extended into AX: the upper half is undefined after the call
 fn zero_extend_int() -> Vec<Prog> {
     vec![
@@ -243,45 +259,45 @@ fn zero_extend_int() -> Vec<Prog> {
 /// becomes the raw shims' failure value. `write`'s `-1` reads as an error other than `EINTR`,
 /// which the kernel does not return to a program with no signal handlers.
 #[must_use]
-pub fn c_shims() -> Vec<Vec<Prog>> {
+pub fn c_shims(abi: Abi) -> Vec<Vec<Prog>> {
     let imm = Addr::Imm;
+    let arg = |i| arg(abi, i);
     // MAP_FAILED (-1) is 0
-    let mmap = vec![
+    let mut mmap = vec![
         op(CMPQ, reg(AX), imm(-1)),
         Prog::new(JNE, Addr::None, Addr::Label(0)),
         mov(imm(0), reg(AX)),
         Prog::new(LABEL, Addr::Label(0), Addr::None),
-        mov(reg(AX), sp(16)),
-        ret(),
     ];
+    mmap.extend(result(abi, 1));
     // sched_getaffinity returns 0 and zero-fills the rest of the mask, so success is every byte
     let mut affinity = zero_extend_int();
     affinity.extend([
         op(TESTQ, reg(AX), reg(AX)),
         Prog::new(JNE, Addr::None, Addr::Label(0)),
         mov(imm(AFFINITY_BYTES), reg(AX)),
-        mov(reg(AX), sp(16)),
-        ret(),
+    ]);
+    affinity.extend(result(abi, 1));
+    affinity.extend([
         Prog::new(LABEL, Addr::Label(0), Addr::None),
         mov(imm(-1), reg(AX)),
-        mov(reg(AX), sp(16)),
-        ret(),
     ]);
-    let pid = || [zero_extend_int(), result(8)].concat();
+    affinity.extend(result(abi, 1));
+    let pid = || [zero_extend_int(), result(abi, 0)].concat();
     vec![
         c_shim(
             "rt.sys_write",
             "write",
-            &[sp(8), sp(16), sp(24)],
-            result(32),
+            &[arg(0), arg(1), arg(2)],
+            result(abi, 3),
         ),
-        c_shim("rt.sys_exit", "_exit", &[sp(8)], vec![ret()]),
+        c_shim("rt.sys_exit", "_exit", &[arg(0)], vec![ret()]),
         c_shim(
             "rt.sys_mmap",
             "mmap",
             &[
                 imm(0),
-                sp(8),
+                arg(0),
                 imm(PROT_READ_WRITE),
                 imm(MAP_PRIVATE_ANONYMOUS),
                 imm(-1),
@@ -292,16 +308,16 @@ pub fn c_shims() -> Vec<Vec<Prog>> {
         c_shim(
             "rt.sys_clock",
             "clock_gettime",
-            &[imm(CLOCK_REALTIME), sp(8)],
+            &[imm(CLOCK_REALTIME), arg(0)],
             vec![ret()],
         ),
-        c_shim("rt.sys_munmap", "munmap", &[sp(8), sp(16)], vec![ret()]),
+        c_shim("rt.sys_munmap", "munmap", &[arg(0), arg(1)], vec![ret()]),
         c_shim("rt.sys_getpid", "getpid", &[], pid()),
         c_shim("rt.sys_gettid", "gettid", &[], pid()),
         c_shim(
             "rt.sys_getaffinity",
             "sched_getaffinity",
-            &[imm(0), imm(AFFINITY_BYTES), sp(8)],
+            &[imm(0), imm(AFFINITY_BYTES), arg(0)],
             affinity,
         ),
     ]

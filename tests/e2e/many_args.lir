@@ -1,0 +1,300 @@
+fn many_args.digits params=8 vregs=30 stack=site.0
+b0:
+  v8 = const 10
+  v9 = mul.chk v0, v8 @site.1
+  v10 = add.chk v9, v1 @site.2
+  v11 = const 10
+  v12 = mul.chk v10, v11 @site.3
+  v13 = add.chk v12, v2 @site.4
+  v14 = const 10
+  v15 = mul.chk v13, v14 @site.5
+  v16 = add.chk v15, v3 @site.6
+  v17 = move v16
+  v18 = const 10
+  v19 = mul.chk v17, v18 @site.7
+  v20 = add.chk v19, v4 @site.8
+  v21 = const 10
+  v22 = mul.chk v20, v21 @site.9
+  v23 = add.chk v22, v5 @site.10
+  v24 = const 10
+  v25 = mul.chk v23, v24 @site.11
+  v26 = add.chk v25, v6 @site.12
+  v27 = const 10
+  v28 = mul.chk v26, v27 @site.13
+  v29 = add.chk v28, v7 @site.14
+  ret v29
+
+fn many_args.backward params=8 vregs=16 stack=site.15
+b0:
+  v8 = move v7
+  v9 = move v6
+  v10 = move v5
+  v11 = move v4
+  v12 = move v3
+  v13 = move v2
+  v14 = move v1
+  v15 = move v0
+  v0 = move v8
+  v1 = move v9
+  v2 = move v10
+  v3 = move v11
+  v4 = move v12
+  v5 = move v13
+  v6 = move v14
+  v7 = move v15
+  tailcall many_args.digits
+
+fn many_args.narrow params=5 vregs=18 stack=site.16
+b0:
+  v5 = const 0
+  v6 = addr str.0
+  v7 = const 24
+  v8 = call rt.alloc(v7)
+  v9 = const 2
+  store v8, 0, v9
+  store v8, 8, v1
+  store v8, 16, v6
+  v10 = call rt.text_concat(v8)
+  v11 = addr str.1
+  v12 = addr str.2
+  v13 = move v0
+  v14 = move v5
+  v15 = move v10
+  v16 = move v11
+  v17 = move v12
+  v0 = move v13
+  v1 = move v14
+  v2 = move v15
+  v3 = move v16
+  v4 = move v17
+  tailcall many_args.wide
+
+fn many_args.wide params=5 vregs=23 stack=site.17
+b0:
+  v5 = const 0
+  v6 = eq v0, v5
+  branch v6, b1, b2
+b1:
+  v7 = addr str.3
+  v8 = addr str.3
+  v9 = call rt.int_to_text(v1)
+  v10 = const 48
+  v11 = call rt.alloc(v10)
+  v12 = const 5
+  store v11, 0, v12
+  store v11, 8, v2
+  store v11, 16, v7
+  store v11, 24, v3
+  store v11, 32, v8
+  store v11, 40, v9
+  v13 = call rt.text_concat(v11)
+  ret v13
+b2:
+  jump b3
+b3:
+  v14 = add.chk v1, v0 @site.18
+  v15 = move v14
+  v16 = const 1
+  v17 = sub.chk v0, v16 @site.19
+  v18 = move v17
+  v19 = move v18
+  v20 = move v3
+  v21 = move v2
+  v22 = move v15
+  v0 = move v19
+  v1 = move v20
+  v2 = move v21
+  v3 = move v22
+  tailcall many_args.swap
+
+fn many_args.swap params=5 vregs=10 stack=site.20
+b0:
+  v5 = move v0
+  v6 = move v3
+  v7 = move v2
+  v8 = move v1
+  v9 = move v2
+  v0 = move v5
+  v1 = move v6
+  v2 = move v7
+  v3 = move v8
+  v4 = move v9
+  tailcall many_args.wide
+
+fn many_args.spread params=8 vregs=24 stack=site.21
+b0:
+  v8 = const 0
+  v9 = eq v0, v8
+  branch v9, b1, b2
+b1:
+  ret v1
+b2:
+  jump b3
+b3:
+  v10 = const 1
+  v11 = const 2
+  v12 = const 3
+  v13 = const 4
+  v14 = const 5
+  v15 = const 6
+  v16 = move v1
+  v17 = move v10
+  v18 = move v11
+  v19 = move v12
+  v20 = move v13
+  v21 = move v14
+  v22 = move v15
+  v23 = move v0
+  v0 = move v16
+  v1 = move v17
+  v2 = move v18
+  v3 = move v19
+  v4 = move v20
+  v5 = move v21
+  v6 = move v22
+  v7 = move v23
+  tailcall many_args.gather
+
+fn many_args.gather params=8 vregs=18 stack=site.22
+b0:
+  v8 = const 1
+  v9 = sub.chk v7, v8 @site.23
+  v10 = add.chk v0, v1 @site.24
+  v11 = add.chk v10, v2 @site.25
+  v12 = add.chk v11, v3 @site.26
+  v13 = add.chk v12, v4 @site.27
+  v14 = add.chk v13, v5 @site.28
+  v15 = add.chk v14, v6 @site.29
+  v16 = move v9
+  v17 = move v15
+  v0 = move v16
+  v1 = move v17
+  tailcall many_args.spread
+
+fn many_args.main params=0 vregs=73 stack=site.30
+b0:
+  v0 = const 1
+  v1 = const 2
+  v2 = const 3
+  v3 = const 4
+  v4 = const 5
+  v5 = const 6
+  v6 = const 7
+  v7 = const 8
+  v8 = call many_args.digits(v0, v1, v2, v3, v4, v5, v6, v7)
+  v9 = call rt.int_to_text(v8)
+  v10 = const 16
+  v11 = call rt.alloc(v10)
+  v12 = const 1
+  store v11, 0, v12
+  store v11, 8, v9
+  v13 = call rt.text_concat(v11)
+  v14 = call rt.log(v13)
+  v15 = const 1
+  v16 = const 2
+  v17 = const 3
+  v18 = const 4
+  v19 = const 5
+  v20 = const 6
+  v21 = const 7
+  v22 = const 8
+  v23 = call many_args.backward(v15, v16, v17, v18, v19, v20, v21, v22)
+  v24 = call rt.int_to_text(v23)
+  v25 = const 16
+  v26 = call rt.alloc(v25)
+  v27 = const 1
+  store v26, 0, v27
+  store v26, 8, v24
+  v28 = call rt.text_concat(v26)
+  v29 = call rt.log(v28)
+  v30 = const 300000
+  v31 = addr str.4
+  v32 = const 0
+  v33 = call many_args.narrow(v30, v31, v32, v32, v32)
+  v34 = call rt.log(v33)
+  v35 = const 300000
+  v36 = const 0
+  v37 = const 0
+  v38 = call many_args.spread(v35, v36, v37, v37, v37, v37, v37, v37)
+  v39 = call rt.int_to_text(v38)
+  v40 = const 16
+  v41 = call rt.alloc(v40)
+  v42 = const 1
+  store v41, 0, v42
+  store v41, 8, v39
+  v43 = call rt.text_concat(v41)
+  v44 = call rt.log(v43)
+  v45 = const 0
+  v46 = move v45
+  v47 = const 0
+  v48 = const 5
+  v49 = move v48
+  v50 = move v47
+  jump b1
+b1:
+  v51 = lt v50, v49
+  branch v51, b2, b3
+b2:
+  v52 = move v50
+  v53 = const 0
+  v54 = const 0
+  v55 = const 0
+  v56 = const 0
+  v57 = const 0
+  v58 = const 0
+  v59 = call many_args.digits(v53, v54, v55, v56, v57, v58, v52, v46)
+  v60 = move v59
+  v61 = add.chk v46, v60 @site.31
+  v62 = const 9
+  v63 = mul.chk v62, v52 @site.32
+  v64 = sub.chk v61, v63 @site.33
+  v46 = move v64
+  v65 = const 1
+  v50 = add v50, v65
+  jump b1
+b3:
+  v66 = call rt.int_to_text(v46)
+  v67 = const 16
+  v68 = call rt.alloc(v67)
+  v69 = const 1
+  store v68, 0, v69
+  store v68, 8, v66
+  v70 = call rt.text_concat(v68)
+  v71 = call rt.log(v70)
+  v72 = const 0
+  ret v72
+
+site.0 fault L077 many_args.lf:1:1
+site.1 fault L040 many_args.lf:15:16
+site.2 fault L040 many_args.lf:15:16
+site.3 fault L040 many_args.lf:15:15
+site.4 fault L040 many_args.lf:15:15
+site.5 fault L040 many_args.lf:15:14
+site.6 fault L040 many_args.lf:15:14
+site.7 fault L040 many_args.lf:16:13
+site.8 fault L040 many_args.lf:16:13
+site.9 fault L040 many_args.lf:16:12
+site.10 fault L040 many_args.lf:16:12
+site.11 fault L040 many_args.lf:16:11
+site.12 fault L040 many_args.lf:16:11
+site.13 fault L040 many_args.lf:16:10
+site.14 fault L040 many_args.lf:16:10
+site.15 fault L077 many_args.lf:19:1
+site.16 fault L077 many_args.lf:36:1
+site.17 fault L077 many_args.lf:47:1
+site.18 fault L040 many_args.lf:61:50
+site.19 fault L040 many_args.lf:61:62
+site.20 fault L077 many_args.lf:64:1
+site.21 fault L077 many_args.lf:77:1
+site.22 fault L077 many_args.lf:91:1
+site.23 fault L040 many_args.lf:105:20
+site.24 fault L040 many_args.lf:105:33
+site.25 fault L040 many_args.lf:105:33
+site.26 fault L040 many_args.lf:105:33
+site.27 fault L040 many_args.lf:105:33
+site.28 fault L040 many_args.lf:105:33
+site.29 fault L040 many_args.lf:105:33
+site.30 fault L077 many_args.lf:108:1
+site.31 fault L040 many_args.lf:118:17
+site.32 fault L040 many_args.lf:118:32
+site.33 fault L040 many_args.lf:118:17

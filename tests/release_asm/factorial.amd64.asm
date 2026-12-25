@@ -1,30 +1,24 @@
 TEXT factorial.factorial(SB)
-  LEAQ  -32(SP), R11
+  LEAQ  -24(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L3
-  PUSHQ BP
-  MOVQ  SP, BP
-  SUBQ  $16, SP
-  MOVQ  16(BP), AX
-  CMPQ  AX, $1
+  PUSHQ R12
+  MOVQ  AX, R12
+  CMPQ  R12, $1
   JGT   L2
 LABEL L1
-  MOVQ  $1, 24(BP)
-  MOVQ  BP, SP
-  POPQ  BP
+  MOVL  $1, AX
+  POPQ  R12
   RET
 LABEL L2
-  MOVQ  16(BP), AX
-  LEAQ  -1(AX), BX
-  MOVQ  BX, 0(SP)
+  LEAQ  -1(R12), R9
+  MOVQ  R9, AX
   CALL  factorial.factorial(SB)
-  MOVQ  8(SP), BX
-  MOVQ  16(BP), CX
-  IMULQ CX, BX
+  MOVQ  AX, R9
+  IMULQ R9, R12
   JOS   L4
-  MOVQ  BX, 24(BP)
-  MOVQ  BP, SP
-  POPQ  BP
+  MOVQ  R12, AX
+  POPQ  R12
   RET
 LABEL L3
   LEAQ  site.0(SB), AX
@@ -34,84 +28,64 @@ LABEL L4
   JMP   rt.fault(SB)
 
 TEXT factorial.main(SB)
-  LEAQ  -80(SP), R11
+  LEAQ  -56(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L4
-  PUSHQ BP
-  MOVQ  SP, BP
-  SUBQ  $64, SP
-  XORL  AX, AX
-  MOVQ  AX, -8(BP)
+  PUSHQ R12
+  PUSHQ R13
+  PUSHQ R14
+  PUSHQ R15
+  SUBQ  $8, SP
+  XORL  R12, R12
 LABEL L1
-  MOVQ  -8(BP), AX
-  CMPQ  AX, $6
+  CMPQ  R12, $6
   JGE   L3
 LABEL L2
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R12, AX
   CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -16(BP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  AX, R13
+  MOVQ  R12, AX
   CALL  factorial.factorial(SB)
-  MOVQ  8(SP), BX
-  MOVQ  BX, 0(SP)
+  MOVQ  AX, R9
   CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -24(BP)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
-  LEAQ  str.0(SB), AX
-  MOVQ  AX, 8(SP)
-  MOVQ  -24(BP), AX
-  MOVQ  AX, 16(SP)
+  MOVQ  AX, R14
+  MOVQ  R13, AX
+  MOVQ  R14, CX
+  LEAQ  str.0(SB), BX
   CALL  rt.text_concat3(SB)
-  MOVQ  24(SP), AX
-  MOVQ  AX, -32(BP)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  AX, R15
+  MOVQ  R13, AX
   CALL  rt.drop(SB)
-  MOVQ  -24(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R14, AX
   CALL  rt.drop(SB)
-  MOVQ  -32(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R15, AX
   CALL  rt.log(SB)
-  MOVQ  -32(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R15, AX
   CALL  rt.drop(SB)
-  MOVQ  -8(BP), AX
-  ADDQ  $1, AX
-  MOVQ  AX, -8(BP)
+  ADDQ  $1, R12
   JMP   L1
 LABEL L3
-  MOVQ  $20, 0(SP)
+  MOVL  $20, AX
   CALL  factorial.factorial(SB)
-  MOVQ  8(SP), BX
-  MOVQ  BX, 0(SP)
+  MOVQ  AX, R9
   CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -8(BP)
+  MOVQ  AX, R12
+  MOVQ  R12, BX
   LEAQ  str.1(SB), AX
-  MOVQ  AX, 0(SP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 8(SP)
   CALL  rt.text_concat2(SB)
-  MOVQ  16(SP), AX
-  MOVQ  AX, -16(BP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  AX, R13
+  MOVQ  R12, AX
   CALL  rt.drop(SB)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R13, AX
   CALL  rt.log(SB)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R13, AX
   CALL  rt.drop(SB)
-  MOVQ  $0, 16(BP)
-  MOVQ  BP, SP
-  POPQ  BP
+  XORL  AX, AX
+  ADDQ  $8, SP
+  POPQ  R15
+  POPQ  R14
+  POPQ  R13
+  POPQ  R12
   RET
 LABEL L4
   LEAQ  site.3(SB), AX

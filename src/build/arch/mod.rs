@@ -3,6 +3,8 @@
 pub mod amd64;
 pub mod arm64;
 
+use super::Profile;
+use super::lir::Abi;
 use super::prog::{Loc, SymName};
 
 /// A field in a function's bytes that the linker patches once every symbol has an address.
@@ -44,6 +46,17 @@ pub enum Arch {
     Arm64,
     /// Written straight from LIR by `link::wasm`: it has no `Prog` or [`Encoded`] form.
     Wasm32,
+}
+
+impl Arch {
+    /// The convention every function of a `profile` build follows.
+    #[must_use]
+    pub fn abi(self, profile: Profile) -> Abi {
+        match (self, profile) {
+            (Arch::Amd64, Profile::Release) => Abi::Register,
+            _ => Abi::Stack,
+        }
+    }
 }
 
 /// One function after encoding: its bytes and the relocations into them.

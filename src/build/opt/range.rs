@@ -254,7 +254,7 @@ impl<'a> Walk<'a> {
                 .into_iter()
                 .filter_map(|(to, taken)| Some((to, self.assuming(test, taken)?)))
                 .collect(),
-            Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => vec![],
+            Term::Ret(_) | Term::Raise(..) | Term::TailCall(..) => vec![],
         }
     }
 

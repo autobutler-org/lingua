@@ -1,0 +1,372 @@
+(program
+  (main "main")
+  (module "many_args" "many_args.lf"
+    (functions
+      (fn "digits"
+        (params
+          (param "a#53" int)
+          (param "b#54" int)
+          (param "c#55" int)
+          (param "d#56" int)
+          (param "e#57" int)
+          (param "f#58" int)
+          (param "g#59" int)
+          (param "h#60" int))
+        int
+        pure
+        (examples
+          (example "in order" function
+            (inputs
+              (input "a#53" (int 1 : int))
+              (input "b#54" (int 2 : int))
+              (input "c#55" (int 3 : int))
+              (input "d#56" (int 4 : int))
+              (input "e#57" (int 5 : int))
+              (input "f#58" (int 6 : int))
+              (input "g#59" (int 7 : int))
+              (input "h#60" (int 8 : int)))
+            (value (int 12345678 : int))))
+        (statements
+          (let "high"
+            (add
+              (mul
+                (add
+                  (mul
+                    (add
+                      (mul (local "a#53" : int) (int 10 : int) : int)
+                      (local "b#54" : int)
+                      :
+                      int)
+                    (int 10 : int)
+                    :
+                    int)
+                  (local "c#55" : int)
+                  :
+                  int)
+                (int 10 : int)
+                :
+                int)
+              (local "d#56" : int)
+              :
+              int))
+          (return
+            (add
+              (mul
+                (add
+                  (mul
+                    (add
+                      (mul
+                        (add
+                          (mul (local "high" : int) (int 10 : int) : int)
+                          (local "e#57" : int)
+                          :
+                          int)
+                        (int 10 : int)
+                        :
+                        int)
+                      (local "f#58" : int)
+                      :
+                      int)
+                    (int 10 : int)
+                    :
+                    int)
+                  (local "g#59" : int)
+                  :
+                  int)
+                (int 10 : int)
+                :
+                int)
+              (local "h#60" : int)
+              :
+              int))))
+      (fn "backward"
+        (params
+          (param "a#61" int)
+          (param "b#62" int)
+          (param "c#63" int)
+          (param "d#64" int)
+          (param "e#65" int)
+          (param "f#66" int)
+          (param "g#67" int)
+          (param "h#68" int))
+        int
+        pure
+        (examples
+          (example "reversed" function
+            (inputs
+              (input "a#61" (int 1 : int))
+              (input "b#62" (int 2 : int))
+              (input "c#63" (int 3 : int))
+              (input "d#64" (int 4 : int))
+              (input "e#65" (int 5 : int))
+              (input "f#66" (int 6 : int))
+              (input "g#67" (int 7 : int))
+              (input "h#68" (int 8 : int)))
+            (value (int 87654321 : int))))
+        (statements
+          (return
+            (call "digits"
+              (local "h#68" : int)
+              (local "g#67" : int)
+              (local "f#66" : int)
+              (local "e#65" : int)
+              (local "d#64" : int)
+              (local "c#63" : int)
+              (local "b#62" : int)
+              (local "a#61" : int)
+              :
+              int))))
+      (fn "narrow"
+        (params (param "n#69" int) (param "label" text))
+        text
+        pure
+        (examples
+          (example "hands on to a wider function" function
+            (inputs
+              (input "n#69" (int 0 : int))
+              (input "label" (text "x" : text)))
+            (value (text "x a b 0" : text))))
+        (statements
+          (return
+            (call "wide"
+              (local "n#69" : int)
+              (int 0 : int)
+              (concat (local "label" : text) (text " a" : text) : text)
+              (text "b" : text)
+              (text "unused" : text)
+              :
+              text))))
+      (fn "wide"
+        (params
+          (param "n#71" int)
+          (param "sum#72" int)
+          (param "first#73" text)
+          (param "second#74" text)
+          (param "spare" text))
+        text
+        pure
+        (examples
+          (example "done" function
+            (inputs
+              (input "n#71" (int 0 : int))
+              (input "sum#72" (int 3 : int))
+              (input "first#73" (text "a" : text))
+              (input "second#74" (text "b" : text))
+              (input "spare" (text "" : text)))
+            (value (text "a b 3" : text))))
+        (statements
+          (if
+            (cmp eq (local "n#71" : int) (int 0 : int) : bool)
+            (then
+              (return
+                (concat
+                  (local "first#73" : text)
+                  (text " " : text)
+                  (local "second#74" : text)
+                  (text " " : text)
+                  (local "sum#72" : int)
+                  :
+                  text)))
+            (else))
+          (return
+            (let
+              (bindings
+                (binding "arg#91"
+                  (add (local "sum#72" : int) (local "n#71" : int) : int))
+                (binding "arg#92"
+                  (sub (local "n#71" : int) (int 1 : int) : int)))
+              (call "swap"
+                (local "arg#92" : int)
+                (local "second#74" : text)
+                (local "first#73" : text)
+                (local "arg#91" : int)
+                :
+                text)
+              :
+              text))))
+      (fn "swap"
+        (params
+          (param "n#76" int)
+          (param "first#77" text)
+          (param "second#78" text)
+          (param "sum#79" int))
+        text
+        pure
+        (examples
+          (example "back" function
+            (inputs
+              (input "n#76" (int 0 : int))
+              (input "first#77" (text "b" : text))
+              (input "second#78" (text "a" : text))
+              (input "sum#79" (int 1 : int)))
+            (value (text "a b 1" : text))))
+        (statements
+          (return
+            (call "wide"
+              (local "n#76" : int)
+              (local "sum#79" : int)
+              (local "second#78" : text)
+              (local "first#77" : text)
+              (local "second#78" : text)
+              :
+              text))))
+      (fn "spread"
+        (params (param "n#80" int) (param "seed" int))
+        int
+        pure
+        (examples
+          (example "through a function with arguments on the stack" function
+            (inputs (input "n#80" (int 2 : int)) (input "seed" (int 1 : int)))
+            (value (int 43 : int))))
+        (statements
+          (if
+            (cmp eq (local "n#80" : int) (int 0 : int) : bool)
+            (then (return (local "seed" : int)))
+            (else))
+          (return
+            (call "gather"
+              (local "seed" : int)
+              (int 1 : int)
+              (int 2 : int)
+              (int 3 : int)
+              (int 4 : int)
+              (int 5 : int)
+              (int 6 : int)
+              (local "n#80" : int)
+              :
+              int))))
+      (fn "gather"
+        (params
+          (param "a#82" int)
+          (param "b#83" int)
+          (param "c#84" int)
+          (param "d#85" int)
+          (param "e#86" int)
+          (param "f#87" int)
+          (param "g#88" int)
+          (param "h#89" int))
+        int
+        pure
+        (examples
+          (example "one round" function
+            (inputs
+              (input "a#82" (int 1 : int))
+              (input "b#83" (int 1 : int))
+              (input "c#84" (int 2 : int))
+              (input "d#85" (int 3 : int))
+              (input "e#86" (int 4 : int))
+              (input "f#87" (int 5 : int))
+              (input "g#88" (int 6 : int))
+              (input "h#89" (int 1 : int)))
+            (value (int 22 : int))))
+        (statements
+          (return
+            (call "spread"
+              (sub (local "h#89" : int) (int 1 : int) : int)
+              (add
+                (add
+                  (add
+                    (add
+                      (add
+                        (add (local "a#82" : int) (local "b#83" : int) : int)
+                        (local "c#84" : int)
+                        :
+                        int)
+                      (local "d#85" : int)
+                      :
+                      int)
+                    (local "e#86" : int)
+                    :
+                    int)
+                  (local "f#87" : int)
+                  :
+                  int)
+                (local "g#88" : int)
+                :
+                int)
+              :
+              int))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (call "digits"
+                  (int 1 : int)
+                  (int 2 : int)
+                  (int 3 : int)
+                  (int 4 : int)
+                  (int 5 : int)
+                  (int 6 : int)
+                  (int 7 : int)
+                  (int 8 : int)
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (call "backward"
+                  (int 1 : int)
+                  (int 2 : int)
+                  (int 3 : int)
+                  (int 4 : int)
+                  (int 5 : int)
+                  (int 6 : int)
+                  (int 7 : int)
+                  (int 8 : int)
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "narrow" (int 300000 : int) (text "tail" : text) : text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (call "spread" (int 300000 : int) (int 0 : int) : int)
+                :
+                text)
+              :
+              nothing))
+          (let "total" (int 0 : int))
+          (for-range "i"
+            (int 0 : int)
+            (int 5 : int)
+            (statements
+              (let "here"
+                (call "digits"
+                  (int 0 : int)
+                  (int 0 : int)
+                  (int 0 : int)
+                  (int 0 : int)
+                  (int 0 : int)
+                  (int 0 : int)
+                  (local "i" : (bound 0 4))
+                  (local "total" : int)
+                  :
+                  int))
+              (set "total"
+                (sub
+                  (add (local "total" : int) (local "here" : int) : int)
+                  (mul
+                    (int 9 : int)
+                    (local "i" : (bound 0 4))
+                    :
+                    (bound 0 int-max))
+                  :
+                  int))))
+          (expr (log (concat (local "total" : int) : text) : nothing))
+          (return (nothing : nothing)))))))
