@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 
 use crate::build::Profile;
 use crate::build::lir::{
-    BinOp, Block, BlockId, ChkOp, CmpOp, Inst, LirFn, LirProgram, RoData, SiteId, Term, VReg,
-    site_symbol, text_block,
+    BinOp, Block, BlockId, ChkOp, CmpOp, Inst, Lines, LirFn, LirProgram, RoData, SiteId, Term,
+    VReg, site_symbol, text_block,
 };
 use crate::build::runtime;
 
@@ -486,6 +486,7 @@ fn merge<'a>(group: &[&'a LirFn]) -> Result<(LirFn, HashMap<&'a str, BlockId>), 
         stack_site: None,
         heap: BTreeMap::new(),
         param_ranges: Vec::new(),
+        lines: Lines::default(),
     };
     Ok((merged, starts))
 }

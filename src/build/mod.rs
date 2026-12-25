@@ -219,7 +219,9 @@ fn build_with(
     } = objects(program, target, link, profile, encode)?;
     match target {
         Target::LinuxAmd64 | Target::LinuxArm64 => {
-            elf::link(target.arch(), &functions, &rodata, &bss, &imports)
+            let files: Vec<&str> = program.modules.iter().map(|m| m.path.as_str()).collect();
+            let debug = (profile == Profile::Debug).then_some(&files[..]);
+            elf::link(target.arch(), &functions, &rodata, &bss, &imports, debug)
         }
         Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
         Target::Wasm32 => Err(NO_PROGS.to_owned()),

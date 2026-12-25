@@ -585,6 +585,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 variant,
                 payload,
                 body,
+                ..
             } => {
                 let Some(&slot) = self.slots.get(scrutinee) else {
                     return self.bug("unbound `while` scrutinee".into(), NOWHERE);
