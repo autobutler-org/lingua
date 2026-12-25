@@ -37,6 +37,9 @@ pub struct Site {
     pub at: String,
     /// One, or two for `Div`/`Rem` (`L076` then `L040`).
     pub reports: Vec<Report>,
+    /// The inclusive range each operand's type gives it, for checked arithmetic on integers;
+    /// empty elsewhere. `opt::range` reads it. Not in the dump.
+    pub operands: Vec<(i64, i64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,6 +80,9 @@ pub struct LirFn {
     /// The result is an unboxed word, never a heap pointer, so nothing the function allocates
     /// outlives a call. Only TIR lowering sets it; `opt::arena` reads it. Not in the dump.
     pub returns_scalar: bool,
+    /// The inclusive range each parameter's type gives it on entry, where it has one. Only TIR
+    /// lowering sets it; `opt::range` reads it. Not in the dump.
+    pub param_ranges: Vec<Option<(i64, i64)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -99,7 +105,8 @@ pub enum Inst {
     Load8(VReg, VReg, i32),
     /// Low-byte store; runtime only.
     Store8(VReg, i32, VReg),
-    /// Unchecked; runtime only.
+    /// Unchecked. TIR lowering uses it for addresses and loop counters, and `opt::range` where
+    /// no check can fail.
     Bin(BinOp, VReg, VReg, VReg),
     /// Checked Lingua arithmetic.
     Chk(ChkOp, VReg, VReg, VReg, SiteId),
@@ -138,6 +145,14 @@ pub enum BinOp {
     Shr,
     UDiv,
     URem,
+    /// Signed and truncating. The divisor is never 0, and `INT_MIN / -1` never happens.
+    SDiv,
+    /// As `SDiv`; the remainder has the sign of the dividend.
+    SRem,
+    /// The high word of the signed 128-bit product.
+    SMulH,
+    /// Arithmetic right shift.
+    Sar,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy, Hash)]
@@ -147,6 +162,59 @@ pub enum ChkOp {
     Mul,
     Div,
     Rem,
+    /// `Div` and `Rem` that only check for a zero divisor: `INT_MIN / -1` cannot happen.
+    DivZero,
+    RemZero,
+    /// `Div` and `Rem` that only check for `INT_MIN / -1`: the divisor cannot be 0.
+    DivOver,
+    RemOver,
+}
+
+/// A division: what it returns and which checks it makes.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Division {
+    /// The remainder, not the quotient.
+    pub rem: bool,
+    /// Report 0 of the site when the divisor is 0.
+    pub zero: bool,
+    /// Report 1 of the site on `INT_MIN / -1`.
+    pub overflow: bool,
+}
+
+impl ChkOp {
+    #[must_use]
+    pub fn division(self) -> Option<Division> {
+        let (rem, zero, overflow) = match self {
+            ChkOp::Add | ChkOp::Sub | ChkOp::Mul => return None,
+            ChkOp::Div => (false, true, true),
+            ChkOp::Rem => (true, true, true),
+            ChkOp::DivZero => (false, true, false),
+            ChkOp::RemZero => (true, true, false),
+            ChkOp::DivOver => (false, false, true),
+            ChkOp::RemOver => (true, false, true),
+        };
+        Some(Division {
+            rem,
+            zero,
+            overflow,
+        })
+    }
+}
+
+impl Division {
+    /// The checked op, or `None` when no check is left.
+    #[must_use]
+    pub fn op(self) -> Option<ChkOp> {
+        Some(match (self.rem, self.zero, self.overflow) {
+            (_, false, false) => return None,
+            (false, true, true) => ChkOp::Div,
+            (true, true, true) => ChkOp::Rem,
+            (false, true, false) => ChkOp::DivZero,
+            (true, true, false) => ChkOp::RemZero,
+            (false, false, true) => ChkOp::DivOver,
+            (true, false, true) => ChkOp::RemOver,
+        })
+    }
 }
 
 /// Signed, except `ULt`.
@@ -418,6 +486,7 @@ impl FnBuilder {
                 .collect(),
             stack_site: self.stack_site,
             returns_scalar: false,
+            param_ranges: Vec::new(),
         }
     }
 }
@@ -441,6 +510,10 @@ fn bin_name(op: BinOp) -> &'static str {
         BinOp::Shr => "shr",
         BinOp::UDiv => "udiv",
         BinOp::URem => "urem",
+        BinOp::SDiv => "sdiv",
+        BinOp::SRem => "srem",
+        BinOp::SMulH => "smulh",
+        BinOp::Sar => "sar",
     }
 }
 
@@ -451,6 +524,10 @@ fn chk_name(op: ChkOp) -> &'static str {
         ChkOp::Mul => "mul",
         ChkOp::Div => "div",
         ChkOp::Rem => "rem",
+        ChkOp::DivZero => "div.zero",
+        ChkOp::RemZero => "rem.zero",
+        ChkOp::DivOver => "div.over",
+        ChkOp::RemOver => "rem.over",
     }
 }
 
@@ -656,6 +733,7 @@ b3:
             ],
             stack_site: Some(0),
             returns_scalar: false,
+            param_ranges: vec![],
         };
         let report = |kind| Report {
             kind,
@@ -665,6 +743,7 @@ b3:
             Site {
                 at: "m.lf:1:1".to_owned(),
                 reports: vec![report(ReportKind::Fault("L077"))],
+                operands: vec![],
             },
             Site {
                 at: "m.lf:3:10".to_owned(),
@@ -672,10 +751,12 @@ b3:
                     report(ReportKind::Fault("L076")),
                     report(ReportKind::Fault("L040")),
                 ],
+                operands: vec![],
             },
             Site {
                 at: "m.lf:4:3".to_owned(),
                 reports: vec![report(ReportKind::Exception)],
+                operands: vec![],
             },
         ];
         assert_eq!(

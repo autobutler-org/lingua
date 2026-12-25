@@ -11,6 +11,7 @@ use super::lir::{
 };
 use super::runtime;
 use crate::ast::Span;
+use crate::check::types;
 use crate::report;
 use crate::tir::{
     self, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind,
@@ -57,7 +58,11 @@ impl<'a> Lowerer<'a> {
         let at = span.map_or_else(String::new, |span| {
             format!("{}:{}:{}", module.path, span.start.line, span.start.column)
         });
-        self.sites.push(Site { at, reports });
+        self.sites.push(Site {
+            at,
+            reports,
+            operands: Vec::new(),
+        });
         SiteId::try_from(self.sites.len() - 1).unwrap_or(SiteId::MAX)
     }
 
@@ -70,6 +75,26 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         self.site(module, Some(span), reports)
+    }
+
+    // The range the type of a value gives it. Lowering trusts the checker: a value of a bounded
+    // type is always in bounds.
+    fn range(&self, ty: &Type) -> Option<(i64, i64)> {
+        types::range(&self.tir.symbols, ty).map(|r| (r.lo, r.hi))
+    }
+
+    // As `fault_site`, for arithmetic on `operands`
+    fn arithmetic_site(
+        &mut self,
+        module: &TirModule,
+        span: Span,
+        codes: &[&'static str],
+        operands: &[&TirExpr],
+    ) -> SiteId {
+        let ranges = operands.iter().map(|e| self.range(&e.ty)).collect();
+        let site = self.fault_site(module, span, codes);
+        self.sites[site as usize].operands = Option::unwrap_or_default(ranges);
+        site
     }
 
     fn intern(&mut self, text: &str) -> String {
@@ -242,14 +267,24 @@ impl<'a> FnLowerer<'a, '_> {
     }
 
     fn chk(&mut self, op: ChkOp, span: Span, a: &'a TirExpr, b: &'a TirExpr) -> Lowered<VReg> {
-        let (a, b) = (self.expr(a)?, self.expr(b)?);
+        let (x, y) = (self.expr(a)?, self.expr(b)?);
         let codes: &[&'static str] = if matches!(op, ChkOp::Div | ChkOp::Rem) {
             &["L076", "L040"]
         } else {
             &["L040"]
         };
-        let site = self.program.fault_site(self.module, span, codes);
-        Ok(self.b.chk(op, a, b, site))
+        let site = self
+            .program
+            .arithmetic_site(self.module, span, codes, &[a, b]);
+        Ok(self.b.chk(op, x, y, site))
+    }
+
+    fn neg(&mut self, span: Span, a: &'a TirExpr) -> Lowered<VReg> {
+        let v = self.expr(a)?;
+        let site = self
+            .program
+            .arithmetic_site(self.module, span, &["L040"], &[a]);
+        Ok(self.b.neg(v, site))
     }
 
     fn call(&mut self, expr: &'a TirExpr, callee: SymbolId, args: &'a [TirExpr]) -> Lowered<VReg> {
@@ -367,11 +402,7 @@ impl<'a> FnLowerer<'a, '_> {
                     self.elem(list, index)
                 }
             }
-            TirKind::Neg(a) => {
-                let a = self.expr(a)?;
-                let site = self.program.fault_site(self.module, expr.span, &["L040"]);
-                self.b.neg(a, site)
-            }
+            TirKind::Neg(a) => self.neg(expr.span, a)?,
             TirKind::Add(a, b) => self.chk(ChkOp::Add, expr.span, a, b)?,
             TirKind::Sub(a, b) => self.chk(ChkOp::Sub, expr.span, a, b)?,
             TirKind::Mul(a, b) => self.chk(ChkOp::Mul, expr.span, a, b)?,
@@ -805,6 +836,11 @@ fn lower_fn<'a>(
     let params = function.params.len();
     let width = program.width(function.id)?;
     let returns_scalar = program.is_scalar(&function.ret);
+    let param_ranges = function
+        .params
+        .iter()
+        .map(|id| Ok(program.range(&program.symbol(*id)?.ty)))
+        .collect::<Lowered<_>>()?;
     let mut lowerer = FnLowerer {
         program,
         module,
@@ -831,6 +867,7 @@ fn lower_fn<'a>(
     }
     Ok(LirFn {
         returns_scalar,
+        param_ranges,
         ..lowerer.b.finish()
     })
 }

@@ -133,6 +133,7 @@ LirFn {
   blocks: List<Block>           (* blocks[0] is the entry *)
   stack_site: Option<SiteId>    (* None for nosplit runtime functions *)
   returns_scalar: bool          (* the result is never a heap pointer; not in the dump *)
+  param_ranges: List<Option<(i64, i64)>>  (* each parameter's range from its type; not in the dump *)
 }
 
 Block { id: BlockId, insts: List<Inst>, term: Term }
@@ -145,14 +146,16 @@ Inst =
   | Store(a, off: i32, b)       (* 8-byte store *)
   | Load8(v, a, off: i32)       (* zero-extended byte; runtime only *)
   | Store8(a, off: i32, b)      (* low byte; runtime only *)
-  | Bin(BinOp, v, a, b)         (* unchecked; runtime only *)
+  | Bin(BinOp, v, a, b)         (* unchecked *)
   | Chk(ChkOp, v, a, b, SiteId) (* checked Lingua arithmetic *)
   | Neg(v, a, SiteId)           (* checked unary minus *)
   | Cmp(CmpOp, v, a, b)         (* v = 1 or 0 *)
   | Call(Option<v>, SymName, List<a>)
 
 BinOp = Add | Sub | Mul | And | Or | Shl | Shr | UDiv | URem
+      | SDiv | SRem | SMulH | Sar                  (* signed; SMulH is the high word of the product *)
 ChkOp = Add | Sub | Mul | Div | Rem
+      | DivZero | RemZero | DivOver | RemOver      (* only the L076 check, or only the L040 one *)
 CmpOp = Eq | Ne | Lt | Le | Gt | Ge | ULt          (* signed except ULt *)
 
 Term =
@@ -163,7 +166,7 @@ Term =
   | TailCall(SymName)                              (* tear down this frame, enter the callee *)
 ```
 
-`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f)` expects `f`'s arguments already in this function's parameter vregs; `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Bin`, `Load8`, and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR.
+`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f)` expects `f`'s arguments already in this function's parameter vregs; `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Load8` and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR. Lowering uses `Bin` only for addresses and loop counters. `SDiv`, `SRem`, `SMulH`, `Sar`, and the one-check divisions come only from the optimizer.
 
 #### Lowering TIR to LIR
 
@@ -559,6 +562,10 @@ Selection is a function per architecture from `Inst` to `Prog`s. Each `Inst` loa
 | `Chk(Mul)` | `IMULQ CX, AX`; `JOS stub` | `MUL X10, X9, X11`; `SMULH X10, X9, X12`; `CMP X11 ASR 63, X12`; `BNE stub` |
 | `Chk(Div)` | test `CX` zero, test `AX = INT_MIN` and `CX = -1`; `CQO`; `IDIVQ CX` | the same two tests; `SDIV X10, X9, X11` |
 | `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X11, X9` (`X9 = X9 - X11 * X10`) |
+| `Chk(DivZero)`, `Chk(DivOver)` | as `Div`, with one of the two tests | the same |
+| `Bin(SDiv)`, `Bin(SRem)` | `CQO`; `IDIVQ CX`, result in `AX` or `DX` | `SDIV`, and `MSUB` for `SRem` |
+| `Bin(SMulH)` | `IMULQ CX`, result in `DX` | `SMULH X10, X9, X11` |
+| `Bin(Sar)` | `SARQ CX, AX` | `ASR X10, X9, X11` |
 | `Neg` | `NEGQ AX`; `JOS stub` | `NEGS X9, X11`; `BVS stub` |
 | `Cmp` | `CMPQ AX, CX` (Go order: flags from `AX - CX`); `SETcc AL`; `MOVBQZX AL, AX` | `CMP X10, X9`; `CSET cc, X11` |
 | `Call` | store args to `n(SP)`; `CALL f(SB)`; load result | the same with `BL f(SB)` |
@@ -807,12 +814,14 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
 - `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
 - `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
+- `range.rs` finds an inclusive range for every register at every point and drops the checks that cannot fail. `Chk(Add)` becomes `Bin(Add)`, and a division loses its zero check, its overflow check, or both. Ranges come from constants, parameter types, the types of a checked op's operands (kept on its site), the ops themselves, and the comparison a branch tests. A bound that still moves after two trips around a loop is given up. The pass runs before inlining, while parameters have their types, and again after it. A function whose blocks times registers exceed 2^20 keeps its checks.
+- `div.rs` runs last and replaces an unchecked signed division by a positive constant. A power of two becomes a shift or a mask, with a bias first when the dividend may be negative. Any other divisor becomes a multiplication by its reciprocal (Granlund and Montgomery). `a % d` is `a - (a / d) * d`.
 - `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
 
 Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. It also counts `rt.alloc` calls: none in the `while_collatz` loop or in Euler's `problem008`. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
