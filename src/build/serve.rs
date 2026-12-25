@@ -334,7 +334,8 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
         body.push(match job.options.cache {
             Cache::Default => 0,
             Cache::Refresh => 1,
-            Cache::Offline => 2,
+            // An editor check is never a job; its nearest policy
+            Cache::Offline | Cache::Editor => 2,
         });
         body.push(match job.stop {
             Stage::Check => 0,
@@ -552,6 +553,7 @@ impl<'a> Reader<'a> {
                 Some(PathBuf::from(source_root))
             },
             cache,
+            ..Options::default()
         };
         Some(Job {
             link,
@@ -673,6 +675,7 @@ mod tests {
             Options {
                 source_root: Some(PathBuf::from("root")),
                 cache: Cache::Offline,
+                ..Options::default()
             },
             Profile::Release,
             "lingua-out-release",

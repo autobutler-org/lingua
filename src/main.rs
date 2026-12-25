@@ -27,6 +27,11 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  lsp [--stdio] [--live]
+                      serve an editor over stdin and stdout (Language Server Protocol 3.17):
+                      diagnostics, hover, definition, quick fixes, and formatting, from the
+                      unsaved buffers. It writes nothing; `--live` runs provider effects and
+                      writes `provided/`, as `check` does
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
@@ -79,8 +84,9 @@ a record or a sum whose field and payload types are type text, such as \"Int in 
 `schema(module, \"Customer\")` takes one of them.
 A macro is a function that returns `Expr`, built with `quote` and `unquote`; `comptime f(...)`
 splices its tree into the caller before the caller is checked. `fs.read` reads under the
-source root in a `reads fs` provider or const. `http_get` and `catalog.columns`
-are reported as not supported yet.";
+source root in a `reads fs` provider or const. `catalog.columns(\"orders\")` reads a table's
+columns from the PostgreSQL database at `[db] url` in `lingua.toml`, in a `reads catalog`
+provider or const. `http_get` is reported as not supported yet.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -168,6 +174,7 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => {
             with_flags("build", rest, true, |paths, options, profiles, link| {
                 build_paths(&paths, &options, &profiles, link)
@@ -180,6 +187,16 @@ fn main() -> ExitCode {
         ["asm", rest @ ..] => backend_view("asm", rest, Stage::Asm),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
+    }
+}
+
+fn lsp(args: &[&str]) -> ExitCode {
+    let known = |arg: &&&str| matches!(**arg, "--stdio" | "--live");
+    match args.iter().find(|arg| !known(arg)) {
+        Some(other) => usage_error(&format!(
+            "lsp takes only `--stdio` and `--live`, not `{other}`; the editor opens the files"
+        )),
+        None => lingua::lsp::run(args.contains(&"--live")),
     }
 }
 

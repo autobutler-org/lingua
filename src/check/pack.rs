@@ -76,7 +76,7 @@ pub fn pack(
         .map(|wanted| focus_on(module, &name(file).unwrap_or_default(), wanted, &bytes))
         .transpose()?;
 
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let (checked, more) = decl::check_package(&loaded);
     let mut out = format!(
         "# lingua pack {}\n# module {key}\n# language: lingua1\n\n",
         name(file).unwrap_or_default(),
@@ -409,7 +409,7 @@ fn call_sites(root: &Path, key: &str, name: &str) -> Vec<String> {
 }
 
 // The interface text of `name` from module `t`, and where it is defined
-fn entry(
+pub(super) fn entry(
     checked: &Checked,
     source: &str,
     t: usize,
@@ -613,7 +613,7 @@ pub(super) fn residue(checked: &Checked, m: usize, module: &Module, text: &str) 
 }
 
 // A folded value as a Lingua literal; record fields are named
-fn literal(checked: &Checked, e: &TirExpr) -> Option<String> {
+pub(super) fn literal(checked: &Checked, e: &TirExpr) -> Option<String> {
     let symbol = |id: u32| &checked.symbols[id as usize];
     let all = |items: &[TirExpr]| -> Option<Vec<String>> {
         items.iter().map(|i| literal(checked, i)).collect()

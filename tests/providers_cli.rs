@@ -3,8 +3,14 @@
 //! Fixtures and the expected expanded text live in `tests/providers/`; every test copies them
 //! into a fresh source root, so no cache file is left in the repository.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use lingua::pg;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(
@@ -686,4 +692,398 @@ fn assert_fixed_point(root: &str, residues: &[(String, String)]) {
         let output = lingua(&dir, &["expand", &format!("{name}.lf")]);
         assert_eq!(stdout(&output), *residue, "{root}: {name}");
     }
+}
+
+// ---- `catalog.columns` against an in-process PostgreSQL v3 server
+
+// The generative type of docs/lingua1.md, Type providers, in the module `orders`
+const CATALOG_ORDERS: &str = "type OrderRow\n  reads catalog\n  comptime\n    const cols = catalog.columns(\"orders\") or fail \"schema unavailable\"\n    return record_from_columns(cols)\n  end\nend type OrderRow\n";
+
+const PASSWORD: &str = "s3cr3t/pw";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Auth {
+    Trust,
+    Cleartext,
+    Scram,
+    /// SCRAM from a server that does not know the password.
+    Impostor,
+    /// SCRAM that is declared done before the server proved itself.
+    Unproven,
+    Md5,
+}
+
+// What the server was asked: the startup parameters, the query text, and `$1`
+#[derive(Debug, PartialEq)]
+struct Asked {
+    startup: Vec<String>,
+    query: String,
+    table: String,
+}
+
+fn message(tag: u8, body: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(body.len() + 4).unwrap().to_be_bytes();
+    [&[tag][..], &len, body].concat()
+}
+
+fn auth_message(code: u32, data: &[u8]) -> Vec<u8> {
+    message(b'R', &[&code.to_be_bytes()[..], data].concat())
+}
+
+fn receive(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let mut head = [0; 5];
+    stream.read_exact(&mut head).ok()?;
+    let len = u32::from_be_bytes(head[1..].try_into().unwrap());
+    let mut body = vec![0; len as usize - 4];
+    stream.read_exact(&mut body).ok()?;
+    Some((head[0], body))
+}
+
+// The server's half of SCRAM-SHA-256: whether the client's proof is right
+fn scram_server(stream: &mut TcpStream, auth: Auth) -> Option<bool> {
+    let mechanisms = b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0";
+    stream.write_all(&auth_message(10, mechanisms)).ok()?;
+    let (_, initial) = receive(stream)?;
+    let initial =
+        String::from_utf8(initial.strip_prefix(b"SCRAM-SHA-256\0")?[4..].to_vec()).ok()?;
+    let first = initial.strip_prefix("n,,")?;
+    let nonce = format!("{}server", first.strip_prefix("n=,r=")?);
+    let salt = b"0123456789abcdef";
+    let server_first = format!("r={nonce},s={},i=4096", pg::base64(salt));
+    stream
+        .write_all(&auth_message(11, server_first.as_bytes()))
+        .ok()?;
+    let (_, last) = receive(stream)?;
+    let last = String::from_utf8(last).ok()?;
+    let (bare, proof) = last.split_once(",p=")?;
+    assert_eq!(bare, format!("c=biws,r={nonce}"));
+    let signed = format!("{first},{server_first},{bare}");
+    let password = if auth == Auth::Impostor {
+        "guess"
+    } else {
+        PASSWORD
+    };
+    let far = Instant::now() + Duration::from_secs(60);
+    let keys = pg::scram(password.as_bytes(), salt, 4096, signed.as_bytes(), far).unwrap();
+    if auth == Auth::Scram && proof != pg::base64(&keys.proof) {
+        return Some(false);
+    }
+    if auth != Auth::Unproven {
+        let signature = format!("v={}", pg::base64(&keys.server_signature));
+        stream
+            .write_all(&auth_message(12, signature.as_bytes()))
+            .ok()?;
+    }
+    Some(true)
+}
+
+// One connection, up to the client's Terminate. `None` when the client hung up first.
+fn serve(stream: &mut TcpStream, auth: Auth, columns: &[(&str, &str)]) -> Option<Asked> {
+    let mut len = [0; 4];
+    stream.read_exact(&mut len).ok()?;
+    let mut startup = vec![0; u32::from_be_bytes(len) as usize - 4];
+    stream.read_exact(&mut startup).ok()?;
+    assert_eq!(startup[..4], 196_608_u32.to_be_bytes());
+    let startup = String::from_utf8(startup[4..].to_vec()).unwrap();
+    let accepted = match auth {
+        Auth::Trust => true,
+        Auth::Cleartext => {
+            stream.write_all(&auth_message(3, b"")).ok()?;
+            receive(stream)? == (b'p', format!("{PASSWORD}\0").into_bytes())
+        }
+        Auth::Md5 => {
+            stream.write_all(&auth_message(5, b"salt")).ok()?;
+            receive(stream)?;
+            false
+        }
+        Auth::Scram | Auth::Impostor | Auth::Unproven => scram_server(stream, auth)?,
+    };
+    if !accepted {
+        // A server may echo what it was sent; none of it may reach a diagnostic
+        let error = format!("SFATAL\0C28P01\0Mbad password {PASSWORD} for shop_user\0\0");
+        stream.write_all(&message(b'E', error.as_bytes())).ok()?;
+        return None;
+    }
+    let ready = message(b'Z', b"I");
+    let notice = message(b'N', b"SNOTICE\0C00000\0Mhello\0\0");
+    let status = message(b'S', b"server_version\x0017\0");
+    let key = message(b'K', &[0; 8]);
+    let greeting = [auth_message(0, b""), notice, status, key, ready.clone()].concat();
+    stream.write_all(&greeting).ok()?;
+    let (mut query, mut table) = (String::new(), String::new());
+    loop {
+        let (tag, body) = receive(stream)?;
+        match tag {
+            // Statement name, the query, then one parameter of type text
+            b'P' => {
+                let text = body
+                    .strip_prefix(b"\0")?
+                    .strip_suffix(b"\0\x01\0\0\0\x19")?;
+                query =
+                    String::from_utf8(text.strip_suffix(b"\0").unwrap_or(text).to_vec()).ok()?;
+            }
+            // Portal, statement, no formats, one parameter with its length, no formats
+            b'B' => {
+                let text = body
+                    .strip_prefix(b"\0\0\0\0\0\x01")?
+                    .strip_suffix(b"\0\0")?;
+                table = String::from_utf8(text[4..].to_vec()).ok()?;
+            }
+            b'S' => break,
+            _ => {}
+        }
+    }
+    let mut reply = [message(b'1', b""), message(b'2', b"")].concat();
+    for (name, sql_type) in columns {
+        let mut row = vec![0, 2];
+        for value in [name, sql_type] {
+            row.extend(u32::try_from(value.len()).unwrap().to_be_bytes());
+            row.extend(value.as_bytes());
+        }
+        reply.extend(message(b'D', &row));
+    }
+    reply.extend(message(b'C', b"SELECT 3\0"));
+    reply.extend(ready);
+    stream.write_all(&reply).ok()?;
+    Some(Asked {
+        startup: startup.split('\0').map(str::to_owned).collect(),
+        query,
+        table,
+    })
+}
+
+const ORDERS: [(&str, &str); 3] = [("id", "integer"), ("name", "text"), ("active", "boolean")];
+
+// A server on a free port, and what each connection asked
+fn postgres(auth: Auth, columns: &'static [(&str, &str)]) -> (u16, Receiver<Option<Asked>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, asked) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            if send.send(serve(&mut stream, auth, columns)).is_err() {
+                break;
+            }
+        }
+    });
+    (port, asked)
+}
+
+fn catalog_dir(name: &str, port: u16) -> PathBuf {
+    let dir = workdir(name, &[]);
+    std::fs::write(dir.join("orders.lf"), CATALOG_ORDERS).unwrap();
+    let password = PASSWORD.replace('/', "%2F");
+    let toml = format!("[db]\nurl = \"postgres://shop_user:{password}@127.0.0.1:{port}/shop\"\n");
+    std::fs::write(dir.join("lingua.toml"), toml).unwrap();
+    dir
+}
+
+// Checks that `catalog.columns` in `dir` is `Err(error)`, that the generative
+// type is then `L058`, and that neither output holds a part of the URL
+fn assert_unavailable(dir: &Path, error: &str) {
+    let why = format!(
+        "const why: Bool\n  reads catalog\n  = match catalog.columns(\"orders\")\n    Err({error}) -> true\n    Ok(_) -> false\n    Err(_) -> false\n  end\n\nexample \"why\"\n  -> why\nend\n"
+    );
+    std::fs::write(dir.join("why.lf"), why).unwrap();
+    let output = lingua(dir, &["check", "why.lf"]);
+    let shown = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{error}: {shown}");
+    let output = lingua(dir, &["check", "orders.lf"]);
+    let shown = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(shown.starts_with("L058"), "{shown}");
+    assert!(shown.contains("schema unavailable"), "{shown}");
+    for secret in [PASSWORD, "s3cr3t", "shop_user", "postgres://"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    assert_eq!(cache(dir, "orders"), None);
+}
+
+#[test]
+fn catalog_columns_expands_a_table_and_offline_reuses_it() {
+    for (name, auth) in [
+        ("pg_trust", Auth::Trust),
+        ("pg_cleartext", Auth::Cleartext),
+        ("pg_scram", Auth::Scram),
+    ] {
+        let (port, asked) = postgres(auth, &ORDERS);
+        let dir = catalog_dir(name, port);
+        let output = lingua(&dir, &["expand", "orders.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        assert_eq!(stdout(&output), fixture("orders.expanded"), "{name}");
+        assert_eq!(
+            cache(&dir, "orders").as_deref(),
+            Some(&*fixture("orders.expanded"))
+        );
+        let one = asked.recv().unwrap().expect("a whole session");
+        assert_eq!(
+            one.startup[..4],
+            ["user", "shop_user", "database", "shop"],
+            "{name}"
+        );
+        assert_eq!(one.table, "orders");
+        // The cache answers from here on, offline or not
+        for args in [
+            &["expand", "--offline", "orders.lf"][..],
+            &["expand", "orders.lf"],
+        ] {
+            let output = lingua(&dir, args);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            assert!(stdout(&output).contains("  active: Bool\n"), "{args:?}");
+            assert!(!stdout(&output).contains("shop_user"), "{args:?}");
+        }
+        assert!(asked.try_recv().is_err(), "{name}: a second connection");
+    }
+}
+
+#[test]
+fn offline_opens_no_connection() {
+    let (port, asked) = postgres(Auth::Trust, &ORDERS);
+    let dir = catalog_dir("pg_offline", port);
+    let output = lingua(&dir, &["check", "--offline", "orders.lf"]);
+    assert!(stderr(&output).starts_with("L071"), "{}", stderr(&output));
+    assert!(asked.try_recv().is_err());
+}
+
+#[test]
+fn a_table_name_is_a_parameter_and_never_sql() {
+    let (port, asked) = postgres(Auth::Trust, &ORDERS);
+    let dir = catalog_dir("pg_injection", port);
+    let table = "x'; drop table orders; --";
+    let source = CATALOG_ORDERS.replace("\"orders\"", &format!("table: \"{table}\""));
+    std::fs::write(dir.join("orders.lf"), source).unwrap();
+    let output = lingua(&dir, &["check", "orders.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let one = asked.recv().unwrap().unwrap();
+    assert_eq!(one.table, table);
+    assert!(one.query.contains("table_name = $1"), "{}", one.query);
+    assert!(!one.query.contains("drop"), "{}", one.query);
+}
+
+#[test]
+fn a_missing_db_url_is_not_configured() {
+    let dir = workdir("pg_unset", &[]);
+    std::fs::write(dir.join("orders.lf"), CATALOG_ORDERS).unwrap();
+    assert_unavailable(&dir, "NotConfigured");
+}
+
+#[test]
+fn a_failure_is_db_unavailable_with_a_reason_that_hides_the_url() {
+    for (name, auth, columns, reason) in [
+        ("pg_empty", Auth::Trust, &[][..], "no such table"),
+        (
+            "pg_impostor",
+            Auth::Impostor,
+            &ORDERS,
+            "authentication failed",
+        ),
+        (
+            "pg_unproven",
+            Auth::Unproven,
+            &ORDERS,
+            "authentication failed",
+        ),
+        (
+            "pg_md5",
+            Auth::Md5,
+            &ORDERS,
+            "unsupported authentication method",
+        ),
+    ] {
+        let (port, _asked) = postgres(auth, columns);
+        assert_unavailable(
+            &catalog_dir(name, port),
+            &format!("DbUnavailable(\"{reason}\")"),
+        );
+    }
+    // The wrong password, which this server quotes back
+    for (name, auth) in [
+        ("pg_wrong", Auth::Cleartext),
+        ("pg_wrong_scram", Auth::Scram),
+    ] {
+        let (port, _asked) = postgres(auth, &ORDERS);
+        let dir = catalog_dir(name, port);
+        let toml = std::fs::read_to_string(dir.join("lingua.toml")).unwrap();
+        std::fs::write(dir.join("lingua.toml"), toml.replace("%2Fpw", "")).unwrap();
+        assert_unavailable(&dir, "DbUnavailable(\"authentication failed\")");
+    }
+}
+
+#[test]
+fn a_refused_connection_is_db_unavailable() {
+    // Bound and closed, so nothing listens there
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    assert_unavailable(
+        &catalog_dir("pg_refused", port),
+        "DbUnavailable(\"connection refused\")",
+    );
+}
+
+#[test]
+fn a_malformed_db_url_line_is_l050_without_its_value() {
+    let dir = catalog_dir("pg_toml", 1);
+    for toml in [
+        "[db]\nurl = \"postgres://shop_user:s3cr3t@h/shop\n",
+        "[db]\nurl = postgres://shop_user:s3cr3t@h/shop\n",
+        "[db]\nuri = \"postgres://shop_user:s3cr3t@h/shop\"\n",
+        "[db]\npostgres://shop_user:s3cr3t@h/shop?sslmode=disable\n",
+        "[db]\npassword = \"s3cr3t\"\n",
+        "db_url = \"postgres://shop_user:s3cr3t@h/shop\"\n",
+    ] {
+        std::fs::write(dir.join("lingua.toml"), toml).unwrap();
+        for args in [
+            &["check", "orders.lf"][..],
+            &["check", "--format", "json", "orders.lf"],
+        ] {
+            let output = lingua(&dir, args);
+            let shown = stdout(&output) + &stderr(&output);
+            assert!(shown.contains("L050"), "{toml}: {shown}");
+            assert!(!shown.contains("s3cr3t"), "{toml}: {shown}");
+            assert!(!shown.contains("shop_user"), "{toml}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn a_cache_hit_runs_no_effect_but_still_checks_the_body() {
+    let (port, asked) = postgres(Auth::Trust, &ORDERS);
+    let dir = catalog_dir("pg_dry", port);
+    // Each use of the skipped value: a const made from it, a bound, a block's `provide`
+    let type_row = "type OrderRow\n  reads catalog\n  comptime\n    const cols = catalog.columns(\"orders\") or fail \"down\"\n    const count = length(cols)\n    const bound = type(Int in 1 through count)\n    return record_from_fields([RecordField(\"count\", bound)])\n  end\nend type OrderRow\n";
+    let block = "\ncomptime\n  reads catalog\n  const cols = catalog.columns(\"orders\") or fail \"down\"\n  provide Copy = record_from_columns(cols)\nend\n";
+    std::fs::write(dir.join("orders.lf"), format!("{type_row}{block}")).unwrap();
+    let missing = lingua(&dir, &["check", "--offline", "orders.lf"]);
+    let shown = stderr(&missing);
+    assert_eq!(shown.matches("L071").count(), 2, "{shown}");
+    assert!(asked.try_recv().is_err());
+    let first = lingua(&dir, &["expand", "orders.lf"]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert!(stdout(&first).contains("  count: Int in 1 through 3\n"));
+    assert_eq!(asked.iter().take(2).flatten().count(), 2);
+    for args in [
+        &["expand", "orders.lf"][..],
+        &["expand", "--offline", "orders.lf"],
+    ] {
+        let again = lingua(&dir, args);
+        assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+        assert_eq!(stdout(&again), stdout(&first), "{args:?}");
+    }
+    assert!(asked.try_recv().is_err());
+    // A misuse of the skipped value is still a diagnostic
+    let wrong = type_row.replace("length(cols)", "trim(cols)");
+    std::fs::write(dir.join("orders.lf"), wrong).unwrap();
+    let output = lingua(&dir, &["check", "--offline", "orders.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!stderr(&output).contains("L071"), "{}", stderr(&output));
+    // A const the body names is its own root, and still runs under the default policy
+    let shared = "const cols: List<Column>\n  reads catalog\n  = catalog.columns(\"orders\") or fail \"down\"\n\ntype OrderRow\n  pure\n  comptime\n    return record_from_columns(cols)\n  end\nend type OrderRow\n";
+    std::fs::write(dir.join("orders.lf"), shared).unwrap();
+    let output = lingua(&dir, &["check", "orders.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(asked.iter().take(1).flatten().count(), 1);
 }

@@ -12,8 +12,8 @@
 //! caller's check goes on (`splice.rs`); the macro itself is comptime only and is not linked.
 //!
 //! Out of scope until their PRs, and reported per declaration as
-//! `error: ... not supported yet` rather than guessed at: `http_get` and
-//! `catalog.columns`. Such a diagnostic does not stop the module's examples,
+//! `error: ... not supported yet` rather than guessed at: `http_get`.
+//! Such a diagnostic does not stop the module's examples,
 //! only those of functions whose check had a diagnostic or met the unsupported declaration, and
 //! of examples that call them.
 
@@ -25,6 +25,7 @@ mod generative;
 mod pack;
 mod package;
 mod pattern;
+mod query;
 mod splice;
 pub(crate) mod types;
 
@@ -44,6 +45,7 @@ pub use catalog::explain;
 pub use pack::pack;
 pub use package::{Cache, Options, is_module_key, resolve};
 pub(crate) use package::{Loaded, Parse, parse_module};
+pub use query::{Analysis, analyze};
 
 /// The code for a construct that is legal Lingua but that this checker cannot handle yet.
 /// Not an `L` code.
@@ -250,6 +252,10 @@ pub struct Checked {
     spliced: Vec<splice::Splice>,
     /// Comptime roots: module index, the root's span, and its value as literal TIR.
     folded: Vec<(usize, Span, crate::tir::TirExpr)>,
+    /// What each checked span is, for [`Analysis`].
+    notes: Vec<query::Note>,
+    /// Symbols whose declaration has a diagnostic; their types mean nothing.
+    poisoned: HashSet<SymbolId>,
 }
 
 /// `lingua check`: loads `paths` (default `.`) and their import closure and typechecks them.
@@ -375,26 +381,28 @@ fn check_program(loaded: &Loaded) -> Result<CompileProgram, Vec<Diagnostic>> {
 
 /// Checks one module already in memory. Same rules as [`check`], including examples.
 fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
-    let mut diagnostics = loaded.diagnostics.clone();
-    // Comptime roots and examples may recurse deeper than the main thread's stack allows
-    let (checked, more) = crate::eval::on_big_stack(|| {
-        let (checked, mut more) = decl::check_package(loaded);
-        let runnable = runnable(loaded, &more);
-        more.extend(crate::eval::run_examples(
-            &checked.symbols,
-            &checked.modules,
-            &checked.skip,
-            &checked.fields,
-            &|module| runnable.contains(&module.key),
-        ));
-        (checked, more)
-    });
-    diagnostics.extend(more);
+    let (checked, diagnostics) = check_all(loaded);
     if diagnostics.is_empty() {
         Ok(checked)
     } else {
-        Err(finish(diagnostics))
+        Err(diagnostics)
     }
+}
+
+// [`check_loaded`], with what checked even when there are diagnostics
+fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
+    let mut diagnostics = loaded.diagnostics.clone();
+    let (checked, mut more) = decl::check_package(loaded);
+    let runnable = runnable(loaded, &more);
+    more.extend(crate::eval::run_examples(
+        &checked.symbols,
+        &checked.modules,
+        &checked.skip,
+        &checked.fields,
+        &|module| runnable.contains(&module.key),
+    ));
+    diagnostics.extend(more);
+    (checked, finish(diagnostics))
 }
 
 /// `lingua expand`: the same fixed point and cache policy as [`check`], without the examples.
@@ -407,7 +415,7 @@ fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
 pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagnostic>), Error> {
     let loaded = package::load(paths, options, &parse_module)?;
     let mut diagnostics = loaded.diagnostics.clone();
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let (checked, more) = decl::check_package(&loaded);
     diagnostics.extend(more);
     let text = checked
         .requested

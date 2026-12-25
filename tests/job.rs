@@ -300,7 +300,14 @@ fn package(name: &str) -> PathBuf {
 
 // What a runner with no cache does with `dir` now
 fn cold(dir: &std::path::Path) -> Result<Vec<u8>, Vec<lingua::check::Diagnostic>> {
-    build_on(&mut Runner::new(), dir, Cache::Default, Profile::Debug)
+    cold_as(dir, Profile::Debug)
+}
+
+fn cold_as(
+    dir: &std::path::Path,
+    profile: Profile,
+) -> Result<Vec<u8>, Vec<lingua::check::Diagnostic>> {
+    build_on(&mut Runner::new(), dir, Cache::Default, profile)
 }
 
 #[test]
@@ -324,7 +331,7 @@ fn a_cached_runner_shares_one_check_between_profiles_and_repeats() {
     assert_eq!(third.function_misses, second.function_misses);
     let cold = cold(&dir).unwrap();
     assert!(debug == cold && again == cold);
-    let cold = build_on(&mut Runner::new(), &dir, Cache::Default, Profile::Release).unwrap();
+    let cold = cold_as(&dir, Profile::Release).unwrap();
     assert!(release == cold && release != debug);
 }
 

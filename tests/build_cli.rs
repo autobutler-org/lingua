@@ -585,18 +585,29 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     kill.0 = None;
 }
 
-// `--profile` goes before or after the path. Release optimizes nothing yet, so both profiles
-// print the same text
+// `--profile` goes before or after the path. Debug is the default, and
+// release prints the optimized text
 #[test]
 fn lir_and_asm_take_a_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for command in ["lir", "asm"] {
         let debug = lingua(root, &[command, "tests/e2e/fizzbuzz.lf"]);
         assert_eq!(debug.status.code(), Some(0), "{}", stderr(&debug));
-        for args in [
-            [command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
-            [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
-            [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+        let release = lingua(
+            root,
+            &[command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
+        );
+        assert_eq!(release.status.code(), Some(0), "{}", stderr(&release));
+        assert!(release.stdout.len() < debug.stdout.len(), "{command}");
+        for (args, want) in [
+            (
+                [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
+                &release,
+            ),
+            (
+                [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+                &debug,
+            ),
         ] {
             let output = lingua(root, &args);
             assert_eq!(
@@ -605,7 +616,7 @@ fn lir_and_asm_take_a_profile() {
                 "{args:?}: {}",
                 stderr(&output)
             );
-            assert_eq!(output.stdout, debug.stdout, "{args:?}");
+            assert_eq!(output.stdout, want.stdout, "{args:?}");
         }
     }
 }

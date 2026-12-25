@@ -9,44 +9,44 @@
       (variant "BadPort" "ConfigError" 1 text))
     (functions
       (fn "parse_port"
-        (params (param "raw#49" text))
+        (params (param "raw#52" text))
         (result (nominal "Port") (nominal "ConfigError"))
         pure
         (examples
           (example "http" function
-            (inputs (input "raw#49" (text "80" : text)))
+            (inputs (input "raw#52" (text "80" : text)))
             (value
               (variant "Ok"
                 (int 80 : (nominal "Port"))
                 :
                 (result (nominal "Port") (nominal "ConfigError")))))
           (example "zero" function
-            (inputs (input "raw#49" (text "0" : text)))
+            (inputs (input "raw#52" (text "0" : text)))
             (value
               (variant "Err"
                 (variant "BadPort" (text "0" : text) : (nominal "ConfigError"))
                 :
                 (result (nominal "Port") (nominal "ConfigError"))))))
         (statements
-          (let "port#60"
+          (let "port#63"
             (match
               (int-in
-                (local "raw#49" : text)
+                (local "raw#52" : text)
                 1
                 65535
                 :
                 (result (bound 1 65535) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#59"))
-                  (expr (local "ok#59" : (bound 1 65535))))
+                  (variant "Ok" (bind "ok#62"))
+                  (expr (local "ok#62" : (bound 1 65535))))
                 (arm
                   (variant "Err" wild)
                   (statements
                     (return
                       (variant "Err"
                         (variant "BadPort"
-                          (local "raw#49" : text)
+                          (local "raw#52" : text)
                           :
                           (nominal "ConfigError"))
                         :
@@ -55,23 +55,23 @@
               (nominal "Port")))
           (return
             (variant "Ok"
-              (local "port#60" : (nominal "Port"))
+              (local "port#63" : (nominal "Port"))
               :
               (result (nominal "Port") (nominal "ConfigError"))))))
       (fn "parse_host"
-        (params (param "raw#50" text))
+        (params (param "raw#53" text))
         (result (nominal "Host") (nominal "ConfigError"))
         pure
         (examples
           (example "trimmed" function
-            (inputs (input "raw#50" (text " db " : text)))
+            (inputs (input "raw#53" (text " db " : text)))
             (value
               (variant "Ok"
                 (text "db" : (nominal "Host"))
                 :
                 (result (nominal "Host") (nominal "ConfigError")))))
           (example "blank" function
-            (inputs (input "raw#50" (text " " : text)))
+            (inputs (input "raw#53" (text " " : text)))
             (value
               (variant "Err"
                 (variant "MissingValue"
@@ -81,7 +81,7 @@
                 :
                 (result (nominal "Host") (nominal "ConfigError"))))))
         (statements
-          (let "cleaned" (call "trim" (local "raw#50" : text) : text))
+          (let "cleaned" (call "trim" (local "raw#53" : text) : text))
           (if
             (cmp eq (local "cleaned" : text) (text "" : text) : bool)
             (then
@@ -103,12 +103,12 @@
     (types (type "Endpoint" product))
     (functions
       (fn "parse_endpoint"
-        (params (param "raw#56" text))
+        (params (param "raw#59" text))
         (result (nominal "Endpoint") (nominal "ConfigError"))
         pure
         (examples
           (example "host and port" function
-            (inputs (input "raw#56" (text "h:1" : text)))
+            (inputs (input "raw#59" (text "h:1" : text)))
             (value
               (variant "Ok"
                 (record "Endpoint"
@@ -119,7 +119,7 @@
                 :
                 (result (nominal "Endpoint") (nominal "ConfigError")))))
           (example "no port" function
-            (inputs (input "raw#56" (text "h" : text)))
+            (inputs (input "raw#59" (text "h" : text)))
             (value
               (variant "Err"
                 (variant "MissingValue"
@@ -131,7 +131,7 @@
         (statements
           (match
             (call "split"
-              (local "raw#56" : text)
+              (local "raw#59" : text)
               (text ":" : text)
               :
               (list text))
@@ -147,30 +147,8 @@
                         (result (nominal "Host") (nominal "ConfigError")))
                       (arms
                         (arm
-                          (variant "Ok" (bind "ok#65"))
-                          (expr (local "ok#65" : (nominal "Host"))))
-                        (arm
-                          (variant "Err" (bind "err#64"))
-                          (statements
-                            (return
-                              (variant "Err"
-                                (local "err#64" : (nominal "ConfigError"))
-                                :
-                                (result
-                                  (nominal "Endpoint")
-                                  (nominal "ConfigError")))))))
-                      :
-                      (nominal "Host")))
-                  (let "port#69"
-                    (match
-                      (call "parse_port"
-                        (local "port_part" : text)
-                        :
-                        (result (nominal "Port") (nominal "ConfigError")))
-                      (arms
-                        (arm
                           (variant "Ok" (bind "ok#68"))
-                          (expr (local "ok#68" : (nominal "Port"))))
+                          (expr (local "ok#68" : (nominal "Host"))))
                         (arm
                           (variant "Err" (bind "err#67"))
                           (statements
@@ -182,12 +160,34 @@
                                   (nominal "Endpoint")
                                   (nominal "ConfigError")))))))
                       :
+                      (nominal "Host")))
+                  (let "port#72"
+                    (match
+                      (call "parse_port"
+                        (local "port_part" : text)
+                        :
+                        (result (nominal "Port") (nominal "ConfigError")))
+                      (arms
+                        (arm
+                          (variant "Ok" (bind "ok#71"))
+                          (expr (local "ok#71" : (nominal "Port"))))
+                        (arm
+                          (variant "Err" (bind "err#70"))
+                          (statements
+                            (return
+                              (variant "Err"
+                                (local "err#70" : (nominal "ConfigError"))
+                                :
+                                (result
+                                  (nominal "Endpoint")
+                                  (nominal "ConfigError")))))))
+                      :
                       (nominal "Port")))
                   (return
                     (variant "Ok"
                       (record "Endpoint"
                         (local "host" : (nominal "Host"))
-                        (local "port#69" : (nominal "Port"))
+                        (local "port#72" : (nominal "Port"))
                         :
                         (nominal "Endpoint"))
                       :
@@ -203,13 +203,13 @@
                       :
                       (result (nominal "Endpoint") (nominal "ConfigError"))))))))))
       (fn "explain"
-        (params (param "problem#57" (nominal "ConfigError")))
+        (params (param "problem#60" (nominal "ConfigError")))
         text
         pure
         (examples
           (example "missing" function
             (inputs
-              (input "problem#57"
+              (input "problem#60"
                 (variant "MissingValue"
                   (text "host" : text)
                   :
@@ -218,7 +218,7 @@
         (statements
           (return
             (match
-              (local "problem#57" : (nominal "ConfigError"))
+              (local "problem#60" : (nominal "ConfigError"))
               (arms
                 (arm
                   (variant "MissingValue" (bind "field"))
@@ -240,18 +240,18 @@
               :
               text))))
       (fn "render"
-        (params (param "raw#58" text))
+        (params (param "raw#61" text))
         text
         pure
         (examples
           (example "ok" function
-            (inputs (input "raw#58" (text "h:1" : text)))
+            (inputs (input "raw#61" (text "h:1" : text)))
             (value (text "h port 1" : text))))
         (statements
           (return
             (match
               (call "parse_endpoint"
-                (local "raw#58" : text)
+                (local "raw#61" : text)
                 :
                 (result (nominal "Endpoint") (nominal "ConfigError")))
               (arms
@@ -273,10 +273,10 @@
                       :
                       text)))
                 (arm
-                  (variant "Err" (bind "problem#73"))
+                  (variant "Err" (bind "problem#76"))
                   (expr
                     (call "explain"
-                      (local "problem#73" : (nominal "ConfigError"))
+                      (local "problem#76" : (nominal "ConfigError"))
                       :
                       text))))
               :
@@ -300,9 +300,9 @@
               (text "a:b:c" : text)
               :
               (list text)))
-          (for-list "raw#75"
+          (for-list "raw#78"
             (local "inputs" : (list text))
             (statements
               (expr
-                (log (call "render" (local "raw#75" : text) : text) : nothing))))
+                (log (call "render" (local "raw#78" : text) : text) : nothing))))
           (return (nothing : nothing)))))))

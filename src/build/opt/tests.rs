@@ -5,6 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::build::lir::{
+    BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site, Term,
+    dump, site_symbol, text_block,
+};
 use crate::build::lir_eval::run_full;
 use crate::build::{Profile, check, lower_with};
 use crate::check::Options;
@@ -163,4 +167,429 @@ fn release_binaries_behave_as_debug_binaries() {
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// The dump of `function` after `simplify`
+fn simplified(mut function: LirFn) -> String {
+    super::simplify(&mut function);
+    dump(&[function], &[])
+}
+
+#[test]
+fn cfg_threads_merges_and_prunes_but_keeps_loops() {
+    let block = |insts: Vec<Inst>, term| Block { insts, term };
+    let mut function = LirFn {
+        name: "f".to_owned(),
+        params: 1,
+        vregs: 1,
+        blocks: vec![
+            block(vec![], Term::Jump(1)),
+            block(vec![], Term::Branch(0, 2, 5)),
+            block(vec![], Term::Jump(3)),
+            block(vec![Inst::Store(0, 0, 0)], Term::Jump(4)),
+            block(vec![], Term::Jump(1)),
+            // a cycle of empty blocks, then an unreachable block
+            block(vec![], Term::Jump(6)),
+            block(vec![], Term::Jump(5)),
+            block(vec![], Term::Ret(None)),
+        ],
+        stack_site: None,
+    };
+    super::cfg::run(&mut function);
+    let [entry, head, body, stuck] = function.blocks.as_slice() else {
+        panic!("{}", dump(&[function], &[]));
+    };
+    assert_eq!(*entry, block(vec![], Term::Jump(1)));
+    assert_eq!(*head, block(vec![], Term::Branch(0, 2, 3)));
+    assert_eq!(*body, block(vec![Inst::Store(0, 0, 0)], Term::Jump(1)));
+    assert_eq!(stuck.term, Term::Jump(3));
+
+    // Both arms are empty, so the branch is a jump and everything is one block
+    let mut b = FnBuilder::new("f", 1, None);
+    b.if_(0, |_| {});
+    b.ret(Some(0));
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=1 vregs=1\nb0:\n  ret v0\n"
+    );
+}
+
+#[test]
+fn an_entry_constant_serves_later_blocks_unless_reassigned() {
+    let mut b = FnBuilder::new("f", 1, None);
+    let one = b.konst(1);
+    b.store(0, 0, one);
+    let two = b.konst(2);
+    let x = b.fresh();
+    b.mov(x, two);
+    b.if_(0, |b| {
+        let one = b.konst(1);
+        b.store(0, 8, one);
+        b.mov(x, one);
+    });
+    let two = b.konst(2);
+    b.store(0, 16, two);
+    b.ret(Some(x));
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=1 vregs=4
+b0:
+  v1 = const 1
+  store v0, 0, v1
+  v2 = const 2
+  v3 = const 2
+  branch v0, b1, b2
+b1:
+  store v0, 8, v1
+  v3 = const 1
+  jump b2
+b2:
+  store v0, 16, v2
+  ret v3
+"
+    );
+}
+
+#[test]
+fn a_self_tail_call_still_enters_at_b0() {
+    let mut b = FnBuilder::new("f", 1, None);
+    let one = b.konst(1);
+    let next = b.bin(BinOp::Sub, 0, one);
+    b.mov(0, next);
+    b.if_(0, |b| b.jump(0));
+    b.ret(Some(0));
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=1 vregs=3
+b0:
+  v1 = const 1
+  v2 = sub v0, v1
+  v0 = move v2
+  branch v2, b0, b1
+b1:
+  ret v0
+"
+    );
+}
+
+#[test]
+fn a_copy_of_a_reassigned_register_stays_in_its_block() {
+    // old = x; x = x + y; use(old), and in the next block old again
+    let mut b = FnBuilder::new("f", 2, None);
+    let old = b.fresh();
+    b.mov(old, 0);
+    b.store(1, 0, old);
+    b.bin_into(0, BinOp::Add, 0, 1);
+    b.store(1, 8, old);
+    b.if_(0, |b| b.store(1, 16, old));
+    b.ret(Some(old));
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=2 vregs=3
+b0:
+  v2 = move v0
+  store v1, 0, v0
+  v0 = add v0, v1
+  store v1, 8, v2
+  branch v0, b1, b2
+b1:
+  store v1, 16, v2
+  jump b2
+b2:
+  ret v2
+"
+    );
+}
+
+#[test]
+fn identities_drop_the_arithmetic_and_the_check() {
+    let cases = [
+        (ChkOp::Add, 0, true, "ret v0"),
+        (ChkOp::Add, 0, false, "ret v0"),
+        (ChkOp::Sub, 0, true, "ret v0"),
+        (ChkOp::Mul, 1, true, "ret v0"),
+        (ChkOp::Mul, 1, false, "ret v0"),
+        (ChkOp::Div, 1, true, "ret v0"),
+        (ChkOp::Mul, 0, true, "v1 = const 0\n  ret v1"),
+        (ChkOp::Mul, 0, false, "v1 = const 0\n  ret v1"),
+        // 0 - x may overflow and 1 / x may divide by zero
+        (
+            ChkOp::Sub,
+            0,
+            false,
+            "v1 = const 0\n  v2 = sub.chk v1, v0 @site.7\n  ret v2",
+        ),
+        (
+            ChkOp::Div,
+            1,
+            false,
+            "v1 = const 1\n  v2 = div.chk v1, v0 @site.7\n  ret v2",
+        ),
+        (ChkOp::Div, 0, true, "raise site.7"),
+        (ChkOp::Rem, 0, true, "raise site.7"),
+    ];
+    for (op, n, on_right, want) in cases {
+        let mut b = FnBuilder::new("f", 1, None);
+        let k = b.konst(n);
+        let v = if on_right {
+            b.chk(op, 0, k, 7)
+        } else {
+            b.chk(op, k, 0, 7)
+        };
+        b.ret(Some(v));
+        let got = simplified(b.finish());
+        assert!(
+            got.ends_with(&format!("b0:\n  {want}\n")),
+            "{op:?} {n}: {got}"
+        );
+    }
+}
+
+// Every op on constants, boundary values included, against the evaluator
+#[test]
+fn folding_agrees_with_the_evaluator() {
+    let values = [i64::MIN, i64::MIN + 1, -64, -1, 0, 1, 2, 63, 64, i64::MAX];
+    let mut functions = Vec::new();
+    let mut add = |build: &dyn Fn(&mut FnBuilder) -> u32| {
+        let mut b = FnBuilder::new("rt.entry", 0, None);
+        let v = build(&mut b);
+        // Print the whole word, so every bit counts
+        let text = b.call("rt.int_to_text", &[v]);
+        b.call_void("rt.log", &[text]);
+        let zero = b.konst(0);
+        b.call_void("rt.sys_exit", &[zero]);
+        b.ret(None);
+        functions.push(b.finish());
+    };
+    for x in values {
+        add(&|b| {
+            let a = b.konst(x);
+            b.neg(a, 0)
+        });
+        for y in values {
+            for op in [ChkOp::Add, ChkOp::Sub, ChkOp::Mul, ChkOp::Div, ChkOp::Rem] {
+                add(&|b| {
+                    let (x, y) = (b.konst(x), b.konst(y));
+                    b.chk(op, x, y, 0)
+                });
+            }
+            for op in [
+                CmpOp::Eq,
+                CmpOp::Ne,
+                CmpOp::Lt,
+                CmpOp::Le,
+                CmpOp::Gt,
+                CmpOp::Ge,
+                CmpOp::ULt,
+            ] {
+                add(&|b| {
+                    let (x, y) = (b.konst(x), b.konst(y));
+                    b.cmp(op, x, y)
+                });
+            }
+            for op in [
+                BinOp::Add,
+                BinOp::Sub,
+                BinOp::Mul,
+                BinOp::And,
+                BinOp::Or,
+                BinOp::Shl,
+                BinOp::Shr,
+                BinOp::UDiv,
+                BinOp::URem,
+            ] {
+                if y != 0 || !matches!(op, BinOp::UDiv | BinOp::URem) {
+                    add(&|b| {
+                        let (x, y) = (b.konst(x), b.konst(y));
+                        b.bin(op, x, y)
+                    });
+                }
+            }
+        }
+    }
+    for entry in functions {
+        let reports = ["first", "second"];
+        let mut program = LirProgram {
+            functions: vec![],
+            entry,
+            rodata: (0..)
+                .zip(reports)
+                .map(|(index, text)| text_block(&site_symbol(0, index), text))
+                .collect(),
+            sites: vec![Site {
+                at: String::new(),
+                reports: reports
+                    .map(|text| Report {
+                        kind: ReportKind::Internal,
+                        text: text.to_owned(),
+                    })
+                    .into(),
+            }],
+        };
+        let before = dump(std::slice::from_ref(&program.entry), &[]);
+        let want = run_full(&program, &[], 10);
+        super::optimize(&mut program);
+        assert_eq!(run_full(&program, &[], 10), want, "{before}");
+        assert!(
+            !program
+                .entry
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|inst| matches!(
+                    inst,
+                    Inst::Chk(..) | Inst::Neg(..) | Inst::Bin(..) | Inst::Cmp(..)
+                )),
+            "not folded: {before}"
+        );
+    }
+}
+
+#[test]
+fn dce_keeps_checks_and_drops_a_counter_that_only_feeds_itself() {
+    let mut b = FnBuilder::new("f", 2, None);
+    let zero = b.konst(0);
+    let i = b.fresh();
+    b.mov(i, zero);
+    b.while_(
+        |b| b.load(0, 0),
+        |b| {
+            b.add_imm(i, 1);
+            b.chk(ChkOp::Add, 0, 1, 3);
+            b.neg(1, 4);
+            b.call("g", &[1]);
+        },
+    );
+    b.ret(None);
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=2 vregs=5
+b0:
+  jump b1
+b1:
+  v2 = load v0, 0
+  branch v2, b2, b3
+b2:
+  v3 = add.chk v0, v1 @site.3
+  v4 = neg.chk v1 @site.4
+  call g(v1)
+  jump b1
+b3:
+  ret
+"
+    );
+}
+
+#[test]
+fn a_result_only_moved_on_is_defined_where_it_goes() {
+    let mut b = FnBuilder::new("f", 1, None);
+    let total = b.fresh();
+    b.mov(total, 0);
+    b.while_(
+        |b| b.load(0, 0),
+        |b| {
+            let sum = b.chk(ChkOp::Add, total, 0, 1);
+            b.mov(total, sum);
+        },
+    );
+    b.ret(Some(total));
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=1 vregs=3
+b0:
+  v1 = move v0
+  jump b1
+b1:
+  v2 = load v0, 0
+  branch v2, b2, b3
+b2:
+  v1 = add.chk v1, v0 @site.1
+  jump b1
+b3:
+  ret v1
+"
+    );
+}
+
+#[test]
+fn a_tail_call_reads_its_parameters() {
+    let mut b = FnBuilder::new("f", 1, None);
+    let one = b.konst(1);
+    b.mov(0, one);
+    b.tail_call("g");
+    assert_eq!(
+        simplified(b.finish()),
+        "fn f params=1 vregs=1\nb0:\n  v0 = const 1\n  tailcall g\n"
+    );
+}
+
+#[test]
+fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
+    // half(x): 0 when x == 0, else x / x @site.5
+    let mut half = FnBuilder::new("m.half", 1, Some(0));
+    let is_zero = half.cmp_imm(CmpOp::Eq, 0, 0);
+    half.if_(is_zero, |b| {
+        let zero = b.konst(0);
+        b.ret(Some(zero));
+    });
+    let q = half.chk(ChkOp::Div, 0, 0, 5);
+    half.ret(Some(q));
+
+    let calls = |name: &str, callee: &str| {
+        let mut b = FnBuilder::new(name, 1, Some(0));
+        let v = b.call(callee, &[0]);
+        let w = b.chk(ChkOp::Add, v, 0, 6);
+        b.ret(Some(w));
+        b.finish()
+    };
+    let mut tail = FnBuilder::new("m.tail", 1, Some(0));
+    tail.tail_call("m.half");
+    let mut functions = vec![
+        half.finish(),
+        calls("m.user", "m.half"),
+        calls("m.even", "m.odd"),
+        calls("m.odd", "m.even"),
+        tail.finish(),
+        calls("m.tailer", "m.tail"),
+    ];
+    assert!(super::inline::run(&mut functions));
+    functions.iter_mut().for_each(super::simplify);
+    let user = dump(&functions[1..2], &[]);
+    assert!(!user.contains("call"), "{user}");
+    assert!(user.contains("div.chk v0, v0 @site.5"), "{user}");
+    assert!(user.contains("@site.6"), "{user}");
+    assert!(dump(&functions[2..3], &[]).contains("call m.odd"));
+    assert!(dump(&functions[3..4], &[]).contains("call m.even"));
+    assert!(dump(&functions[5..], &[]).contains("call m.tail"));
+    assert!(!super::inline::run(&mut functions));
+}
+
+// Instructions, blocks, and registers of the user functions
+fn counts(source: &str, profile: Profile) -> [usize; 3] {
+    let program = check(
+        &[root().join("tests/e2e").join(source)],
+        &Options::default(),
+    )
+    .unwrap();
+    let functions = lower_with(&program, profile).unwrap().functions;
+    let sum = |f: fn(&LirFn) -> usize| functions.iter().map(f).sum();
+    [
+        sum(|f| f.blocks.iter().map(|b| b.insts.len()).sum()),
+        sum(|f| f.blocks.len()),
+        sum(|f| f.vregs as usize),
+    ]
+}
+
+#[test]
+fn release_shrinks_instructions_blocks_and_registers() {
+    for source in ["factorial.lf", "while_collatz.lf", "order_total.lf"] {
+        let debug = counts(source, Profile::Debug);
+        let release = counts(source, Profile::Release);
+        for (debug, release) in debug.into_iter().zip(release) {
+            assert!(
+                release * 100 <= debug * 92,
+                "{source}: {debug} -> {release}"
+            );
+        }
+    }
 }

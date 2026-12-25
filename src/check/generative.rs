@@ -108,15 +108,19 @@ impl Checker<'_> {
         }
     }
 
-    // `L071` for `name`, which `--offline` cannot generate
-    fn offline(&mut self, m: usize, name: &str, span: Span) {
+    // `L071` for `name`, which `by` (see [`Cache::refuses`]) does not generate
+    fn refused(&mut self, m: usize, name: &str, span: Span, by: &str) {
         let path = provider::cache_name(self.key(m));
         self.report_help(
             m,
             "L071",
             span,
-            format!("`--offline` and `{name}` has no entry in {path}"),
-            "run without `--offline` once to expand it and write the cache".into(),
+            format!("`{by}` and `{name}` has no entry in {path}"),
+            if by == "--offline" {
+                "run without `--offline` once to expand it and write the cache".into()
+            } else {
+                "run `lingua check` once to expand it and write the cache".into()
+            },
         );
     }
 
@@ -135,17 +139,19 @@ impl Checker<'_> {
             return;
         };
         let name_span = find_word(self.source(m), span, name);
-        let generated = if !self.provider_effect(m, span, effect) {
-            None
-        } else if let Some(stmts) = self.generative_body(m, name, name_span, effect, body) {
-            match self.cache_file(m).map(|decls| decls.get(name).cloned()) {
-                None => None,
-                Some(Some(hit)) => Some(hit),
-                Some(None) if self.loaded.cache == Cache::Offline => {
-                    self.offline(m, name, name_span);
-                    None
-                }
-                Some(None) => {
+        let generated = if self.provider_effect(m, span, effect) {
+            let cached = self.cache_file(m).map(|decls| decls.get(name).cloned());
+            let refused = self.loaded.cache.refuses(effect);
+            let run = matches!(cached, Some(None)) && refused.is_none();
+            let stmts = self.generative_body(m, name, name_span, effect, body, !run);
+            match (stmts, cached) {
+                (None, _) | (_, None) => None,
+                (_, Some(Some(hit))) => Some(hit),
+                (Some(stmts), Some(None)) => {
+                    if let Some(by) = refused {
+                        self.refused(m, name, name_span, by);
+                        return self.adopt(m, id, name, name_span, None);
+                    }
                     self.loaded.set_live();
                     let what = format!("`type {name}`");
                     match self.eval_root(m, Root::Body(&stmts, name_span), &what) {
@@ -160,7 +166,8 @@ impl Checker<'_> {
         self.adopt(m, id, name, name_span, generated);
     }
 
-    // The checked body, or `None` after a diagnostic
+    // The checked body, or `None` after a diagnostic. A `dry` check runs no effect, and its
+    // body is not one to run.
     fn generative_body(
         &mut self,
         m: usize,
@@ -168,19 +175,21 @@ impl Checker<'_> {
         name_span: Span,
         effect: &Effect,
         body: &[Stmt],
+        dry: bool,
     ) -> Option<Vec<TirStmt>> {
         let mut cx = FnCx {
             ret: Type::TypeAst,
             ..FnCx::root(m, effect.clone())
         };
         let (mark, poison) = (self.diags.len(), self.hit_poison.replace(false));
-        let (stmts, returns) = self.block(&mut cx, body);
+        let ((stmts, returns), skipped) =
+            self.provider_body(dry, |checker| checker.block(&mut cx, body));
         if !returns {
             let summary =
                 format!("`type {name}` can reach the end of its body without returning a `Type`");
             self.report(m, "L012", name_span, summary);
         }
-        let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
+        let clean = self.diags.len() == mark && (!self.hit_poison.replace(poison) || skipped);
         clean.then_some(stmts)
     }
 
@@ -322,11 +331,6 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        let steps = if self.provider_effect(m, span, effect) {
-            self.block_steps(m, effect, body)
-        } else {
-            None
-        };
         let cached: Option<Vec<Option<Generated>>> = if provides.is_empty() {
             Some(Vec::new())
         } else {
@@ -337,27 +341,36 @@ impl Checker<'_> {
                     .collect()
             })
         };
+        let hit = |c: &Vec<Option<Generated>>| !c.is_empty() && c.iter().all(Option::is_some);
+        let refused = self.loaded.cache.refuses(effect);
+        let run = refused.is_none() && cached.as_ref().is_some_and(|c| !hit(c));
+        let steps = if self.provider_effect(m, span, effect) {
+            self.block_steps(m, effect, body, !run)
+        } else {
+            None
+        };
         let expansions: Vec<Option<Generated>> = match steps.zip(cached) {
             None => vec![None; provides.len()],
-            Some((_, cached)) if !cached.is_empty() && cached.iter().all(Option::is_some) => cached,
-            Some((_, cached)) if self.loaded.cache == Cache::Offline => {
-                for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
-                    if hit.is_none() {
-                        self.offline(m, name, *name_span);
-                    }
-                }
-                cached
-            }
+            Some((_, cached)) if hit(&cached) => cached,
             Some((steps, cached)) => {
-                self.loaded.set_live();
-                let built = self.run_block(m, span, &steps, &cached);
-                provides
-                    .iter()
-                    .zip(cached.into_iter().zip(built))
-                    .map(|((name, name_span, _), (hit, g))| {
-                        hit.or_else(|| self.spell(m, name, *name_span, &g?))
-                    })
-                    .collect()
+                if let Some(by) = refused {
+                    for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
+                        if hit.is_none() {
+                            self.refused(m, name, *name_span, by);
+                        }
+                    }
+                    cached
+                } else {
+                    self.loaded.set_live();
+                    let built = self.run_block(m, span, &steps, &cached);
+                    provides
+                        .iter()
+                        .zip(cached.into_iter().zip(built))
+                        .map(|((name, name_span, _), (hit, g))| {
+                            hit.or_else(|| self.spell(m, name, *name_span, &g?))
+                        })
+                        .collect()
+                }
             }
         };
         for ((name, name_span, id), generated) in provides.into_iter().zip(expansions) {
@@ -366,10 +379,22 @@ impl Checker<'_> {
     }
 
     // The block's statements, checked and split at each `provide`, or `None` after a
-    // diagnostic
-    fn block_steps(&mut self, m: usize, effect: &Effect, body: &[Stmt]) -> Option<Vec<Step>> {
-        let mut cx = FnCx::root(m, effect.clone());
+    // diagnostic. A `dry` check runs no effect, and its steps are not ones to run.
+    fn block_steps(
+        &mut self,
+        m: usize,
+        effect: &Effect,
+        body: &[Stmt],
+        dry: bool,
+    ) -> Option<Vec<Step>> {
         let (mark, poison) = (self.diags.len(), self.hit_poison.replace(false));
+        let (steps, skipped) = self.provider_body(dry, |checker| checker.steps(m, effect, body));
+        let clean = self.diags.len() == mark && (!self.hit_poison.replace(poison) || skipped);
+        clean.then_some(steps)
+    }
+
+    fn steps(&mut self, m: usize, effect: &Effect, body: &[Stmt]) -> Vec<Step> {
+        let mut cx = FnCx::root(m, effect.clone());
         // Statements between `provide`s run as one body; nothing flows between steps but
         // consts, which are already folded
         let mut steps = vec![Step::Run(Vec::new())];
@@ -385,8 +410,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
-        clean.then_some(steps)
+        steps
     }
 
     // Runs the checked steps in order, but for a `provide` that `cached` has; the built `Type`
@@ -422,7 +446,7 @@ impl Checker<'_> {
     }
 
     /// Writes each module's cache file, its expanded declarations in source order, unless
-    /// `--offline` or one of its providers failed.
+    /// the policy writes none or one of its providers failed.
     pub(super) fn write_caches(&mut self) {
         let mut generated = self.generated.clone();
         generated.sort_by_key(|(m, span, ..)| (*m, span.start.line, span.start.column));
@@ -432,9 +456,7 @@ impl Checker<'_> {
                 .filter(|(gm, ..)| *gm == m)
                 .map(|(.., name, g)| (name.as_str(), g))
                 .collect();
-            if decls.is_empty()
-                || self.loaded.cache == Cache::Offline
-                || self.provider_failed.contains(&m)
+            if decls.is_empty() || !self.loaded.cache.writes() || self.provider_failed.contains(&m)
             {
                 continue;
             }

@@ -3,45 +3,45 @@
   (module "tail_recursion" "tail_recursion.lf"
     (functions
       (fn "depth"
-        (params (param "n#45" int) (param "acc#46" int))
+        (params (param "n#48" int) (param "acc#49" int))
         int
         pure
         (examples
           (example "three levels" function
-            (inputs (input "n#45" (int 3 : int)) (input "acc#46" (int 0 : int)))
+            (inputs (input "n#48" (int 3 : int)) (input "acc#49" (int 0 : int)))
             (value (int 3 : int))))
         (statements
           (if
-            (cmp eq (local "n#45" : int) (int 0 : int) : bool)
-            (then (return (local "acc#46" : int)))
+            (cmp eq (local "n#48" : int) (int 0 : int) : bool)
+            (then (return (local "acc#49" : int)))
             (else))
           (return
             (call "depth"
-              (sub (local "n#45" : int) (int 1 : int) : int)
-              (add (local "acc#46" : int) (int 1 : int) : int)
+              (sub (local "n#48" : int) (int 1 : int) : int)
+              (add (local "acc#49" : int) (int 1 : int) : int)
               :
               int))))
       (fn "count"
-        (params (param "n#47" int) (param "acc#48" int))
+        (params (param "n#50" int) (param "acc#51" int))
         int
         pure
         (examples
           (example "named arguments out of order" function
-            (inputs (input "n#47" (int 3 : int)) (input "acc#48" (int 0 : int)))
+            (inputs (input "n#50" (int 3 : int)) (input "acc#51" (int 0 : int)))
             (value (int 3 : int))))
         (statements
           (if
-            (cmp eq (local "n#47" : int) (int 0 : int) : bool)
-            (then (return (local "acc#48" : int)))
+            (cmp eq (local "n#50" : int) (int 0 : int) : bool)
+            (then (return (local "acc#51" : int)))
             (else))
           (return
             (let
               (bindings
-                (binding "arg#49"
-                  (add (local "acc#48" : int) (int 1 : int) : int))
-                (binding "arg#50"
-                  (sub (local "n#47" : int) (int 1 : int) : int)))
-              (call "count" (local "arg#50" : int) (local "arg#49" : int) : int)
+                (binding "arg#52"
+                  (add (local "acc#51" : int) (int 1 : int) : int))
+                (binding "arg#53"
+                  (sub (local "n#50" : int) (int 1 : int) : int)))
+              (call "count" (local "arg#53" : int) (local "arg#52" : int) : int)
               :
               int))))
       (fn "main"

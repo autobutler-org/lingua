@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::body::FnCx;
 use super::package::Loaded;
+use super::query::{Note, Refers};
 use super::types::{self, FULL};
 use super::{Checked, CompileProgram, Diagnostic, NOT_YET};
 use crate::ast::{Decl, Effect, Expr, FnBody, Span, TypeExpr};
@@ -97,6 +98,12 @@ pub(super) struct Checker<'a> {
     pub consts: HashMap<SymbolId, crate::tir::TirExpr>,
     /// Set when a use meets a poisoned name, which reports nothing more.
     pub hit_poison: Cell<bool>,
+    /// Set while checking a provider body whose result is already known, from the cache or as
+    /// `L071`: how deep `stack` was, so a declaration the body reaches still runs its own
+    /// effects.
+    pub dry: Option<usize>,
+    /// Set when a dry root stopped at an effect, which reports nothing.
+    pub skipped: bool,
     /// Each module's `provided/` cache, read on first use; `None` for a corrupt file.
     pub caches: HashMap<usize, Option<HashMap<String, crate::provider::Generated>>>,
     /// Expansions: module, the generated name's span, the name, and what it expanded to.
@@ -112,6 +119,8 @@ pub(super) struct Checker<'a> {
     /// Comptime roots: module, the root's span, and its value as literal TIR, for
     /// `lingua expand`.
     pub folded: Vec<(usize, Span, crate::tir::TirExpr)>,
+    /// What each checked span is, for the editor's queries.
+    pub notes: Vec<Note>,
 }
 
 /// A work item on the comptime stack.
@@ -183,6 +192,9 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "NotFound" => Binding::Variant(prelude::NOT_FOUND),
                     "EscapesRoot" => Binding::Variant(prelude::ESCAPES_ROOT),
                     "BadEncoding" => Binding::Variant(prelude::BAD_ENCODING),
+                    "DbMetaError" => Binding::Type(prelude::DB_META_ERROR),
+                    "NotConfigured" => Binding::Variant(prelude::NOT_CONFIGURED),
+                    "DbUnavailable" => Binding::Variant(prelude::DB_UNAVAILABLE),
                     "Column" => Binding::Type(prelude::COLUMN),
                     "SumVariant" => Binding::Type(prelude::SUM_VARIANT),
                     "RecordField" => Binding::Type(prelude::RECORD_FIELD),
@@ -288,6 +300,10 @@ impl<'a> Checker<'a> {
                 prelude::BAD_ENCODING,
             ],
         );
+        variants.insert(
+            prelude::DB_META_ERROR,
+            vec![prelude::NOT_CONFIGURED, prelude::DB_UNAVAILABLE],
+        );
         Checker {
             loaded,
             symbols,
@@ -309,6 +325,8 @@ impl<'a> Checker<'a> {
             tainted: HashSet::new(),
             consts: HashMap::new(),
             hit_poison: Cell::new(false),
+            dry: None,
+            skipped: false,
             caches: HashMap::new(),
             generated: Vec::new(),
             provider_failed: HashSet::new(),
@@ -316,6 +334,16 @@ impl<'a> Checker<'a> {
             spliced: Vec::new(),
             splices: 0,
             folded: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// Records what `span` in module `m` is. A splice's tree has only its call's span, so
+    /// nothing inside one is recorded.
+    pub fn note(&mut self, m: usize, span: Span, ty: &Type, of: Option<Refers>) {
+        if !matches!(self.stack.last(), Some(Item::Splice(_))) {
+            let ty = ty.clone();
+            self.notes.push(Note { m, span, ty, of });
         }
     }
 
@@ -1059,6 +1087,7 @@ impl<'a> Checker<'a> {
                         Type::Nothing
                     });
                     let pid = self.push_symbol(&p.name, SymbolKind::Param, ty.clone(), m, p.span);
+                    self.note(m, pspan, &ty, Some(Refers::Symbol(pid)));
                     if !ok {
                         self.poisoned.insert(pid);
                     }
@@ -1157,9 +1186,9 @@ impl<'a> Checker<'a> {
         match effect {
             Effect::Pure => {}
             Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog => {
-                if self.loaded.cache != super::Cache::Offline {
+                let Some(by) = self.loaded.cache.refuses(effect) else {
                     return self.fold_file_const(m, id, ty, effect, init);
-                }
+                };
                 // ponytail: lingua1.md caches only generated declarations, so an effectful
                 // const has nothing to reuse offline; it is `L071` rather than a silent read.
                 let name = self.symbols[id as usize].name.clone();
@@ -1168,8 +1197,12 @@ impl<'a> Checker<'a> {
                     m,
                     "L071",
                     span,
-                    format!("`--offline` and the const `{name}` needs its provider effect"),
-                    "run without `--offline` to run its effect".into(),
+                    format!("`{by}` and the const `{name}` needs its provider effect"),
+                    if by == "--offline" {
+                        "run without `--offline` to run its effect".into()
+                    } else {
+                        "start the server as `lingua lsp --live` to run its effect".into()
+                    },
                 );
                 self.poisoned.insert(id);
                 return;
@@ -1371,6 +1404,8 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         spliced,
         folded,
         fields,
+        notes,
+        poisoned,
         ..
     } = c;
     // A tainted body is dropped from the program, which is only sound after a diagnostic says
@@ -1391,6 +1426,8 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
             spliced,
             folded,
             fields,
+            notes,
+            poisoned,
         },
         diags,
     )
