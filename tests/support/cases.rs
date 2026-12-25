@@ -25,7 +25,7 @@ fn case(name: &'static str, program: TirProgram, stderr: &str, exit: i64) -> Cas
 }
 
 fn if_(cond: TirExpr, then: Vec<TirStmt>, otherwise: Vec<TirStmt>) -> TirStmt {
-    TirStmt::If(cond, then, otherwise)
+    TirStmt::If(cond, then, otherwise, span(1, 1, 2))
 }
 
 // A fault on an empty source line: the span block with `len` carets

@@ -6,7 +6,8 @@
 //! - `TirKind::Concat` for text with holes (lingua1.md lowers holes but names no node).
 //! - `TirKind::Let`, which binds temporaries so arguments written out of parameter order are
 //!   still evaluated in source order (lingua1.md, Operator precedence and associativity).
-//! - Spans on `Assert` and `Fail`, for the exception report, and on `TirFn`, for `L077`.
+//! - Spans on `Assert` and `Fail`, for the exception report, on `If` and `WhileIs`, for
+//!   `check --coverage`, and on `TirFn`, for `L077`.
 //! - `Variant.tag`, the variant's declaration index (docs/build.md, Value representation).
 //! - `TirProgram` and `TirModule`, which carry each module's printed path and source text,
 //!   so fault and exception reports can be rendered at build time.
@@ -203,7 +204,8 @@ pub enum TirStmt {
         message: String,
         span: Span,
     },
-    If(TirExpr, Vec<TirStmt>, Vec<TirStmt>),
+    /// The span is the `if` keyword.
+    If(TirExpr, Vec<TirStmt>, Vec<TirStmt>, Span),
     ForList(SymbolId, TirExpr, Vec<TirStmt>),
     /// `for i in low until high`: `low` and `high` are evaluated once.
     ForRange(SymbolId, TirExpr, TirExpr, Vec<TirStmt>),

@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use lingua::ast::dump;
 use lingua::build::{self, Stage, Target};
 use lingua::check::{self, Cache, Diagnostic, Options};
+use lingua::eval::CoverageReport;
 use lingua::lex::{TokenKind, lex_source};
 use lingua::parse::parse_source;
 
@@ -12,12 +13,15 @@ const USAGE: &str = "usage: lingua <command> [args]
 commands:
   lex <file.lf>       print the tokens in a source file, one per line
   parse <file.lf>     print the untyped AST of a source file as an S-expression
-  check [--format text|json] [--profile-examples] [PATH ...]
+  check [--format text|json] [--profile-examples] [--coverage] [--min-coverage N] [PATH ...]
                       typecheck modules and their imports; silent when clean. `--format json`
                       prints the diagnostics as a JSON array on stdout (`[]` when clean), with
                       machine-applicable `edits` for L031, L032, and L079.
                       `--profile-examples` then prints the ten examples and comptime roots
-                      that used the most of their 100_000 steps of fuel to stderr
+                      that used the most of their 100_000 steps of fuel to stderr.
+                      `--coverage` prints to stdout how many branches the examples took, and
+                      each one they did not; `--min-coverage N` does too, and is exit 1 when
+                      that is less than N percent (0 through 100)
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -399,16 +403,25 @@ fn with_flags(
 }
 
 fn check_command(args: &[&str]) -> ExitCode {
-    let (json, mut rest) = match json_flag(args) {
+    let (json, rest) = match json_flag(args) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
-    let given = rest.len();
-    rest.retain(|arg| *arg != "--profile-examples");
-    let costs = (rest.len() < given).then(lingua::eval::Costs::default);
+    let (min, mut rest) = match min_coverage_flag(&rest) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let mut take = |flag: &str| {
+        let given = rest.len();
+        rest.retain(|arg| *arg != flag);
+        rest.len() < given
+    };
+    let costs = take("--profile-examples").then(lingua::eval::Costs::default);
+    let coverage = (take("--coverage") || min.is_some()).then(lingua::eval::Coverage::default);
     with_flags("check", &rest, false, |paths, options, _| {
         let options = Options {
             costs: costs.clone(),
+            coverage: coverage.clone(),
             ..options
         };
         let code = if json {
@@ -416,11 +429,48 @@ fn check_command(args: &[&str]) -> ExitCode {
         } else {
             run_stopped(paths, options, Stage::Check)
         };
+        // Examples of a package that does not check may not all have run
+        let report = coverage
+            .as_ref()
+            .filter(|_| code == ExitCode::SUCCESS)
+            .map(CoverageReport::new);
+        if let Some(report) = &report
+            && !json
+        {
+            print!("{}", report.text());
+        }
         if let Some(costs) = &costs {
             eprint!("{}", lingua::eval::examples_table(costs));
         }
-        code
+        match (report, min) {
+            (Some(report), Some(min)) if report.covered * 100 < min * report.total => {
+                eprintln!(
+                    "error: branch coverage {}% ({} of {}) is below `--min-coverage {min}`; add examples that take the uncovered branches",
+                    report.percent(),
+                    report.covered,
+                    report.total
+                );
+                ExitCode::FAILURE
+            }
+            _ => code,
+        }
     })
+}
+
+// Takes `--min-coverage N` out of `check`'s arguments: `N`, and the rest
+fn min_coverage_flag<'a>(args: &[&'a str]) -> Result<(Option<usize>, Vec<&'a str>), ExitCode> {
+    let Some(i) = args.iter().position(|arg| *arg == "--min-coverage") else {
+        return Ok((None, args.to_vec()));
+    };
+    match args.get(i + 1).map(|n| n.parse::<usize>()) {
+        Some(Ok(min)) if min <= 100 => {
+            let rest = args[..i].iter().chain(&args[i + 2..]).copied().collect();
+            Ok((Some(min), rest))
+        }
+        _ => Err(usage_error(
+            "`--min-coverage` needs a whole percent from 0 through 100, e.g. `lingua check --min-coverage 80`",
+        )),
+    }
 }
 
 // Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
@@ -442,19 +492,28 @@ fn json_flag<'a>(args: &[&'a str]) -> Result<(bool, Vec<&'a str>), ExitCode> {
     Ok((json, rest))
 }
 
-// `lingua check --format json`: every diagnostic as one JSON array on stdout, `[]` when clean
+// `lingua check --format json`: every diagnostic as one JSON array on stdout, `[]` when clean.
+// With `--coverage`, one object holding that array and the coverage, `null` when not clean
 fn check_json(paths: &[PathBuf], options: &Options) -> ExitCode {
-    match check::check(paths, options) {
-        Ok(_) => {
-            println!("[]");
-            ExitCode::SUCCESS
-        }
+    let (diagnostics, code) = match check::check(paths, options) {
+        Ok(_) => ("[]".to_owned(), ExitCode::SUCCESS),
         Err(check::Error::Diagnostics(diagnostics)) => {
-            println!("{}", check::json(&diagnostics));
-            ExitCode::FAILURE
+            (check::json(&diagnostics), ExitCode::FAILURE)
         }
-        Err(check::Error::Usage(message)) => usage_error(&message),
+        Err(check::Error::Usage(message)) => return usage_error(&message),
+    };
+    match &options.coverage {
+        Some(coverage) => {
+            let coverage = if code == ExitCode::SUCCESS {
+                CoverageReport::new(coverage).json()
+            } else {
+                "null".to_owned()
+            };
+            println!("{{\"diagnostics\":{diagnostics},\"coverage\":{coverage}}}");
+        }
+        None => println!("{diagnostics}"),
     }
+    code
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {

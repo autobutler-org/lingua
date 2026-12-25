@@ -25,6 +25,8 @@ pub struct Options {
     pub overlay: HashMap<PathBuf, String>,
     /// `--profile-examples`: records the fuel each example and comptime root used.
     pub costs: Option<crate::eval::Costs>,
+    /// `--coverage`: records which branches the examples took.
+    pub coverage: Option<crate::eval::Coverage>,
 }
 
 impl Options {
@@ -97,6 +99,8 @@ pub struct Loaded {
     live: AtomicBool,
     /// See [`Options::costs`].
     pub costs: Option<crate::eval::Costs>,
+    /// See [`Options::coverage`].
+    pub coverage: Option<crate::eval::Coverage>,
 }
 
 impl Loaded {
@@ -630,6 +634,7 @@ pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Loaded
         diagnostics,
         live: AtomicBool::new(false),
         costs: options.costs.clone(),
+        coverage: options.coverage.clone(),
     })
 }
 
@@ -678,6 +683,7 @@ pub(super) fn load_compile_program(
         diagnostics,
         live: AtomicBool::new(false),
         costs: options.costs.clone(),
+        coverage: options.coverage.clone(),
     }))
 }
 
@@ -731,6 +737,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
         diagnostics,
         live: AtomicBool::new(false),
         costs: None,
+        coverage: None,
     }
 }
 
