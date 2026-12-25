@@ -3,6 +3,7 @@
 //! native binary prints exactly what the interpreter would.
 
 use crate::ast::Span;
+use crate::lex::Location;
 
 /// The summary line of each fault code the runtime can stop with.
 #[must_use]
@@ -98,10 +99,58 @@ pub fn block(header: &str, path: &str, at: Option<(Span, &str)>, help: Option<&s
     }
 }
 
+/// The byte offset of `at` (1-based line, Unicode scalar column) in `source`, clamped to the
+/// end of its line and of the source.
+#[must_use]
+pub fn offset(source: &str, at: Location) -> usize {
+    let mut start = 0;
+    for _ in 1..at.line {
+        match source[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return source.len(),
+        }
+    }
+    let line = source[start..].split('\n').next().unwrap_or("");
+    start
+        + line
+            .char_indices()
+            .nth(at.column.saturating_sub(1))
+            .map_or(line.len(), |(i, _)| i)
+}
+
+/// The text `span` covers in `source`.
+#[must_use]
+pub fn slice(source: &str, span: Span) -> &str {
+    &source[offset(source, span.start)..offset(source, span.end).max(offset(source, span.start))]
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Appends `text` as a JSON string literal, quotes included.
+pub fn push_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => {
+                let code = ch as u32;
+                out.push_str("\\u00");
+                out.push(char::from(HEX[((code >> 4) & 0xf) as usize]));
+                out.push(char::from(HEX[(code & 0xf) as usize]));
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lex::Location;
 
     fn span(line: usize, column: usize, end_line: usize, end_column: usize) -> Span {
         Span {

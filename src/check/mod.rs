@@ -49,7 +49,17 @@ pub(crate) use package::{Loaded, Parse, parse_module};
 /// Not an `L` code.
 pub const NOT_YET: &str = "error";
 
-/// One issue: code, summary, where, and an optional `help:` line.
+/// A machine-applicable fix: replace `span` (end exclusive, as a diagnostic's) in `path` with
+/// `replacement`. An empty span inserts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub path: String,
+    pub span: Span,
+    pub replacement: String,
+    pub title: String,
+}
+
+/// One issue: code, summary, where, an optional `help:` line, and any mechanical fixes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -62,6 +72,8 @@ pub struct Diagnostic {
     pub help: Option<String>,
     /// A runtime fault (`L040`, `L042`, `L046`, `L076`): rendered as `fault CODE: summary`.
     pub fault: bool,
+    /// Unambiguous fixes for `lingua check --format json`; the text report does not show them.
+    pub edits: Vec<Edit>,
 }
 
 impl Diagnostic {
@@ -75,6 +87,7 @@ impl Diagnostic {
             line: String::new(),
             help: None,
             fault: false,
+            edits: Vec::new(),
         }
     }
 
@@ -105,6 +118,12 @@ impl Diagnostic {
         }
     }
 
+    #[must_use]
+    pub fn edit(mut self, edit: Edit) -> Self {
+        self.edits.push(edit);
+        self
+    }
+
     /// A parser or lexer diagnostic, which has a position but no extent.
     #[must_use]
     pub fn from_parse(d: &crate::parse::Diagnostic, path: &str, source: &str) -> Self {
@@ -120,6 +139,7 @@ impl Diagnostic {
             line: report::line_of(source, span).to_owned(),
             help: d.help.clone(),
             fault: false,
+            edits: Vec::new(),
         }
     }
 }
@@ -135,6 +155,68 @@ impl std::fmt::Display for Diagnostic {
             self.help.as_deref(),
         ))
     }
+}
+
+/// `diagnostics` as the JSON array `lingua check --format json` prints, one object per line:
+/// `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (or `null`), `help` (or
+/// `null`), and `edits`. Lines and columns are 1-based; an end column is exclusive.
+#[must_use]
+pub fn json(diagnostics: &[Diagnostic]) -> String {
+    use std::fmt::Write;
+    fn range(out: &mut String, span: Span) {
+        let _ = write!(
+            out,
+            "\"start_line\":{},\"start_col\":{},\"end_line\":{},\"end_col\":{}",
+            span.start.line, span.start.column, span.end.line, span.end.column
+        );
+    }
+    let objects: Vec<String> = diagnostics
+        .iter()
+        .map(|d| {
+            let mut out = String::from("{\"code\":");
+            report::push_json_string(&mut out, d.code);
+            out.push_str(if d.fault {
+                ",\"kind\":\"fault\",\"summary\":"
+            } else {
+                ",\"kind\":\"error\",\"summary\":"
+            });
+            report::push_json_string(&mut out, &d.summary);
+            out.push_str(",\"path\":");
+            report::push_json_string(&mut out, &d.path);
+            out.push_str(",\"span\":");
+            match d.span {
+                Some(span) => {
+                    out.push('{');
+                    range(&mut out, span);
+                    out.push('}');
+                }
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"help\":");
+            match &d.help {
+                Some(help) => report::push_json_string(&mut out, help),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"edits\":[");
+            for (i, edit) in d.edits.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"path\":");
+                report::push_json_string(&mut out, &edit.path);
+                out.push(',');
+                range(&mut out, edit.span);
+                out.push_str(",\"replacement\":");
+                report::push_json_string(&mut out, &edit.replacement);
+                out.push_str(",\"title\":");
+                report::push_json_string(&mut out, &edit.title);
+                out.push('}');
+            }
+            out.push_str("]}");
+            out
+        })
+        .collect();
+    format!("[{}]", objects.join(",\n"))
 }
 
 /// Why a check produced nothing to build.
@@ -302,6 +384,7 @@ fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
             &checked.symbols,
             &checked.modules,
             &checked.skip,
+            &checked.fields,
             &|module| runnable.contains(&module.key),
         ));
         (checked, more)
