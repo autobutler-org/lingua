@@ -32,6 +32,8 @@ pub struct Machine<'a> {
     pub short_writes: Option<usize>,
     writes: usize,
     pub mmap_fails: bool,
+    /// Calls of `rt.alloc` so far.
+    pub allocs: usize,
     /// Calls deeper than this fail the callee's stack check, if it has one.
     pub max_depth: usize,
     depth: usize,
@@ -60,6 +62,7 @@ impl<'a> Machine<'a> {
             short_writes: None,
             writes: 0,
             mmap_fails: false,
+            allocs: 0,
             max_depth: 1000,
             depth: 0,
             live: HashSet::new(),
@@ -254,6 +257,7 @@ impl<'a> Machine<'a> {
     pub fn call(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         // A tail call replaces the frame: the callee runs at the same depth, after its check
         let (mut name, mut args) = (name, args.to_vec());
+        self.allocs += usize::from(name == "rt.alloc");
         loop {
             let Some(&function) = self.functions.get(name) else {
                 return self.shim(name, &args);
@@ -326,6 +330,21 @@ impl<'a> Machine<'a> {
                             BinOp::Shr => a >> (b & 63),
                             BinOp::UDiv => a / b,
                             BinOp::URem => a % b,
+                            // Panics where a dropped check would have fired
+                            BinOp::SDiv => {
+                                let (a, b) = (a.cast_signed(), b.cast_signed());
+                                a.checked_div(b).unwrap().cast_unsigned()
+                            }
+                            BinOp::SRem => {
+                                let (a, b) = (a.cast_signed(), b.cast_signed());
+                                a.checked_rem(b).unwrap().cast_unsigned()
+                            }
+                            BinOp::SMulH => {
+                                let product =
+                                    i128::from(a.cast_signed()) * i128::from(b.cast_signed());
+                                i64::try_from(product >> 64).unwrap().cast_unsigned()
+                            }
+                            BinOp::Sar => (a.cast_signed() >> (b & 63)).cast_unsigned(),
                         };
                     }
                     Inst::Chk(op, d, a, b, site) => {
@@ -334,10 +353,18 @@ impl<'a> Machine<'a> {
                             ChkOp::Add => a.checked_add(b).ok_or(0),
                             ChkOp::Sub => a.checked_sub(b).ok_or(0),
                             ChkOp::Mul => a.checked_mul(b).ok_or(0),
-                            ChkOp::Div | ChkOp::Rem if b == 0 => Err(0),
-                            ChkOp::Div => a.checked_div(b).ok_or(1),
-                            ChkOp::Rem => a.checked_rem(b).ok_or(1),
+                            _ if b == 0 => Err(0),
+                            ChkOp::Div | ChkOp::DivZero | ChkOp::DivOver => {
+                                a.checked_div(b).ok_or(1)
+                            }
+                            ChkOp::Rem | ChkOp::RemZero | ChkOp::RemOver => {
+                                a.checked_rem(b).ok_or(1)
+                            }
                         };
+                        if let (Some(division), Err(index)) = (op.division(), result) {
+                            let made = [division.zero, division.overflow][index];
+                            assert!(made, "a dropped check fires: {a} {op:?} {b}");
+                        }
                         match result {
                             Ok(n) => v[*d as usize] = n.cast_unsigned(),
                             Err(index) => return Err(self.raise(&site_symbol(*site, index))),

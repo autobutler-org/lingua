@@ -1,0 +1,1571 @@
+TEXT unboxed.pick(SB)
+  LEAQ  -464(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L18
+  PUSHQ BP
+  MOVQ  SP, BP
+  SUBQ  $448, SP
+  MOVQ  16(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  24(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  rt.list_index(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -8(BP)
+  MOVQ  -8(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -16(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -24(BP)
+  MOVQ  -16(BP), AX
+  MOVQ  -24(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -32(BP)
+  MOVQ  -32(BP), AX
+  TESTQ AX, AX
+  JNE   L3
+  JMP   L2
+LABEL L1
+  MOVQ  $0, AX
+  MOVQ  AX, -416(BP)
+  MOVQ  -416(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L2
+  MOVQ  -8(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -104(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -112(BP)
+  MOVQ  -104(BP), AX
+  MOVQ  -112(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -120(BP), AX
+  TESTQ AX, AX
+  JNE   L7
+  JMP   L6
+LABEL L3
+  MOVQ  -8(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -40(BP)
+  MOVQ  -40(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -48(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -56(BP)
+  MOVQ  -48(BP), AX
+  MOVQ  -56(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -64(BP)
+  MOVQ  -64(BP), AX
+  TESTQ AX, AX
+  JNE   L4
+  JMP   L2
+LABEL L4
+  MOVQ  -40(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -72(BP)
+  MOVQ  $4, AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -72(BP), AX
+  MOVQ  -80(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -88(BP)
+  MOVQ  -88(BP), AX
+  TESTQ AX, AX
+  JNE   L5
+  JMP   L2
+LABEL L5
+  LEAQ  str.0(SB), AX
+  MOVQ  AX, -96(BP)
+  MOVQ  -96(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L6
+  MOVQ  -8(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -168(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -176(BP)
+  MOVQ  -168(BP), AX
+  MOVQ  -176(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -184(BP)
+  MOVQ  -184(BP), AX
+  TESTQ AX, AX
+  JNE   L10
+  JMP   L9
+LABEL L7
+  MOVQ  -8(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  -128(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -136(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -136(BP), AX
+  MOVQ  -144(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -152(BP)
+  MOVQ  -152(BP), AX
+  TESTQ AX, AX
+  JNE   L8
+  JMP   L6
+LABEL L8
+  LEAQ  str.1(SB), AX
+  MOVQ  AX, -160(BP)
+  MOVQ  -160(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L9
+  MOVQ  -8(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -288(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -296(BP)
+  MOVQ  -288(BP), AX
+  MOVQ  -296(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -304(BP)
+  MOVQ  -304(BP), AX
+  TESTQ AX, AX
+  JNE   L13
+  JMP   L12
+LABEL L10
+  MOVQ  -8(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -192(BP)
+  MOVQ  -192(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -200(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -208(BP)
+  MOVQ  -200(BP), AX
+  MOVQ  -208(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -216(BP)
+  MOVQ  -216(BP), AX
+  TESTQ AX, AX
+  JNE   L11
+  JMP   L9
+LABEL L11
+  MOVQ  -192(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -224(BP)
+  MOVQ  -224(BP), AX
+  MOVQ  AX, -232(BP)
+  LEAQ  str.2(SB), AX
+  MOVQ  AX, -240(BP)
+  MOVQ  -232(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -248(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -256(BP)
+  MOVQ  -256(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -264(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -272(BP)
+  MOVQ  -264(BP), AX
+  MOVQ  -272(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  -240(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  -248(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -280(BP)
+  MOVQ  -280(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L12
+  MOVQ  -8(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -352(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -360(BP)
+  MOVQ  -352(BP), AX
+  MOVQ  -360(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -368(BP)
+  MOVQ  -368(BP), AX
+  TESTQ AX, AX
+  JNE   L16
+  JMP   L15
+LABEL L13
+  MOVQ  -8(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -312(BP)
+  MOVQ  -312(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -320(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -328(BP)
+  MOVQ  -320(BP), AX
+  MOVQ  -328(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -336(BP)
+  MOVQ  -336(BP), AX
+  TESTQ AX, AX
+  JNE   L14
+  JMP   L12
+LABEL L14
+  LEAQ  str.3(SB), AX
+  MOVQ  AX, -344(BP)
+  MOVQ  -344(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L15
+  LEAQ  site.1(SB), AX
+  JMP   rt.fault(SB)
+LABEL L16
+  MOVQ  -8(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -376(BP)
+  MOVQ  -376(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -384(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -392(BP)
+  MOVQ  -384(BP), AX
+  MOVQ  -392(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -400(BP)
+  MOVQ  -400(BP), AX
+  TESTQ AX, AX
+  JNE   L17
+  JMP   L15
+LABEL L17
+  LEAQ  str.4(SB), AX
+  MOVQ  AX, -408(BP)
+  MOVQ  -408(BP), AX
+  MOVQ  AX, 32(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L18
+  LEAQ  site.0(SB), AX
+  JMP   rt.fault(SB)
+
+TEXT unboxed.cell_at(SB)
+  LEAQ  -320(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L11
+  PUSHQ BP
+  MOVQ  SP, BP
+  SUBQ  $304, SP
+  MOVQ  16(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  24(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  rt.list_index(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -16(BP)
+  MOVQ  -16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -24(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -32(BP)
+  MOVQ  -24(BP), AX
+  MOVQ  -32(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -40(BP)
+  MOVQ  -40(BP), AX
+  TESTQ AX, AX
+  JNE   L3
+  JMP   L2
+LABEL L1
+  MOVQ  -8(BP), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  -128(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  32(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  rt.list_index(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -144(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -152(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -160(BP)
+  MOVQ  -152(BP), AX
+  MOVQ  -160(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -168(BP)
+  MOVQ  -168(BP), AX
+  TESTQ AX, AX
+  JNE   L8
+  JMP   L7
+LABEL L2
+  MOVQ  -16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -64(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -72(BP)
+  MOVQ  -64(BP), AX
+  MOVQ  -72(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -80(BP), AX
+  TESTQ AX, AX
+  JNE   L5
+  JMP   L4
+LABEL L3
+  MOVQ  -16(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -48(BP)
+  MOVQ  -48(BP), AX
+  MOVQ  AX, -56(BP)
+  MOVQ  -56(BP), AX
+  MOVQ  AX, -8(BP)
+  JMP   L1
+LABEL L4
+  LEAQ  site.3(SB), AX
+  JMP   rt.fault(SB)
+LABEL L5
+  MOVQ  -16(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -88(BP)
+  MOVQ  -88(BP), AX
+  MOVQ  AX, -96(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -104(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -112(BP)
+  MOVQ  -112(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -120(BP), AX
+  MOVQ  -104(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -120(BP), AX
+  MOVQ  -96(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -120(BP), AX
+  MOVQ  AX, 40(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L6
+  MOVQ  -136(BP), AX
+  MOVQ  AX, -256(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -264(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -272(BP)
+  MOVQ  -272(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -280(BP)
+  MOVQ  -280(BP), AX
+  MOVQ  -264(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -280(BP), AX
+  MOVQ  -256(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -280(BP), AX
+  MOVQ  AX, 40(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L7
+  MOVQ  -144(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -192(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -200(BP)
+  MOVQ  -192(BP), AX
+  MOVQ  -200(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -208(BP)
+  MOVQ  -208(BP), AX
+  TESTQ AX, AX
+  JNE   L10
+  JMP   L9
+LABEL L8
+  MOVQ  -144(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -176(BP)
+  MOVQ  -176(BP), AX
+  MOVQ  AX, -184(BP)
+  MOVQ  -184(BP), AX
+  MOVQ  AX, -136(BP)
+  JMP   L6
+LABEL L9
+  LEAQ  site.4(SB), AX
+  JMP   rt.fault(SB)
+LABEL L10
+  MOVQ  -144(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -216(BP)
+  MOVQ  -216(BP), AX
+  MOVQ  AX, -224(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -232(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -240(BP)
+  MOVQ  -240(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -248(BP)
+  MOVQ  -248(BP), AX
+  MOVQ  -232(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -248(BP), AX
+  MOVQ  -224(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -248(BP), AX
+  MOVQ  AX, 40(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L11
+  LEAQ  site.2(SB), AX
+  JMP   rt.fault(SB)
+
+TEXT unboxed.show(SB)
+  LEAQ  -352(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L12
+  PUSHQ BP
+  MOVQ  SP, BP
+  SUBQ  $336, SP
+  MOVQ  16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -8(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -16(BP)
+  MOVQ  -8(BP), AX
+  MOVQ  -16(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -24(BP)
+  MOVQ  -24(BP), AX
+  TESTQ AX, AX
+  JNE   L3
+  JMP   L2
+LABEL L1
+  MOVQ  $0, AX
+  MOVQ  AX, -312(BP)
+  MOVQ  -312(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L2
+  MOVQ  16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -96(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -104(BP)
+  MOVQ  -96(BP), AX
+  MOVQ  -104(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -112(BP)
+  MOVQ  -112(BP), AX
+  TESTQ AX, AX
+  JNE   L5
+  JMP   L4
+LABEL L3
+  MOVQ  16(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -32(BP)
+  MOVQ  -32(BP), AX
+  MOVQ  AX, -40(BP)
+  LEAQ  str.5(SB), AX
+  MOVQ  AX, -48(BP)
+  MOVQ  -40(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -56(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -64(BP)
+  MOVQ  -64(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -72(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -72(BP), AX
+  MOVQ  -80(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -72(BP), AX
+  MOVQ  -48(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -72(BP), AX
+  MOVQ  -56(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -72(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -88(BP)
+  MOVQ  -88(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L4
+  MOVQ  16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -216(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -224(BP)
+  MOVQ  -216(BP), AX
+  MOVQ  -224(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -232(BP)
+  MOVQ  -232(BP), AX
+  TESTQ AX, AX
+  JNE   L8
+  JMP   L7
+LABEL L5
+  MOVQ  16(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -120(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -136(BP)
+  MOVQ  -128(BP), AX
+  MOVQ  -136(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -144(BP), AX
+  TESTQ AX, AX
+  JNE   L6
+  JMP   L4
+LABEL L6
+  MOVQ  -120(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -152(BP)
+  MOVQ  -152(BP), AX
+  MOVQ  AX, -160(BP)
+  LEAQ  str.2(SB), AX
+  MOVQ  AX, -168(BP)
+  MOVQ  -160(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -176(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -184(BP)
+  MOVQ  -184(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -192(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -200(BP)
+  MOVQ  -192(BP), AX
+  MOVQ  -200(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -192(BP), AX
+  MOVQ  -168(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -192(BP), AX
+  MOVQ  -176(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -192(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -208(BP)
+  MOVQ  -208(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L7
+  MOVQ  16(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -280(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -288(BP)
+  MOVQ  -280(BP), AX
+  MOVQ  -288(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -296(BP)
+  MOVQ  -296(BP), AX
+  TESTQ AX, AX
+  JNE   L11
+  JMP   L10
+LABEL L8
+  MOVQ  16(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -240(BP)
+  MOVQ  -240(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -248(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -256(BP)
+  MOVQ  -248(BP), AX
+  MOVQ  -256(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -264(BP)
+  MOVQ  -264(BP), AX
+  TESTQ AX, AX
+  JNE   L9
+  JMP   L7
+LABEL L9
+  LEAQ  str.4(SB), AX
+  MOVQ  AX, -272(BP)
+  MOVQ  -272(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L10
+  LEAQ  site.6(SB), AX
+  JMP   rt.fault(SB)
+LABEL L11
+  LEAQ  str.6(SB), AX
+  MOVQ  AX, -304(BP)
+  MOVQ  -304(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L12
+  LEAQ  site.5(SB), AX
+  JMP   rt.fault(SB)
+
+TEXT unboxed.main(SB)
+  LEAQ  -1424(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L35
+  PUSHQ BP
+  MOVQ  SP, BP
+  SUBQ  $1408, SP
+  LEAQ  var.unboxed.Shape.Dot(SB), AX
+  MOVQ  AX, -8(BP)
+  MOVQ  $4, AX
+  MOVQ  AX, -16(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -24(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -32(BP)
+  MOVQ  -32(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -40(BP)
+  MOVQ  -40(BP), AX
+  MOVQ  -24(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -40(BP), AX
+  MOVQ  -16(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  $9, AX
+  MOVQ  AX, -48(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -56(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -64(BP)
+  MOVQ  -64(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -72(BP)
+  MOVQ  -72(BP), AX
+  MOVQ  -56(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -72(BP), AX
+  MOVQ  -48(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  $32, AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -80(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -88(BP)
+  MOVQ  $3, AX
+  MOVQ  AX, -96(BP)
+  MOVQ  -88(BP), AX
+  MOVQ  -96(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -88(BP), AX
+  MOVQ  -8(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -88(BP), AX
+  MOVQ  -40(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -88(BP), AX
+  MOVQ  -72(BP), CX
+  MOVQ  CX, 24(AX)
+  MOVQ  -88(BP), AX
+  MOVQ  AX, -104(BP)
+  MOVQ  $-1, AX
+  MOVQ  AX, -112(BP)
+  MOVQ  $4, AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -120(BP), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  -112(BP), AX
+  MOVQ  AX, -136(BP)
+  JMP   L1
+LABEL L1
+  MOVQ  -136(BP), AX
+  MOVQ  -128(BP), CX
+  CMPQ  AX, CX
+  SETLT AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -144(BP), AX
+  TESTQ AX, AX
+  JNE   L2
+  JMP   L3
+LABEL L2
+  MOVQ  -136(BP), AX
+  MOVQ  AX, -152(BP)
+  MOVQ  -104(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  -152(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  unboxed.pick(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -160(BP)
+  MOVQ  -160(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -168(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -176(BP)
+  MOVQ  -136(BP), AX
+  MOVQ  -176(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -136(BP)
+  JMP   L1
+LABEL L3
+  MOVQ  $1, AX
+  MOVQ  AX, -184(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -192(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -200(BP)
+  MOVQ  -200(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -208(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -216(BP)
+  MOVQ  -208(BP), AX
+  MOVQ  -216(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -208(BP), AX
+  MOVQ  -184(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -208(BP), AX
+  MOVQ  -192(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  $3, AX
+  MOVQ  AX, -224(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -232(BP)
+  MOVQ  -232(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -240(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -248(BP)
+  MOVQ  -240(BP), AX
+  MOVQ  -248(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -240(BP), AX
+  MOVQ  -224(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  $24, AX
+  MOVQ  AX, -256(BP)
+  MOVQ  -256(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -264(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -272(BP)
+  MOVQ  -264(BP), AX
+  MOVQ  -272(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  -208(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  -240(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -264(BP), AX
+  MOVQ  AX, -280(BP)
+  MOVQ  $-1, AX
+  MOVQ  AX, -288(BP)
+  MOVQ  $3, AX
+  MOVQ  AX, -296(BP)
+  MOVQ  -296(BP), AX
+  MOVQ  AX, -304(BP)
+  MOVQ  -288(BP), AX
+  MOVQ  AX, -312(BP)
+  JMP   L4
+LABEL L4
+  MOVQ  -312(BP), AX
+  MOVQ  -304(BP), CX
+  CMPQ  AX, CX
+  SETLT AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -320(BP)
+  MOVQ  -320(BP), AX
+  TESTQ AX, AX
+  JNE   L5
+  JMP   L6
+LABEL L5
+  MOVQ  -312(BP), AX
+  MOVQ  AX, -328(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -344(BP)
+  MOVQ  -280(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  -328(BP), AX
+  MOVQ  AX, 8(SP)
+  MOVQ  -344(BP), AX
+  MOVQ  AX, 16(SP)
+  CALL  unboxed.cell_at(SB)
+  MOVQ  24(SP), AX
+  MOVQ  AX, -352(BP)
+  MOVQ  -352(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -360(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -368(BP)
+  MOVQ  -360(BP), AX
+  MOVQ  -368(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -376(BP)
+  MOVQ  -376(BP), AX
+  TESTQ AX, AX
+  JNE   L9
+  JMP   L8
+LABEL L6
+  MOVQ  $3, AX
+  MOVQ  AX, -560(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -568(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -576(BP)
+  MOVQ  -576(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -584(BP)
+  MOVQ  -584(BP), AX
+  MOVQ  -568(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -584(BP), AX
+  MOVQ  -560(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -584(BP), AX
+  MOVQ  AX, -592(BP)
+  JMP   L12
+LABEL L7
+  MOVQ  $1, AX
+  MOVQ  AX, -552(BP)
+  MOVQ  -312(BP), AX
+  MOVQ  -552(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -312(BP)
+  JMP   L4
+LABEL L8
+  MOVQ  -352(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -464(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -472(BP)
+  MOVQ  -464(BP), AX
+  MOVQ  -472(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -480(BP)
+  MOVQ  -480(BP), AX
+  TESTQ AX, AX
+  JNE   L11
+  JMP   L10
+LABEL L9
+  MOVQ  -352(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -384(BP)
+  MOVQ  -384(BP), AX
+  MOVQ  AX, -392(BP)
+  MOVQ  -328(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -400(BP)
+  LEAQ  str.7(SB), AX
+  MOVQ  AX, -408(BP)
+  MOVQ  -392(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -416(BP)
+  MOVQ  $32, AX
+  MOVQ  AX, -424(BP)
+  MOVQ  -424(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -432(BP)
+  MOVQ  $3, AX
+  MOVQ  AX, -440(BP)
+  MOVQ  -432(BP), AX
+  MOVQ  -440(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -432(BP), AX
+  MOVQ  -400(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -432(BP), AX
+  MOVQ  -408(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -432(BP), AX
+  MOVQ  -416(BP), CX
+  MOVQ  CX, 24(AX)
+  MOVQ  -432(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -448(BP)
+  MOVQ  -448(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -456(BP)
+  MOVQ  -456(BP), AX
+  MOVQ  AX, -336(BP)
+  JMP   L7
+LABEL L10
+  LEAQ  site.8(SB), AX
+  JMP   rt.fault(SB)
+LABEL L11
+  MOVQ  -352(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -488(BP)
+  MOVQ  -328(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -496(BP)
+  LEAQ  str.8(SB), AX
+  MOVQ  AX, -504(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -512(BP)
+  MOVQ  -512(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -520(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -528(BP)
+  MOVQ  -520(BP), AX
+  MOVQ  -528(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -520(BP), AX
+  MOVQ  -496(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -520(BP), AX
+  MOVQ  -504(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -520(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -536(BP)
+  MOVQ  -536(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -544(BP)
+  MOVQ  -544(BP), AX
+  MOVQ  AX, -336(BP)
+  JMP   L7
+LABEL L12
+  MOVQ  -592(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -600(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -608(BP)
+  MOVQ  -600(BP), AX
+  MOVQ  -608(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -616(BP)
+  MOVQ  -616(BP), AX
+  TESTQ AX, AX
+  JNE   L13
+  JMP   L14
+LABEL L13
+  MOVQ  -592(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -624(BP)
+  MOVQ  -624(BP), AX
+  MOVQ  AX, -632(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -640(BP)
+  MOVQ  -632(BP), AX
+  MOVQ  -640(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -648(BP)
+  MOVQ  -648(BP), AX
+  TESTQ AX, AX
+  JNE   L15
+  JMP   L16
+LABEL L14
+  MOVQ  -592(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -760(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -768(BP)
+  MOVQ  -760(BP), AX
+  MOVQ  -768(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -776(BP)
+  MOVQ  -776(BP), AX
+  TESTQ AX, AX
+  JNE   L20
+  JMP   L19
+LABEL L15
+  MOVQ  $7, AX
+  MOVQ  AX, -656(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -664(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -672(BP)
+  MOVQ  -672(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -680(BP)
+  MOVQ  -680(BP), AX
+  MOVQ  -664(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -680(BP), AX
+  MOVQ  -656(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  $1, AX
+  MOVQ  AX, -688(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -696(BP)
+  MOVQ  -696(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -704(BP)
+  MOVQ  -704(BP), AX
+  MOVQ  -688(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -704(BP), AX
+  MOVQ  -680(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -704(BP), AX
+  MOVQ  AX, -592(BP)
+  JMP   L17
+LABEL L16
+  MOVQ  $1, AX
+  MOVQ  AX, -712(BP)
+  MOVQ  -632(BP), AX
+  MOVQ  -712(BP), CX
+  SUBQ  CX, AX
+  JOS   L36
+  MOVQ  AX, -720(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -728(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -736(BP)
+  MOVQ  -736(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -744(BP)
+  MOVQ  -744(BP), AX
+  MOVQ  -728(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -744(BP), AX
+  MOVQ  -720(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -744(BP), AX
+  MOVQ  AX, -592(BP)
+  JMP   L17
+LABEL L17
+  JMP   L12
+LABEL L18
+  MOVQ  $1, AX
+  MOVQ  AX, -1048(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -1056(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -1064(BP)
+  MOVQ  -1064(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1072(BP)
+  MOVQ  -1072(BP), AX
+  MOVQ  -1056(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -1072(BP), AX
+  MOVQ  -1048(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -1072(BP), AX
+  MOVQ  AX, -1080(BP)
+  JMP   L29
+LABEL L19
+  MOVQ  -592(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -888(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -896(BP)
+  MOVQ  -888(BP), AX
+  MOVQ  -896(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -904(BP)
+  MOVQ  -904(BP), AX
+  TESTQ AX, AX
+  JNE   L23
+  JMP   L22
+LABEL L20
+  MOVQ  -592(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -784(BP)
+  MOVQ  -784(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -792(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -800(BP)
+  MOVQ  -792(BP), AX
+  MOVQ  -800(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -808(BP)
+  MOVQ  -808(BP), AX
+  TESTQ AX, AX
+  JNE   L21
+  JMP   L19
+LABEL L21
+  MOVQ  -784(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -816(BP)
+  MOVQ  -816(BP), AX
+  MOVQ  AX, -824(BP)
+  LEAQ  str.9(SB), AX
+  MOVQ  AX, -832(BP)
+  MOVQ  -824(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -840(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -848(BP)
+  MOVQ  -848(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -856(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -864(BP)
+  MOVQ  -856(BP), AX
+  MOVQ  -864(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -856(BP), AX
+  MOVQ  -832(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -856(BP), AX
+  MOVQ  -840(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -856(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -872(BP)
+  MOVQ  -872(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -880(BP)
+  MOVQ  -880(BP), AX
+  MOVQ  AX, -752(BP)
+  JMP   L18
+LABEL L22
+  MOVQ  -592(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -960(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -968(BP)
+  MOVQ  -960(BP), AX
+  MOVQ  -968(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -976(BP)
+  MOVQ  -976(BP), AX
+  TESTQ AX, AX
+  JNE   L26
+  JMP   L25
+LABEL L23
+  MOVQ  -592(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -912(BP)
+  MOVQ  -912(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -920(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -928(BP)
+  MOVQ  -920(BP), AX
+  MOVQ  -928(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -936(BP)
+  MOVQ  -936(BP), AX
+  TESTQ AX, AX
+  JNE   L24
+  JMP   L22
+LABEL L24
+  LEAQ  str.10(SB), AX
+  MOVQ  AX, -944(BP)
+  MOVQ  -944(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -952(BP)
+  MOVQ  -952(BP), AX
+  MOVQ  AX, -752(BP)
+  JMP   L18
+LABEL L25
+  MOVQ  -592(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -1008(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -1016(BP)
+  MOVQ  -1008(BP), AX
+  MOVQ  -1016(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -1024(BP)
+  MOVQ  -1024(BP), AX
+  TESTQ AX, AX
+  JNE   L28
+  JMP   L27
+LABEL L26
+  MOVQ  -592(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -984(BP)
+  LEAQ  str.11(SB), AX
+  MOVQ  AX, -992(BP)
+  MOVQ  -992(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1000(BP)
+  MOVQ  -1000(BP), AX
+  MOVQ  AX, -752(BP)
+  JMP   L18
+LABEL L27
+  LEAQ  site.10(SB), AX
+  JMP   rt.fault(SB)
+LABEL L28
+  LEAQ  str.12(SB), AX
+  MOVQ  AX, -1032(BP)
+  MOVQ  -1032(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1040(BP)
+  MOVQ  -1040(BP), AX
+  MOVQ  AX, -752(BP)
+  JMP   L18
+LABEL L29
+  MOVQ  -1080(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -1088(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -1096(BP)
+  MOVQ  -1088(BP), AX
+  MOVQ  -1096(BP), CX
+  CMPQ  AX, CX
+  SETEQ AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -1104(BP)
+  MOVQ  -1104(BP), AX
+  TESTQ AX, AX
+  JNE   L30
+  JMP   L31
+LABEL L30
+  MOVQ  -1080(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -1112(BP)
+  MOVQ  -1112(BP), AX
+  MOVQ  AX, -1120(BP)
+  MOVQ  -1080(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  unboxed.show(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1128(BP)
+  MOVQ  -1128(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1136(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -1144(BP)
+  MOVQ  -1120(BP), AX
+  MOVQ  -1144(BP), CX
+  CMPQ  AX, CX
+  SETGT AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -1152(BP)
+  MOVQ  -1152(BP), AX
+  TESTQ AX, AX
+  JNE   L32
+  JMP   L33
+LABEL L31
+  MOVQ  -1080(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  unboxed.show(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1208(BP)
+  MOVQ  -1208(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1216(BP)
+  LEAQ  str.13(SB), AX
+  MOVQ  AX, -1224(BP)
+  MOVQ  -1224(BP), AX
+  MOVQ  AX, -1232(BP)
+  LEAQ  str.14(SB), AX
+  MOVQ  AX, -1240(BP)
+  MOVQ  $24, AX
+  MOVQ  AX, -1248(BP)
+  MOVQ  -1248(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1256(BP)
+  MOVQ  $2, AX
+  MOVQ  AX, -1264(BP)
+  MOVQ  -1256(BP), AX
+  MOVQ  -1264(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -1256(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -1256(BP), AX
+  MOVQ  -1240(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -1256(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1272(BP)
+  MOVQ  -1272(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1280(BP)
+  LEAQ  str.15(SB), AX
+  MOVQ  AX, -1288(BP)
+  MOVQ  $32, AX
+  MOVQ  AX, -1296(BP)
+  MOVQ  -1296(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1304(BP)
+  MOVQ  $3, AX
+  MOVQ  AX, -1312(BP)
+  MOVQ  -1304(BP), AX
+  MOVQ  -1312(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -1304(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -1304(BP), AX
+  MOVQ  -1288(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -1304(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 24(AX)
+  MOVQ  -1304(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1320(BP)
+  MOVQ  -1320(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1328(BP)
+  MOVQ  $40, AX
+  MOVQ  AX, -1336(BP)
+  MOVQ  -1336(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1344(BP)
+  MOVQ  $4, AX
+  MOVQ  AX, -1352(BP)
+  MOVQ  -1344(BP), AX
+  MOVQ  -1352(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -1344(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -1344(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -1344(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 24(AX)
+  MOVQ  -1344(BP), AX
+  MOVQ  -1232(BP), CX
+  MOVQ  CX, 32(AX)
+  MOVQ  -1344(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1360(BP)
+  MOVQ  -1360(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1368(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -1376(BP)
+  MOVQ  -1376(BP), AX
+  MOVQ  AX, 16(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L32
+  LEAQ  var.unboxed.Walk.Stop(SB), AX
+  MOVQ  AX, -1160(BP)
+  MOVQ  -1160(BP), AX
+  MOVQ  AX, -1080(BP)
+  JMP   L34
+LABEL L33
+  MOVQ  $1, AX
+  MOVQ  AX, -1168(BP)
+  MOVQ  -1120(BP), AX
+  MOVQ  -1168(BP), CX
+  ADDQ  CX, AX
+  JOS   L37
+  MOVQ  AX, -1176(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -1184(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -1192(BP)
+  MOVQ  -1192(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -1200(BP)
+  MOVQ  -1200(BP), AX
+  MOVQ  -1184(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -1200(BP), AX
+  MOVQ  -1176(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -1200(BP), AX
+  MOVQ  AX, -1080(BP)
+  JMP   L34
+LABEL L34
+  JMP   L29
+LABEL L35
+  LEAQ  site.7(SB), AX
+  JMP   rt.fault(SB)
+LABEL L36
+  LEAQ  site.9(SB), AX
+  JMP   rt.fault(SB)
+LABEL L37
+  LEAQ  site.11(SB), AX
+  JMP   rt.fault(SB)

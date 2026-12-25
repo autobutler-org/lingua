@@ -12,10 +12,12 @@ const USAGE: &str = "usage: lingua <command> [args]
 commands:
   lex <file.lf>       print the tokens in a source file, one per line
   parse <file.lf>     print the untyped AST of a source file as an S-expression
-  check [--format text|json] [PATH ...]
+  check [--format text|json] [--profile-examples] [PATH ...]
                       typecheck modules and their imports; silent when clean. `--format json`
                       prints the diagnostics as a JSON array on stdout (`[]` when clean), with
-                      machine-applicable `edits` for L031, L032, and L079
+                      machine-applicable `edits` for L031, L032, and L079.
+                      `--profile-examples` then prints the ten examples and comptime roots
+                      that used the most of their 100_000 steps of fuel to stderr
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -56,6 +58,8 @@ flags for run:
   --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
                       like a built binary. `log` writes stderr as it runs, `clock.now` reads
                       the host clock, and an exception or fault is exit 1
+  --trace             after the program, print a table to stderr of each function's fuel,
+                      calls, tail calls, bytes allocated, and peak live heap, most fuel first
 
 flags for build:
   --target OS/ARCH    build for linux/amd64, linux/arm64, or darwin/arm64, from any host;
@@ -120,16 +124,7 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => match json_flag(rest) {
-            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _| {
-                if json {
-                    check_json(&paths, &options)
-                } else {
-                    run_stopped(paths, options, Stage::Check)
-                }
-            }),
-            Err(code) => code,
-        },
+        ["check", rest @ ..] => check_command(rest),
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
         ["expand", rest @ ..] => {
             with_flags(
@@ -339,6 +334,31 @@ fn with_flags(
         target,
     };
     run(paths, options, flags)
+}
+
+fn check_command(args: &[&str]) -> ExitCode {
+    let (json, mut rest) = match json_flag(args) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let given = rest.len();
+    rest.retain(|arg| *arg != "--profile-examples");
+    let costs = (rest.len() < given).then(lingua::eval::Costs::default);
+    with_flags("check", &rest, false, |paths, options, _| {
+        let options = Options {
+            costs: costs.clone(),
+            ..options
+        };
+        let code = if json {
+            check_json(&paths, &options)
+        } else {
+            run_stopped(paths, options, Stage::Check)
+        };
+        if let Some(costs) = &costs {
+            eprint!("{}", lingua::eval::examples_table(costs));
+        }
+        code
+    })
 }
 
 // Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
@@ -749,7 +769,7 @@ fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode 
     report_outcomes(&[(PathBuf::new(), job.target)], vec![job.run()])
 }
 
-// `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]`
+// `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PATH] [-- ARGS...]`
 fn run(args: &[&str]) -> ExitCode {
     let (flags, forwarded) = match args.iter().position(|&arg| arg == "--") {
         Some(at) => (&args[..at], &args[at + 1..]),
@@ -758,6 +778,7 @@ fn run(args: &[&str]) -> ExitCode {
     let mut options = Options::default();
     let mut path = None;
     let mut fuel = None;
+    let mut trace = false;
     let (mut refresh, mut offline) = (false, false);
     let mut flags = flags.iter();
     while let Some(&arg) = flags.next() {
@@ -768,6 +789,7 @@ fn run(args: &[&str]) -> ExitCode {
             },
             "--refresh" => refresh = true,
             "--offline" => offline = true,
+            "--trace" => trace = true,
             "--fuel" => match flags.next().map(|n| n.parse::<u64>()) {
                 Some(Ok(n)) if n > 0 => fuel = Some(n),
                 _ => {
@@ -808,6 +830,7 @@ fn run(args: &[&str]) -> ExitCode {
         fuel,
         live_clock: true,
         stream_logs: true,
+        trace,
     };
     let (tail, exit) = lingua::eval::run(&program, &config);
     eprint!("{tail}");

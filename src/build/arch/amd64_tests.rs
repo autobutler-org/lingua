@@ -330,6 +330,26 @@ fn backend_rows_match_reference_bytes() {
             "48 d3 e8",
         ),
         (
+            Prog::new(SARQ, Addr::Reg(CX), Addr::Reg(AX)),
+            "SARQ  CX, AX",
+            "48 d3 f8",
+        ),
+        (
+            Prog::new(SARQ, Addr::Reg(CX), Addr::Reg(R9)),
+            "SARQ  CX, R9",
+            "49 d3 f9",
+        ),
+        (
+            Prog::new(IMULQ, Addr::Reg(CX), none.clone()),
+            "IMULQ CX",
+            "48 f7 e9",
+        ),
+        (
+            Prog::new(IMULQ, Addr::Reg(R8), none.clone()),
+            "IMULQ R8",
+            "49 f7 e8",
+        ),
+        (
             Prog::new(NEGQ, none.clone(), Addr::Reg(AX)),
             "NEGQ  AX",
             "48 f7 d8",
@@ -549,6 +569,7 @@ fn selection_spills_every_vreg_and_follows_the_lingua_abi() {
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     // Frame: 4 local slots + 2 args + 1 result = 56, rounded up to 64.
@@ -608,6 +629,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
         }],
         stack_site: Some(0),
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     assert_eq!(
@@ -661,12 +683,26 @@ fn every_lir_form_selects_to_encodable_progs() {
             BinOp::Shr,
             BinOp::UDiv,
             BinOp::URem,
+            BinOp::SDiv,
+            BinOp::SRem,
+            BinOp::SMulH,
+            BinOp::Sar,
         ]
         .map(|op| Inst::Bin(op, 3, 1, 2)),
     );
     insts.extend(
-        [ChkOp::Add, ChkOp::Sub, ChkOp::Mul, ChkOp::Div, ChkOp::Rem]
-            .map(|op| Inst::Chk(op, 3, 1, 2, 0)),
+        [
+            ChkOp::Add,
+            ChkOp::Sub,
+            ChkOp::Mul,
+            ChkOp::Div,
+            ChkOp::Rem,
+            ChkOp::DivZero,
+            ChkOp::RemZero,
+            ChkOp::DivOver,
+            ChkOp::RemOver,
+        ]
+        .map(|op| Inst::Chk(op, 3, 1, 2, 0)),
     );
     insts.extend(
         [
@@ -706,12 +742,20 @@ fn every_lir_form_selects_to_encodable_progs() {
         ],
         stack_site: Some(1),
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     let text = dump(&progs);
     for expected in [
         "  TESTQ CX, CX\n  JEQ   L7\n  CMPQ  CX, $-1\n  JNE   L9\n  MOVQ  $-9223372036854775808, DX\n  CMPQ  AX, DX\n  JEQ   L8\nLABEL L9\n  CQO\n  IDIVQ CX\n  MOVQ  AX, -24(BP)\n",
         "  MOVQ  $0, DX\n  DIVQ  CX\n  MOVQ  DX, -24(BP)\n",
+        "  MOVQ  -16(BP), CX\n  CQO\n  IDIVQ CX\n  MOVQ  AX, -24(BP)\n",
+        "  MOVQ  -16(BP), CX\n  CQO\n  IDIVQ CX\n  MOVQ  DX, -24(BP)\n",
+        "  IMULQ CX\n  MOVQ  DX, -24(BP)\n",
+        "  SARQ  CX, AX\n  MOVQ  AX, -24(BP)\n",
+        // Only the zero check, then only the overflow check
+        "  MOVQ  -16(BP), CX\n  TESTQ CX, CX\n  JEQ   L13\n  CQO\n  IDIVQ CX\n  MOVQ  AX, -24(BP)\n",
+        "  MOVQ  -16(BP), CX\n  CMPQ  CX, $-1\n  JNE   L16\n  MOVQ  $-9223372036854775808, DX\n",
         "  CMPQ  AX, CX\n  SETCS AX\n  MOVBQZX AX, AX\n",
         "  TESTQ AX, AX\n  JNE   L1\n  JMP   L2\nLABEL L1\n  JMP   L2\nLABEL L2\n  LEAQ  site.0(SB), AX\n  JMP   rt.fault(SB)\n",
         "  MOVQ  -24(BP), CX\n  MOVB  CX, 9(AX)\n",
@@ -734,6 +778,7 @@ fn a_frame_without_calls_still_reserves_a_result_slot_and_stays_16_byte_aligned(
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     assert_eq!(
         dump(&select(&function)),
@@ -754,6 +799,7 @@ fn a_tail_call_tears_down_the_frame_and_jumps_to_the_callee() {
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     assert_eq!(

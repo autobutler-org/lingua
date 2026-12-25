@@ -153,6 +153,11 @@ fn register_rows_match_reference_bytes() {
             "2b 25 ca 9a",
         ),
         (
+            three(ASR, X10, X9, X11),
+            "ASR   X10, X9, X11",
+            "2b 29 ca 9a",
+        ),
+        (
             three(MUL, X10, X9, X11),
             "MUL   X10, X9, X11",
             "2b 7d 0a 9b",
@@ -643,6 +648,7 @@ fn selection_never_names_x18() {
         }],
         stack_site: Some(1),
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let text = dump(&select(&function));
     assert!(!text.contains("X18"), "{text}");
@@ -665,6 +671,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
         }],
         stack_site: Some(0),
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     assert_eq!(
@@ -735,6 +742,7 @@ fn checked_division_tests_zero_and_int_min_over_minus_one_before_sdiv() {
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let div = dump(&select(&function(ChkOp::Div)));
     assert!(
@@ -781,12 +789,26 @@ fn every_lir_form_selects_to_encodable_progs() {
             BinOp::Shr,
             BinOp::UDiv,
             BinOp::URem,
+            BinOp::SDiv,
+            BinOp::SRem,
+            BinOp::SMulH,
+            BinOp::Sar,
         ]
         .map(|op| Inst::Bin(op, 3, 1, 2)),
     );
     insts.extend(
-        [ChkOp::Add, ChkOp::Sub, ChkOp::Mul, ChkOp::Div, ChkOp::Rem]
-            .map(|op| Inst::Chk(op, 3, 1, 2, 0)),
+        [
+            ChkOp::Add,
+            ChkOp::Sub,
+            ChkOp::Mul,
+            ChkOp::Div,
+            ChkOp::Rem,
+            ChkOp::DivZero,
+            ChkOp::RemZero,
+            ChkOp::DivOver,
+            ChkOp::RemOver,
+        ]
+        .map(|op| Inst::Chk(op, 3, 1, 2, 0)),
     );
     insts.extend(
         [
@@ -829,6 +851,7 @@ fn every_lir_form_selects_to_encodable_progs() {
         ],
         stack_site: Some(1),
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     let text = dump(&progs);
@@ -837,6 +860,10 @@ fn every_lir_form_selects_to_encodable_progs() {
         "  SUBS  X10, X9, X11\n  BVS   L",
         "  NEGS  X9, X11\n  BVS   L",
         "  UDIV  X10, X9, X11\n  MSUB  X10, X11, X9\n  MOVD  X9, -24(X29)\n",
+        "  MOVD  -16(X29), X10\n  SDIV  X10, X9, X11\n  MOVD  X11, -24(X29)\n",
+        "  MOVD  -16(X29), X10\n  SDIV  X10, X9, X11\n  MSUB  X10, X11, X9\n",
+        "  SMULH X10, X9, X11\n  MOVD  X11, -24(X29)\n",
+        "  ASR   X10, X9, X11\n",
         "  CMP   X10, X9\n  CSETLO X11\n",
         "  ADRP  str.0(SB), X9\n  ADD   str.0(SB), X9, X9\n",
         "  MOVD  -8(X29), X9\n  MOVD  X9, 0(RSP)\n  MOVD  -16(X29), X9\n  MOVD  X9, 8(RSP)\n  CALL  g(SB)\n  MOVD  16(RSP), X9\n",
@@ -861,6 +888,7 @@ fn a_tail_call_restores_the_frame_and_branches_to_the_callee() {
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     assert_eq!(
@@ -884,6 +912,7 @@ fn a_frame_with_many_slots_reaches_them_through_x17() {
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     let progs = select(&function);
     assert!(dump(&progs).contains("  MOVD  X9, -328(X29)\n"));

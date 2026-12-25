@@ -75,6 +75,8 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         text_new(),
         substr(),
         text_concat(),
+        text_concat_args("rt.text_concat2", 2),
+        text_concat_args("rt.text_concat3", 3),
         int_to_text(),
         trim(),
         lower(),
@@ -581,6 +583,25 @@ fn text_concat() -> LirFn {
         b.call_void("rt.copy", &[cursor, bytes, len]);
         b.bin_into(cursor, BinOp::Add, cursor, len);
     });
+    b.ret(Some(out));
+    b.finish()
+}
+
+// rt.text_concat2(a, b), rt.text_concat3(a, b, c) -> text: as `rt.text_concat`, with the parts
+// as arguments instead of in a list
+fn text_concat_args(name: &str, parts: VReg) -> LirFn {
+    let mut b = FnBuilder::new(name, parts, None);
+    let lens: Vec<VReg> = (0..parts).map(|part| b.load(part, 0)).collect();
+    let total = lens[1..]
+        .iter()
+        .fold(lens[0], |sum, &len| add(&mut b, sum, len));
+    let out = b.call("rt.text_new", &[total]);
+    let mut to = add_n(&mut b, out, 8);
+    for (part, len) in (0..).zip(lens) {
+        let bytes = add_n(&mut b, part, 8);
+        b.call_void("rt.copy", &[to, bytes, len]);
+        to = add(&mut b, to, len);
+    }
     b.ret(Some(out));
     b.finish()
 }
