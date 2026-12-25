@@ -581,8 +581,8 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     kill.0 = None;
 }
 
-// `--profile` goes before or after the path. Release optimizes nothing yet, so both profiles
-// print the same text
+// `--profile` goes before or after the path. Only release saves and resets the heap
+// watermark
 #[test]
 fn lir_and_asm_take_a_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -601,7 +601,10 @@ fn lir_and_asm_take_a_profile() {
                 "{args:?}: {}",
                 stderr(&output)
             );
-            assert_eq!(output.stdout, debug.stdout, "{args:?}");
+            let release = args.contains(&"release");
+            assert_eq!(output.stdout != debug.stdout, release, "{args:?}");
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(text.contains("rt.heap_ptr"), release, "{args:?}");
         }
     }
 }

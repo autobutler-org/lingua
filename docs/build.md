@@ -43,7 +43,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 - Re-running examples as native code. `lingua1.md` already excludes this.
 - A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
 - Lazy binding and PLT stubs. Every import is bound at load.
-- Register allocation, SSA, inlining, or any optimization pass. Constant folding already happened at comptime.
+- Register allocation, SSA, or inlining. Constant folding already happened at comptime.
 - Debug info. No DWARF and no symbol table in v1. Both are later work.
 - Windows, `darwin/amd64`, 32-bit targets.
 - A garbage collector or any freeing of memory.
@@ -64,7 +64,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 
 **Uniform boxed values.** `Int`, `Bool`, and `Nothing` are immediate words. `Text`, `List`, products, and sums are pointers to heap or read-only blocks with fixed layouts. Nominal types have the representation of their base. Match lowering, field access, and equality each have one shape.
 
-**Bump allocation, never free.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
+**Bump allocation, never unmapped.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
 
 **The runtime is LIR built in Rust.** Go writes its runtime in Go plus per-architecture assembly. Lingua has no second source language for the runtime, and writing it in `lingua1` would need raw memory access the language does not have. The runtime is therefore Rust code that builds LIR functions, compiled through the same selection and encoding as user code. Only process entry, the system-call shims, and the fault stub are written per target as `Prog` lists.
 
@@ -132,6 +132,7 @@ LirFn {
   vregs: u32                    (* total, parameters included *)
   blocks: List<Block>           (* blocks[0] is the entry *)
   stack_site: Option<SiteId>    (* None for nosplit runtime functions *)
+  returns_scalar: bool          (* the result is never a heap pointer; not in the dump *)
 }
 
 Block { id: BlockId, insts: List<Inst>, term: Term }
@@ -252,7 +253,7 @@ Every value is one 8-byte word. Words are little-endian on every v1 target. Poin
 | `Int`, every integer subtype, integer nominal (`Cents`) | the `i64` | none |
 | `Bool` | `0` or `1` | none |
 | `Nothing` | `0` | none |
-| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, zero-padded to a multiple of 8 |
+| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, padded to a multiple of 8 (with zeros in rodata) |
 | `List<T>` | pointer | `+0 len: i64`, `+8 elem[0]`, `+16 elem[1]`, ... one word each |
 | product with fields `f0 .. fk-1` | pointer | `+8i` field `fi`, declaration order |
 | sum, including `Result` and `BoundsError` | pointer | `+0 tag: i64`, `+8 payload` (a word, or `0` for a zero-payload variant) |
@@ -281,7 +282,16 @@ rt.alloc(bytes):
   return p
 ```
 
-`mmap` returns zeroed memory, so allocated blocks start zeroed. Memory is never freed. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+`mmap` returns zeroed memory, but a release build reuses heap (below), so a block's contents are undefined until written, and the padding after a `Text`'s bytes may not be zero there. No routine reads either. No chunk is ever unmapped. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+
+**Watermark reset.** Release builds give back the heap of a call whose result cannot point into it (`src/build/opt/arena.rs`). Values are immutable and there are no mutable globals, so when a function returns `Int`, `Bool`, `Nothing`, or an integer subtype or nominal, nothing it allocated is reachable afterward. Such a function saves `heap_ptr` and `heap_end` in a new entry block, and all its returns share one epilogue:
+
+```text
+if heap_end == saved_end:
+  heap_ptr = saved_ptr
+```
+
+If `heap_end` changed, the call mapped a chunk and `saved_ptr` is into the old one, so nothing is reset. A self tail call jumps past the save. The pass skips a function that cannot reach `rt.alloc`, and one that ends any path in `TailCall`, which has no return of its own to reset at. `ponytail:` a call that maps a chunk every time still grows the heap; a list of chunks to rewind through is the upgrade.
 
 The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the same way fuel does not. Allocation failure is `fault L047: out of memory` with no span line, because an allocation site is not tracked. See [Open Questions](#open-questions).
 
@@ -788,7 +798,7 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. The optimizer is the identity so far. Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. Its one pass is the watermark reset (see [Memory](#memory)). Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 

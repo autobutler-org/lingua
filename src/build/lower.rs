@@ -118,6 +118,14 @@ impl<'a> Lowerer<'a> {
         *self.base(ty) == Type::Text
     }
 
+    // The value is the word itself, not a pointer to a block
+    fn is_scalar(&self, ty: &'a Type) -> bool {
+        matches!(
+            self.base(ty),
+            Type::Int | Type::Bool | Type::Nothing | Type::Bound { .. }
+        )
+    }
+
     fn width(&self, id: SymbolId) -> Lowered<u32> {
         self.widths
             .get(&id)
@@ -669,6 +677,7 @@ fn lower_fn<'a>(
     let stack = program.fault_site(module, function.span, &["L077"]);
     let params = function.params.len();
     let width = program.width(function.id)?;
+    let returns_scalar = program.is_scalar(&function.ret);
     let mut lowerer = FnLowerer {
         program,
         module,
@@ -693,7 +702,10 @@ fn lower_fn<'a>(
             }
         }
     }
-    Ok(lowerer.b.finish())
+    Ok(LirFn {
+        returns_scalar,
+        ..lowerer.b.finish()
+    })
 }
 
 // rt.entry: `Process` if `main` takes it, `main` (padded to `width`), then exit 0

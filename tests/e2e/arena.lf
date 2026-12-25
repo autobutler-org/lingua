@@ -1,0 +1,111 @@
+type Cents = Int in 0 through 1000000
+
+type Pair
+  left: Text
+  right: Text
+end type Pair
+
+fn digits(n: Int) -> Int
+  pure
+  example "three"
+    n: 123
+    -> 3
+  end
+
+  let shown = "{n},{n}"
+  let parts = split(text: shown, separator: ",")
+  match int_in("{n}", 0 through 9)
+    Ok(_) -> return 1
+    Err(_) -> return digits_from(n: n / 10, seen: length(parts) - 1)
+  end
+end fn digits
+
+fn digits_from(n: Int, seen: Int) -> Int
+  pure
+  example "one left"
+    n: 1
+    seen: 2
+    -> 3
+  end
+
+  let shown = "{n}"
+  if shown == "0"
+    return seen
+  end
+  return digits_from(n: n / 10, seen: seen + 1)
+end fn digits_from
+
+fn same(a: Text, b: Text) -> Bool
+  pure
+  example "case"
+    a: "Ab"
+    b: "aB"
+    -> true
+  end
+
+  return lower(a) == lower(b)
+end fn same
+
+fn price(n: Int) -> Cents
+  pure
+  example "clamped"
+    n: -5
+    -> 0
+  end
+
+  match int_in(n, 0 through 1000000)
+    Ok(cents) -> return max(a: cents, b: 0)
+    Err(_) -> return 0
+  end
+end fn price
+
+fn report(n: Int) -> Nothing
+  pure
+  example "none"
+    n: 1
+    -> nothing
+  end
+
+  log("report {n}")
+  return nothing
+end fn report
+
+fn label(n: Int) -> Text
+  pure
+  example "one"
+    n: 1
+    -> "<1>"
+  end
+
+  return "<{n}>"
+end fn label
+
+fn pair(n: Int) -> Pair
+  pure
+  example "one"
+    n: 1
+    -> Pair(left: "<1>", right: "<2>")
+  end
+
+  return Pair(left: label(n), right: label(n + 1))
+end fn pair
+
+fn main() -> Nothing
+  pure
+
+  let kept = pair(7)
+  let names = [label(1), label(2)]
+  var total: Int = 0
+  for i in 0 until 100
+    set total += digits(i) + price(i)
+  end
+  if same(a: "HeLLo", b: "hEllO")
+    report(total)
+  end
+  let after = label(99)
+  log("{kept.left} {kept.right} {after}")
+  for name in names
+    log(name)
+  end
+  return nothing
+end fn main
