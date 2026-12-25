@@ -1,8 +1,9 @@
-//! Whole-program linkers, one per container format, and the layout and relocation code they
-//! share.
+//! Whole-program linkers, one per container format, and the layout and relocation code the
+//! native ones share.
 
 pub mod elf;
 pub mod macho;
+pub mod wasm;
 
 use std::collections::{HashMap, HashSet};
 

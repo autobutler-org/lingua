@@ -8,6 +8,7 @@ REQUIRED = (
     "lingua_dealloc",
     "lingua_compile",
     "lingua_compile_in",
+    "lingua_compile_wasm",
     "lingua_free",
     "memory",
 )

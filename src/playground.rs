@@ -1,14 +1,18 @@
 //! One source buffer in, and the text the playground shows: tokens, AST, TIR, LIR, amd64
-//! assembly, and the interpreter's stdout for a parameterless `main`.
+//! assembly, and the interpreter's stdout for a parameterless `main`. [`compile_wasm`] is the
+//! same source as a module the page can run.
 //!
 //! The buffer is one module. Imports are not loaded, and provider effects are not run
 //! (`--offline`). The ELF linker and the native process entry are not used.
 
+use std::sync::Arc;
+
 use crate::ast::dump as dump_ast;
-use crate::build::{self, Job, Outcome, Stage};
+use crate::build::{self, Job, Link, Outcome, Profile, Stage, Target};
 use crate::check::{self, is_module_key};
 use crate::lex::{TokenKind, lex_source};
 use crate::parse::parse_source;
+use crate::tir::TirProgram;
 
 /// The interpreter budget for `main`. The end-to-end runner uses the same number of steps.
 const RUN_FUEL: u64 = 50_000_000;
@@ -28,7 +32,7 @@ pub struct Views {
 #[must_use]
 pub fn compile(module: &str, source: &str) -> Views {
     if !is_module_key(module) {
-        return fill(format!("`{module}` is not a module key\n"));
+        return fill(bad_key(module));
     }
     let path = format!("{module}.lf");
     let tokens = match lex_source(source.as_bytes()) {
@@ -58,27 +62,13 @@ pub fn compile(module: &str, source: &str) -> Views {
         }
     };
     // One check; every later panel reads this program
-    let outcome = Job {
-        stop: Stage::Program,
-        ..Job::memory(module, source)
-    }
-    .run();
-    let program = match outcome {
-        Outcome::Program(program) => program,
-        Outcome::Failed(err) => {
+    let program = match check_memory(module, source) {
+        Ok(program) => program,
+        Err(err) => {
             return Views {
                 tokens,
                 ast,
                 ..fill(build_text(err))
-            };
-        }
-        other => {
-            return Views {
-                tokens,
-                ast,
-                ..fill(build_text(build::Error::Internal(format!(
-                    "a program job ended with {other:?}"
-                ))))
             };
         }
     };
@@ -97,6 +87,40 @@ pub fn compile(module: &str, source: &str) -> Views {
         lir,
         assembly,
         run,
+    }
+}
+
+/// `source` as the wasm32 module `lingua build --target wasm32 --profile release` writes.
+///
+/// # Errors
+/// The diagnostic text [`compile`] shows, when the source does not compile.
+pub fn compile_wasm(module: &str, source: &str) -> Result<Vec<u8>, String> {
+    if !is_module_key(module) {
+        return Err(bad_key(module));
+    }
+    check_memory(module, source)
+        .and_then(|program| {
+            build::build_target(&program, Target::Wasm32, Link::Static, Profile::Release)
+        })
+        .map_err(build_text)
+}
+
+fn bad_key(module: &str) -> String {
+    format!("`{module}` is not a module key\n")
+}
+
+fn check_memory(module: &str, source: &str) -> Result<Arc<TirProgram>, build::Error> {
+    let outcome = Job {
+        stop: Stage::Program,
+        ..Job::memory(module, source)
+    }
+    .run();
+    match outcome {
+        Outcome::Program(program) => Ok(program),
+        Outcome::Failed(err) => Err(err),
+        other => Err(build::Error::Internal(format!(
+            "a program job ended with {other:?}"
+        ))),
     }
 }
 

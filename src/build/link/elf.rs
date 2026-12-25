@@ -79,8 +79,8 @@ struct Machine {
     fill: u8,
 }
 
-fn machine(arch: Arch) -> Machine {
-    match arch {
+fn machine(arch: Arch) -> Result<Machine, String> {
+    Ok(match arch {
         Arch::Amd64 => Machine {
             em: 62, // EM_X86_64
             page: 0x1000,
@@ -95,7 +95,8 @@ fn machine(arch: Arch) -> Machine {
             glob_dat: 1025, // R_AARCH64_GLOB_DAT
             fill: 0,
         },
-    }
+        Arch::Wasm32 => return Err("internal error: ELF has no wasm32 machine".to_owned()),
+    })
 }
 
 /// A dynamic image's import tables. Offsets are file offsets; an address is `BASE` plus one.
@@ -468,7 +469,7 @@ pub fn link(
     bss: &[String],
     imports: &[&str],
 ) -> Result<Vec<u8>, String> {
-    let machine = machine(arch);
+    let machine = machine(arch)?;
     let page = machine.page;
     let slots: Vec<String> = imports.iter().map(|name| slot(name)).collect();
     let mut symbols: HashMap<&str, u64> = HashMap::new();

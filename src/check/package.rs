@@ -322,6 +322,7 @@ type Target
   LinuxAmd64
   LinuxArm64
   DarwinArm64
+  Wasm32
 end type Target
 
 type Job
