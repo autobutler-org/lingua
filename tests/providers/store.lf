@@ -1,0 +1,8 @@
+comptime
+  reads fs
+  const spec = fs.read("store.json") or fail "schema unavailable"
+  const store = types_from_openapi(spec)
+  provide Order = schema(store, "Order")
+  provide Line = schema(module_type: store, name: "Line")
+  provide Status = schema(name: "Status", module_type: store)
+end

@@ -182,6 +182,73 @@ fn type_from_text_resolves_where_the_type_is_generated() {
     );
 }
 
+#[test]
+fn the_openapi_fixtures_expand_and_are_cached() {
+    for (name, spec) in [("customer", "openapi.json"), ("store", "store.json")] {
+        let source = format!("{name}.lf");
+        let expanded = fixture(&format!("{name}.expanded"));
+        let dir = workdir(name, &[&source, spec]);
+        let output = lingua(&dir, &["expand", &source]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expanded);
+        assert_eq!(cache(&dir, name).as_ref(), Some(&expanded));
+        let output = lingua(&dir, &["expand", "--offline", &source]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expanded);
+    }
+}
+
+#[test]
+fn a_module_type_as_a_declaration_is_l073() {
+    let dir = workdir("module_type", &["customer.lf", "openapi.json"]);
+    let source = fixture("customer.lf").replace(
+        "schema(types_from_openapi(spec), \"Customer\")",
+        "types_from_openapi(spec)",
+    );
+    std::fs::write(dir.join("customer.lf"), source).unwrap();
+    let output = lingua(&dir, &["check", "customer.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "L073: `Customer` is a module `Type` from `types_from_openapi`, where one record or sum is required\n  --> customer.lf:1:6\n   |\n 1 | type Customer\n   |      ^^^^^^^^\n   |\n   = help: take one of its types with `schema(module_type, name)`; legal alternatives: Customer\n"
+    );
+    assert_eq!(cache(&dir, "customer"), None);
+}
+
+#[test]
+fn a_document_outside_the_openapi_subset_is_l058_and_says_where() {
+    let dir = workdir("bad_openapi", &["customer.lf", "openapi.json"]);
+    let spec = fixture("openapi.json");
+    for (spec, message) in [
+        (
+            spec.replace("\"string\"", "\"number\""),
+            "unsupported schema at Customer.id: a field is a `string`, `integer`, `boolean`, `array`, or `$ref`",
+        ),
+        (
+            spec.replace("[\"id\", \"name\"]", "[\"id\"]"),
+            "optional property Customer.name",
+        ),
+        (spec.replace("Customer", "Client"), "unknown schema"),
+        (
+            spec.replacen('{', "", 1),
+            "invalid JSON at 2:15: expected the end of the document",
+        ),
+    ] {
+        std::fs::write(dir.join("openapi.json"), spec).unwrap();
+        let output = lingua(&dir, &["check", "customer.lf"]);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        let expected = format!(
+            "L058: exception \"{message}\" aborted the comptime evaluation of `type Customer` at customer.lf:5:"
+        );
+        assert!(
+            stderr(&output).starts_with(&expected),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(cache(&dir, "customer"), None);
+    }
+}
+
 // What a cache hit stands for: the body's result, here a different record than the body
 // builds, so a hit is visible
 const EDITED: &str = "type OrderRow\n  id: Int\n  note: Text\nend type OrderRow\n";

@@ -159,7 +159,8 @@ impl Checker<'_> {
     }
 
     // A built `Type` as the declaration `name` in module `m` prints it: each type under `m`'s
-    // spellings, or `L079` at `span` for each named type `m` cannot see under its name
+    // spellings, or `L079` at `span` for each named type `m` cannot see under its name. A
+    // module is `L073`: only `schema` makes one of its types a declaration.
     fn spell(
         &mut self,
         m: usize,
@@ -177,6 +178,18 @@ impl Checker<'_> {
                 }
                 _ => {}
             }
+        }
+        if let Generated::Module(types) = generated {
+            let summary = format!(
+                "`{name}` is a module `Type` from `types_from_openapi`, where one record or sum is required"
+            );
+            let names: Vec<&str> = types.iter().map(|(n, _)| n.as_str()).collect();
+            let help = format!(
+                "take one of its types with `schema(module_type, name)`; {}",
+                super::decl::alternatives(&names)
+            );
+            self.report_help(m, "L073", span, summary, help);
+            return None;
         }
         let mut ids = Vec::new();
         for ty in generated.types() {
@@ -208,7 +221,7 @@ impl Checker<'_> {
             let d = self.diag(m, "L079", span, summary).help(help).edit(edit);
             self.diags.push(d);
         }
-        seen.then(|| generated.map(|t| super::types::show(&self.symbols, t)))
+        seen.then(|| generated.map(&|t| super::types::show(&self.symbols, t)))
     }
 
     // The expansion of `name` becomes a product or sum declaration that resolves like a
@@ -228,7 +241,7 @@ impl Checker<'_> {
         };
         let decl = provider::decl(name, &generated, span);
         let kind = match &generated {
-            Generated::Record(_) => TypeKind::Product,
+            Generated::Record(_) | Generated::Module(_) => TypeKind::Product,
             Generated::Sum(variants) => {
                 // A written sum's constructors, as `collect` declares them
                 let ids = (0..)

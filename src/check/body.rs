@@ -2247,13 +2247,21 @@ impl Checker<'_> {
             }
             prelude::RECORD_FROM_COLUMNS
             | prelude::RECORD_FROM_FIELDS
-            | prelude::SUM_FROM_VARIANTS => {
-                let (param, item) = match id {
-                    prelude::RECORD_FROM_COLUMNS => ("columns", prelude::COLUMN),
-                    prelude::RECORD_FROM_FIELDS => ("fields", prelude::RECORD_FIELD),
-                    _ => ("variants", prelude::SUM_VARIANT),
+            | prelude::SUM_FROM_VARIANTS
+            | prelude::TYPES_FROM_OPENAPI
+            | prelude::SCHEMA => {
+                let items = |id| Type::List(Box::new(Type::Nominal(id)));
+                let params: &[(&str, Type)] = match id {
+                    prelude::RECORD_FROM_COLUMNS => &[("columns", items(prelude::COLUMN))],
+                    prelude::RECORD_FROM_FIELDS => &[("fields", items(prelude::RECORD_FIELD))],
+                    prelude::SUM_FROM_VARIANTS => &[("variants", items(prelude::SUM_VARIANT))],
+                    prelude::TYPES_FROM_OPENAPI => &[("spec", Type::Text)],
+                    _ => &[("module_type", Type::TypeAst), ("name", Type::Text)],
                 };
-                let params = [(param.to_owned(), Type::List(Box::new(Type::Nominal(item))))];
+                let params: Vec<(String, Type)> = params
+                    .iter()
+                    .map(|(n, t)| ((*n).to_owned(), t.clone()))
+                    .collect();
                 let matched = self.match_args(cx, span, name, &params, args)?;
                 let args = self.checked_args(cx, &matched, &params)?;
                 if !cx.comptime && !cx.example {
@@ -2268,7 +2276,9 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                Some(tx(Type::TypeAst, span, TirKind::Call(id, args)))
+                Some(self.in_source_order(cx, &matched.order, args, |args| {
+                    tx(Type::TypeAst, span, TirKind::Call(id, args))
+                }))
             }
             prelude::TYPE_FROM_TEXT => {
                 let params = [text()];
