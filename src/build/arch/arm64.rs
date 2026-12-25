@@ -8,9 +8,9 @@
 //! else; `X16` is the import-call register. The table itself computes an out-of-range memory
 //! address in `X17` (`IP1`), inside one row, as Go's assembler does with its temp register.
 
-use super::{Encoded, Reloc};
+use super::{Encoded, Reloc, map_line};
 use crate::build::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, SiteId, Term, VReg, site_symbol};
-use crate::build::prog::{self, Addr, As, CALL, JMP, LABEL, LabelId, Prog, RET, Reg, TEXT};
+use crate::build::prog::{self, Addr, As, CALL, JMP, LABEL, LabelId, Loc, Prog, RET, Reg, TEXT};
 
 pub const X0: Reg = 0;
 pub const X1: Reg = 1;
@@ -249,9 +249,11 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
     };
     let mut bytes = Vec::new();
     let mut relocs = Vec::new();
+    let mut line_map = Vec::new();
     let mut labels: Vec<(LabelId, usize)> = Vec::new();
     let mut fixups: Vec<(usize, LabelId, Branch)> = Vec::new();
     for prog in body {
+        map_line(&mut line_map, bytes.len(), prog.loc);
         let row: Option<()> = match (prog.as_, &prog.from, prog.reg, &prog.to) {
             (LABEL, Addr::Label(label), None, Addr::None) => {
                 labels.push((*label, bytes.len()));
@@ -467,6 +469,7 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
         name: name.clone(),
         bytes,
         relocs,
+        line_map,
     })
 }
 
@@ -501,6 +504,7 @@ fn op3(as_: As, from: Addr, n: Reg, to: Reg) -> Prog {
         from,
         reg: Some(n),
         to: Addr::Reg(to),
+        loc: None,
     }
 }
 
@@ -535,6 +539,7 @@ fn epilogue() -> [Prog; 2] {
             from: Addr::MemPost { base: RSP, off: 16 },
             reg: Some(X29),
             to: reg(X30),
+            loc: None,
         },
     ]
 }
@@ -544,8 +549,10 @@ struct Selector {
     params: u32,
     out: Vec<Prog>,
     next_label: LabelId,
-    /// Out-of-line stubs: label, then the report symbol to raise.
-    stubs: Vec<(LabelId, String)>,
+    /// The position of the LIR being selected.
+    loc: Option<Loc>,
+    /// Out-of-line stubs: label, the report symbol to raise, and the position of the check.
+    stubs: Vec<(LabelId, String, Option<Loc>)>,
 }
 
 impl Selector {
@@ -575,7 +582,7 @@ impl Selector {
     // A label whose stub raises `symbol`
     fn stub(&mut self, symbol: String) -> LabelId {
         let label = self.label();
-        self.stubs.push((label, symbol));
+        self.stubs.push((label, symbol, self.loc));
         label
     }
 
@@ -793,6 +800,7 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
         params,
         out: vec![Prog::new(TEXT, Addr::sym(&function.name), Addr::None)],
         next_label: LabelId::try_from(function.blocks.len()).unwrap_or(LabelId::MAX),
+        loc: function.lines.start,
         stubs: Vec::new(),
     };
     if let Some(site) = function.stack_site {
@@ -813,10 +821,12 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
                 base: RSP,
                 off: -16,
             },
+            loc: None,
         },
         mov(reg(RSP), reg(X29)),
         op3(SUB, Addr::Imm(frame), RSP, RSP),
     ]);
+    prog::locate(&mut s.out, s.loc);
     // A self tail call jumps back to the entry block, after the prologue
     let entry_label = function.blocks.iter().any(|block| match &block.term {
         Term::Jump(to) => *to == 0,
@@ -828,14 +838,22 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
             let label = LabelId::try_from(id).unwrap_or(LabelId::MAX);
             s.out.push(op(LABEL, Addr::Label(label), Addr::None));
         }
-        for inst in &block.insts {
+        for (index, inst) in block.insts.iter().enumerate() {
+            let from = s.out.len();
+            s.loc = function.lines.get(id, index);
             s.inst(inst);
+            prog::locate(&mut s.out[from..], s.loc);
         }
+        let from = s.out.len();
+        s.loc = function.lines.get(id, block.insts.len());
         s.term(&block.term);
+        prog::locate(&mut s.out[from..], s.loc);
     }
-    for (label, symbol) in std::mem::take(&mut s.stubs) {
+    for (label, symbol, loc) in std::mem::take(&mut s.stubs) {
+        let from = s.out.len();
         s.out.push(op(LABEL, Addr::Label(label), Addr::None));
         s.raise(&symbol);
+        prog::locate(&mut s.out[from..], loc);
     }
     s.out
 }

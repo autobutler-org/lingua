@@ -5,6 +5,9 @@
 //! headers, which are not loaded and exist for `objdump` and `readelf`. The data segment
 //! (R+W, `.bss` only) follows rodata in memory and has no file bytes.
 //!
+//! A debug image also has `.symtab` and `.strtab`, with every function, and `.debug_line`. They
+//! are not loaded either.
+//!
 //! A dynamic image (one with imports) also has `.interp`, `.hash`, `.dynsym`, `.dynstr`, and
 //! `.rela.dyn` at the end of rodata, and `.dynamic` and `.got` on their own R+W page before
 //! `.bss`. That page is `PT_GNU_RELRO`, so it is read-only once `ld.so` has bound every slot.
@@ -15,7 +18,7 @@
 use std::collections::HashMap;
 
 use super::{
-    BSS_WORD, FUNCTION_ALIGN, RODATA_ALIGN, align, define, len, pad, relocate, slot, words,
+    BSS_WORD, FUNCTION_ALIGN, RODATA_ALIGN, align, define, dwarf, len, pad, relocate, slot, words,
 };
 use crate::build::arch::{Arch, Encoded};
 use crate::build::lir::RoData;
@@ -37,6 +40,7 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 const SHT_PROGBITS: u32 = 1;
+const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
 const SHT_HASH: u32 = 5;
@@ -284,8 +288,8 @@ struct Layout {
     /// The `.bss` start (page-aligned, past the file's loaded bytes) and size.
     bss_start: u64,
     bss_size: u64,
-    /// The end of the loaded file bytes, where `.shstrtab` starts.
-    file_end: u64,
+    /// Past the loaded and the debug bytes.
+    shstrtab_start: u64,
     shoff: u64,
     dynamic: Option<Imports>,
 }
@@ -396,7 +400,16 @@ impl Layout {
                 0,
                 0,
             ),
-            (".shstrtab", SHT_STRTAB, 0, (self.file_end, 0), 1, 0, 0, 0),
+            (
+                ".shstrtab",
+                SHT_STRTAB,
+                0,
+                (self.shstrtab_start, 0),
+                1,
+                0,
+                0,
+                0,
+            ),
             (
                 ".bss",
                 SHT_NOBITS,
@@ -411,6 +424,46 @@ impl Layout {
         sections.extend(self.dynamic.iter().flat_map(Imports::sections));
         sections
     }
+}
+
+// `.symtab`'s and `.strtab`'s bytes: the null symbol, then each function, all global
+fn symtab(functions: &[Encoded], offsets: &[u64]) -> (Vec<u8>, Vec<u8>) {
+    let mut symtab = vec![0; 24];
+    let mut strtab = b"\0".to_vec();
+    for (function, offset) in functions.iter().zip(offsets) {
+        symtab.extend(u32::try_from(strtab.len()).unwrap_or(0).to_le_bytes());
+        symtab.extend([STB_GLOBAL_STT_FUNC, 0]); // st_info, st_other
+        symtab.extend(1u16.to_le_bytes()); // st_shndx: .text
+        words(&mut symtab, &[BASE + offset, len(&function.bytes)]);
+        strtab.extend(function.name.as_bytes());
+        strtab.push(0);
+    }
+    (symtab, strtab)
+}
+
+// `.symtab`, `.strtab`, and `.debug_line`, and their bytes, which start at file offset `start`,
+// a multiple of 8. `.symtab` is section `first`.
+fn debug_sections(
+    functions: &[Encoded],
+    offsets: &[u64],
+    files: &[&str],
+    start: u64,
+    first: u32,
+) -> Result<(Vec<Section>, Vec<u8>), String> {
+    let (mut image, strtab) = symtab(functions, offsets);
+    let placed = offsets.iter().map(|at| BASE + at).zip(functions);
+    let lines = dwarf::debug_line(files, placed)?;
+    let symtab = (start, len(&image));
+    let strtab_range = (start + len(&image), len(&strtab));
+    image.extend(strtab);
+    let lines_range = (start + len(&image), len(&lines));
+    image.extend(lines);
+    let sections = vec![
+        (".symtab", SHT_SYMTAB, 0, symtab, 8, first + 1, 1, SYM_SIZE),
+        (".strtab", SHT_STRTAB, 0, strtab_range, 1, 0, 0, 0),
+        (".debug_line", SHT_PROGBITS, 0, lines_range, 1, 0, 0, 0),
+    ];
+    Ok((sections, image))
 }
 
 // `.shstrtab`'s bytes and each section's name offset in it
@@ -457,16 +510,19 @@ fn section_headers(sections: &[Section], names: &[u32], shstrtab_size: u64) -> V
 /// Lays out `functions` (the first is rt0, the entry), `rodata`, and the zeroed 8-byte `bss`
 /// words for `arch`, resolves every relocation, and returns the file image. Each of `imports` (a
 /// `libc.so.6` function) gets an import slot named by [`slot`]; no imports is a static image.
+/// `debug` holds the paths that the functions' line maps index, for a debug image.
 ///
 /// # Errors
 /// An internal error for no functions, an undefined or duplicate symbol, or a displacement
 /// that does not fit its field.
+#[allow(clippy::too_many_lines)]
 pub fn link(
     arch: Arch,
     functions: &[Encoded],
     rodata: &[RoData],
     bss: &[String],
     imports: &[&str],
+    debug: Option<&[&str]>,
 ) -> Result<Vec<u8>, String> {
     let machine = machine(arch);
     let page = machine.page;
@@ -508,6 +564,12 @@ pub fn link(
     for (i, name) in bss.iter().enumerate() {
         define(&mut symbols, name, bss_start + BSS_WORD * i as u64)?;
     }
+    let debug_start = align(file_end, 8);
+    // The debug sections follow the null section and the others
+    let first = if dynamic.is_some() { 5 + 7 } else { 5 };
+    let debug = debug
+        .map(|files| debug_sections(functions, &function_offsets, files, debug_start, first))
+        .transpose()?;
     let mut layout = Layout {
         machine,
         entry: *function_offsets
@@ -519,13 +581,16 @@ pub fn link(
         rodata_end,
         bss_start,
         bss_size: BSS_WORD * bss.len() as u64,
-        file_end,
+        shstrtab_start: debug
+            .as_ref()
+            .map_or(file_end, |(_, bytes)| debug_start + len(bytes)),
         shoff: 0,
         dynamic,
     };
-    let sections = layout.sections();
+    let mut sections = layout.sections();
+    sections.extend(debug.iter().flat_map(|(sections, _)| sections));
     let (shstrtab, names) = shstrtab(&sections);
-    layout.shoff = align(file_end + len(&shstrtab), 8);
+    layout.shoff = align(layout.shstrtab_start + len(&shstrtab), 8);
 
     let mut image = layout.headers(sections.len());
     for (function, &offset) in functions.iter().zip(&function_offsets) {
@@ -559,6 +624,10 @@ pub fn link(
         }
         // The slots are zero in the file; ld.so fills them
         pad(&mut image, d.got_end, 0);
+    }
+    if let Some((_, bytes)) = &debug {
+        pad(&mut image, debug_start, 0);
+        image.extend(bytes);
     }
     image.extend(&shstrtab);
     pad(&mut image, layout.shoff, 0);
@@ -594,13 +663,21 @@ mod tests {
                 sym: sym.to_owned(),
                 off: 0,
             }],
+            line_map: vec![],
         }
     }
 
     #[test]
     fn an_undefined_symbol_is_an_internal_error() {
         assert_eq!(
-            link(Arch::Amd64, &[function("rt0", "missing")], &[], &[], &[]),
+            link(
+                Arch::Amd64,
+                &[function("rt0", "missing")],
+                &[],
+                &[],
+                &[],
+                None
+            ),
             Err("internal error: `rt0` refers to undefined symbol `missing`".to_owned())
         );
     }
@@ -612,14 +689,21 @@ mod tests {
             bytes: vec![1],
         };
         assert_eq!(
-            link(Arch::Amd64, &[function("rt0", "rt0")], &[block], &[], &[]),
+            link(
+                Arch::Amd64,
+                &[function("rt0", "rt0")],
+                &[block],
+                &[],
+                &[],
+                None
+            ),
             Err("internal error: symbol `rt0` is defined twice".to_owned())
         );
     }
 
     #[test]
     fn a_pcrel32_is_measured_from_the_end_of_its_field() {
-        let image = link(Arch::Amd64, &[function("rt0", "rt0")], &[], &[], &[]).unwrap();
+        let image = link(Arch::Amd64, &[function("rt0", "rt0")], &[], &[], &[], None).unwrap();
         // rt0 refers to its own start: -(3 + 4)
         let at = usize::try_from(align(EHDR_SIZE + PHNUM * PHDR_SIZE, FUNCTION_ALIGN)).unwrap() + 3;
         assert_eq!(image[at..at + 4], (-7i32).to_le_bytes());
@@ -637,6 +721,7 @@ mod tests {
             &[block],
             &["w0".to_owned(), "w1".to_owned()],
             &[],
+            None,
         )
         .unwrap();
         // rodata is at 0x1000, so .bss is at 0x2000 and w1 at 0x2008
@@ -654,6 +739,7 @@ mod tests {
             &[],
             &[],
             &["_exit", "write"],
+            None,
         )
         .unwrap();
         // rodata (empty, then the import tables) is at 0x1000; .dynamic opens 0x2000 and

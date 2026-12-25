@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
-use super::{Encoded, Reloc};
+use super::{Encoded, Reloc, map_line};
 use crate::build::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, SiteId, Term, VReg, site_symbol};
-use crate::build::prog::{self, Addr, As, CALL, JMP, LABEL, LabelId, Prog, RET, Reg, TEXT};
+use crate::build::prog::{self, Addr, As, CALL, JMP, LABEL, LabelId, Loc, Prog, RET, Reg, TEXT};
 
 pub const AX: Reg = 0;
 pub const CX: Reg = 1;
@@ -223,14 +223,15 @@ impl Branch {
 
 // Puts the branches into `bytes`, each in its 2-byte form when the displacement fits. Every
 // branch starts short and only ever grows, so the loop ends. `labels` holds each label's offset
-// in `bytes` and the number of branches before it.
+// in `bytes` and the number of branches before it. Also returns the size of the first `k`
+// branches for each `k`.
 fn relax(
     name: &str,
     bytes: &[u8],
     relocs: &mut [Reloc],
     labels: &HashMap<LabelId, (usize, usize)>,
     mut branches: Vec<Branch>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Vec<usize>), String> {
     let targets = branches
         .iter()
         .map(|branch| {
@@ -242,7 +243,6 @@ fn relax(
         .collect::<Result<Vec<_>, _>>()?;
     let too_large = || format!("internal error: {name} is too large");
     let mut displacements = vec![0i32; branches.len()];
-    // `before[k]` is the size of the first `k` branches
     let mut before = vec![0; branches.len() + 1];
     loop {
         for (k, branch) in branches.iter().enumerate() {
@@ -285,7 +285,7 @@ fn relax(
         }
     }
     out.extend(&bytes[copied..]);
-    Ok(out)
+    Ok((out, before))
 }
 
 /// Encodes one function: a `TEXT` followed by its body. A branch to a label takes the 8-bit
@@ -318,9 +318,14 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
     };
     let mut bytes = Vec::new();
     let mut relocs = Vec::new();
+    let mut line_map = Vec::new();
+    // The number of branches before each entry of `line_map`
+    let mut line_branches: Vec<usize> = Vec::new();
     let mut labels: HashMap<LabelId, (usize, usize)> = HashMap::new();
     let mut branches: Vec<Branch> = Vec::new();
     for prog in body {
+        map_line(&mut line_map, bytes.len(), prog.loc);
+        line_branches.resize(line_map.len(), branches.len());
         let row = (prog.as_, class(&prog.from), prog.reg, class(&prog.to));
         match (row, &prog.from, &prog.to) {
             ((LABEL, Class::Label, None, Class::None), Addr::Label(label), _) => {
@@ -532,11 +537,15 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
             _ => return Err(no_row(prog)),
         }
     }
-    let bytes = relax(name, &bytes, &mut relocs, &labels, branches)?;
+    let (bytes, before) = relax(name, &bytes, &mut relocs, &labels, branches)?;
+    for ((at, ..), count) in line_map.iter_mut().zip(line_branches) {
+        *at = at.saturating_add(u32::try_from(before[count]).unwrap_or(u32::MAX));
+    }
     Ok(Encoded {
         name: name.clone(),
         bytes,
         relocs,
+        line_map,
     })
 }
 
@@ -593,8 +602,10 @@ struct Selector {
     params: u32,
     out: Vec<Prog>,
     next_label: LabelId,
-    /// Out-of-line stubs: label, then the report symbol to raise.
-    stubs: Vec<(LabelId, String)>,
+    /// The position of the LIR being selected.
+    loc: Option<Loc>,
+    /// Out-of-line stubs: label, the report symbol to raise, and the position of the check.
+    stubs: Vec<(LabelId, String, Option<Loc>)>,
 }
 
 impl Selector {
@@ -624,7 +635,7 @@ impl Selector {
     // A label whose stub raises `symbol`
     fn stub(&mut self, symbol: String) -> LabelId {
         let label = self.label();
-        self.stubs.push((label, symbol));
+        self.stubs.push((label, symbol, self.loc));
         label
     }
 
@@ -855,6 +866,7 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
         params,
         out: vec![Prog::new(TEXT, Addr::sym(&function.name), Addr::None)],
         next_label: LabelId::try_from(function.blocks.len()).unwrap_or(LabelId::MAX),
+        loc: function.lines.start,
         stubs: Vec::new(),
     };
     if let Some(site) = function.stack_site {
@@ -870,20 +882,29 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
         mov(reg(SP), reg(BP)),
         op(SUBQ, Addr::Imm(frame), reg(SP)),
     ]);
+    prog::locate(&mut s.out, s.loc);
     let entry_label = reenters(function);
     for (id, block) in function.blocks.iter().enumerate() {
         if id > 0 || entry_label {
             let label = LabelId::try_from(id).unwrap_or(LabelId::MAX);
             s.out.push(op(LABEL, Addr::Label(label), Addr::None));
         }
-        for inst in &block.insts {
+        for (index, inst) in block.insts.iter().enumerate() {
+            let from = s.out.len();
+            s.loc = function.lines.get(id, index);
             s.inst(inst);
+            prog::locate(&mut s.out[from..], s.loc);
         }
+        let from = s.out.len();
+        s.loc = function.lines.get(id, block.insts.len());
         s.term(&block.term);
+        prog::locate(&mut s.out[from..], s.loc);
     }
-    for (label, symbol) in std::mem::take(&mut s.stubs) {
+    for (label, symbol, loc) in std::mem::take(&mut s.stubs) {
+        let from = s.out.len();
         s.out.push(op(LABEL, Addr::Label(label), Addr::None));
         s.raise(&symbol);
+        prog::locate(&mut s.out[from..], loc);
     }
     s.out
 }

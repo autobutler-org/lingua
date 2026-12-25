@@ -843,6 +843,37 @@ fn a_branch_that_grows_can_push_another_out_of_reach() {
 }
 
 #[test]
+fn the_line_map_moves_with_the_branches_before_it() {
+    let at = |line, mut prog: Prog| {
+        prog.loc = Some((0, line));
+        prog
+    };
+    let ret = || Prog::new(RET, Addr::None, Addr::None);
+    let jump = |as_, label| Prog::new(as_, Addr::None, Addr::Label(label));
+    let map = |gap| {
+        let mut progs = vec![
+            Prog::new(TEXT, Addr::sym("f"), Addr::None),
+            at(1, ret()),
+            // A line that starts at a branch, and one that starts right after it
+            at(2, jump(JEQ, 0)),
+            at(3, jump(JMP, 0)),
+            at(4, ret()),
+        ];
+        progs.extend(vec![at(4, ret()); gap]);
+        progs.extend([Prog::new(LABEL, Addr::Label(0), Addr::None), at(5, ret())]);
+        encode(&progs).unwrap().line_map
+    };
+    let lines = |offsets: [u32; 5]| {
+        (1..)
+            .zip(offsets)
+            .map(|(l, o)| (o, 0, l))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(map(0), lines([0, 1, 3, 5, 6]));
+    assert_eq!(map(200), lines([0, 1, 7, 12, 213]));
+}
+
+#[test]
 fn an_undefined_label_is_an_internal_error() {
     let err = encode(&[
         Prog::new(TEXT, Addr::sym("f"), Addr::None),
@@ -938,6 +969,7 @@ fn selection_spills_every_vreg_and_follows_the_lingua_abi() {
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     // Frame: 4 local slots + 2 args + 1 result = 56, rounded up to 64.
@@ -998,6 +1030,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
         stack_site: Some(0),
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     assert_eq!(
@@ -1111,6 +1144,7 @@ fn every_lir_form_selects_to_encodable_progs() {
         stack_site: Some(1),
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     let text = dump(&progs);
@@ -1147,6 +1181,7 @@ fn a_frame_without_calls_still_reserves_a_result_slot_and_stays_16_byte_aligned(
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     assert_eq!(
         dump(&select(&function)),
@@ -1168,6 +1203,7 @@ fn a_tail_call_tears_down_the_frame_and_jumps_to_the_callee() {
         stack_site: None,
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     assert_eq!(

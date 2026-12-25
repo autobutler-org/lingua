@@ -9,6 +9,9 @@ pub type Reg = u8;
 /// The name of a function or read-only data symbol.
 pub type SymName = String;
 
+/// A source position: the module's index in `TirProgram.modules`, then the line, from 1.
+pub type Loc = (u32, u32);
+
 /// An opcode: the generic range below, or a `u16` range owned by one architecture's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct As(pub u16);
@@ -99,6 +102,8 @@ pub struct Prog {
     /// Second source, for three-operand forms.
     pub reg: Option<Reg>,
     pub to: Addr,
+    /// Where the code came from, in user functions of a debug build. Not in the dump.
+    pub loc: Option<Loc>,
 }
 
 impl Prog {
@@ -110,6 +115,7 @@ impl Prog {
             from,
             reg: None,
             to,
+            loc: None,
         }
     }
 
@@ -166,6 +172,13 @@ impl Prog {
     }
 }
 
+/// Gives every one of `progs` the position `loc`.
+pub fn locate(progs: &mut [Prog], loc: Option<Loc>) {
+    for prog in progs {
+        prog.loc = loc;
+    }
+}
+
 /// The dump of a `Prog` list, one line per `Prog`.
 #[must_use]
 pub fn dump(
@@ -203,6 +216,7 @@ mod tests {
                 from: Addr::Reg(1),
                 reg: Some(0),
                 to: Addr::Reg(1),
+                loc: None,
             },
             Prog::new(
                 MOVQ,

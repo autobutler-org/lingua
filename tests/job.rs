@@ -369,14 +369,22 @@ fn an_edit_invalidates_only_what_it_changes() {
     let before = build_on(&mut runner, &dir, Cache::Default, Profile::Debug).unwrap();
     let first = runner.stats();
 
-    // A comment: one module parses again, and no function is encoded again
-    std::fs::write(dir.join("lib.lf"), format!("// a comment\n{LIB}")).unwrap();
+    // A comment below the code: one module parses again, and no function is encoded again
+    std::fs::write(dir.join("lib.lf"), format!("{LIB}\n// a comment\n")).unwrap();
     let commented = build_on(&mut runner, &dir, Cache::Default, Profile::Debug).unwrap();
     assert_eq!(commented, cold(&dir).unwrap());
     let second = runner.stats();
     assert_eq!((second.parse_hits, second.parse_misses), (1, 3));
     assert_eq!((second.check_hits, second.check_misses), (0, 2));
     assert_eq!(second.function_misses, first.function_misses);
+
+    // Above the code, it moves the lines of the module's one function in a debug build
+    std::fs::write(dir.join("lib.lf"), format!("// a comment\n{LIB}")).unwrap();
+    let moved = build_on(&mut runner, &dir, Cache::Default, Profile::Debug).unwrap();
+    assert_eq!(moved, cold(&dir).unwrap());
+    assert_ne!(moved, commented);
+    let third = runner.stats();
+    assert_eq!(third.function_misses, second.function_misses + 1);
 
     // Code in an imported module
     std::fs::write(dir.join("lib.lf"), LIB.replace("hello", "goodbye")).unwrap();

@@ -611,6 +611,7 @@ fn function(seed: u64) -> LirFn {
         stack_site: seed.is_multiple_of(2).then_some(0),
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     }
 }
 
@@ -654,6 +655,7 @@ fn one_block(params: u32, vregs: u32, insts: Vec<Inst>, term: Term) -> LirFn {
         stack_site: Some(0),
         heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     }
 }
 
