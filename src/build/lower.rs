@@ -903,7 +903,7 @@ impl<'a> FnLowerer<'a, '_> {
                 self.b.switch(ok);
             }
             TirStmt::Fail { message, span } => self.exception(message, *span),
-            TirStmt::If(cond, then, otherwise) => {
+            TirStmt::If(cond, then, otherwise, _) => {
                 let cond = self.expr(cond)?;
                 let (then_block, else_block, join) =
                     (self.b.block(), self.b.block(), self.b.block());

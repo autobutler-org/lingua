@@ -182,7 +182,7 @@ impl Mutator<'_> {
                 | TirStmt::Expr(e)
                 | TirStmt::Assert { cond: e, .. } => self.expr(e),
                 TirStmt::Fail { .. } => {}
-                TirStmt::If(cond, then, otherwise) => {
+                TirStmt::If(cond, then, otherwise, _) => {
                     // Flipping `==` or `!=` below is the same mutant
                     let flipped = matches!(cond.kind, TirKind::Cmp(CmpOp::Eq | CmpOp::Ne, ..));
                     if !flipped

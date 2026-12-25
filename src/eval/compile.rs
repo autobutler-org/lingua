@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::coverage::{BranchId, BranchKind, CoverageTracker};
 use super::{Ast, Functions, NOWHERE, Value};
 use crate::ast::{QuoteBody, Span};
 use crate::tir::{
@@ -111,6 +112,8 @@ pub(super) enum Op {
     /// `quotes[i]` with this many holes.
     Quote(u32, u32),
     Return,
+    /// The branch starts. Only with a [`CoverageTracker`].
+    Cover(BranchId),
     /// TIR the checker never produces: `messages[i]`.
     Bug(u32),
 }
@@ -153,6 +156,8 @@ pub(super) struct Code<'a> {
     pub pats: Vec<Pat<'a>>,
     pub quotes: Vec<&'a QuoteBody>,
     pub messages: Vec<Cow<'a, str>>,
+    /// Set before anything is compiled, for `check --coverage`.
+    pub coverage: Option<CoverageTracker<'a>>,
 }
 
 fn index(n: usize) -> u32 {
@@ -160,7 +165,7 @@ fn index(n: usize) -> u32 {
 }
 
 // Adds `item` to a table and returns its index
-fn push<T>(table: &mut Vec<T>, item: T) -> u32 {
+pub(super) fn push<T>(table: &mut Vec<T>, item: T) -> u32 {
     table.push(item);
     index(table.len() - 1)
 }
@@ -179,6 +184,7 @@ impl<'a> Code<'a> {
             pats: Vec::new(),
             quotes: Vec::new(),
             messages: Vec::new(),
+            coverage: None,
         }
     }
 
@@ -211,6 +217,7 @@ impl<'a> Code<'a> {
         let f = self.fns[i as usize].f;
         let entry = index(self.ops.len());
         let mut c = Compiler::new(self);
+        c.function = Some(i);
         for &param in &f.params {
             c.slot(param);
         }
@@ -255,6 +262,8 @@ struct Compiler<'c, 'a> {
     /// The `Op::Fuel` later steps can still join: nothing since it can fault, have an effect,
     /// or be jumped to.
     fuel: Option<usize>,
+    /// The index in `Code.fns` of the function, whose branches count; `None` in a root.
+    function: Option<u32>,
 }
 
 impl<'c, 'a> Compiler<'c, 'a> {
@@ -264,6 +273,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             slots: HashMap::new(),
             locals: 0,
             fuel: None,
+            function: None,
         }
     }
 
@@ -349,6 +359,19 @@ impl<'c, 'a> Compiler<'c, 'a> {
             | Op::ListNext { to, .. } => *to = here,
             _ => {}
         }
+    }
+
+    // Marks the start of a branch
+    fn cover(&mut self, kind: BranchKind<'a>, span: Span) {
+        if let (Some(function), Some(coverage)) = (self.function, &mut self.code.coverage) {
+            let id = coverage.add(function, kind, span);
+            self.op(Op::Cover(id), NOWHERE);
+        }
+    }
+
+    // Whether `cover` emits anything
+    fn covers(&self) -> bool {
+        self.function.is_some() && self.code.coverage.is_some()
     }
 
     fn bug(&mut self, what: Cow<'a, str>, span: Span) {
@@ -553,15 +576,22 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let message = self.message(message);
                 self.op(Op::Fail(message), *span);
             }
-            TirStmt::If(cond, then, otherwise) => {
+            TirStmt::If(cond, then, otherwise, span) => {
                 self.expr(cond);
                 let unless = self.jump(Op::JumpUnless(NONE));
+                self.cover(BranchKind::Then, *span);
                 self.block(then);
-                if otherwise.is_empty() {
+                if otherwise.is_empty() && !self.covers() {
                     return self.land(unless);
                 }
                 let end = self.jump(Op::Jump(NONE));
                 self.land(unless);
+                let kind = if otherwise.is_empty() {
+                    BranchKind::NoElse
+                } else {
+                    BranchKind::Else
+                };
+                self.cover(kind, *span);
                 self.block(otherwise);
                 self.land(end);
             }
@@ -592,14 +622,23 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 variant,
                 payload,
                 body,
-                ..
+                span,
             } => {
                 let Some(&slot) = self.slots.get(scrutinee) else {
                     return self.bug("unbound `while` scrutinee".into(), NOWHERE);
                 };
                 let (id, to) = (*variant, NONE);
+                if self.covers() {
+                    // One more test before the loop: a later exit is not a skipped body
+                    let skips = self.jump(Op::JumpUnlessVariant { slot, id, to });
+                    let enters = self.jump(Op::Jump(NONE));
+                    self.land(skips);
+                    self.cover(BranchKind::WhileSkipped, *span);
+                    self.land(enters);
+                }
                 let head = self.label();
                 let exit = self.jump(Op::JumpUnlessVariant { slot, id, to });
+                self.cover(BranchKind::WhileEntered, *span);
                 if let Some(id) = payload {
                     let into = self.slot(*id);
                     self.op(Op::Payload { slot, into }, NOWHERE);
@@ -631,6 +670,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let mut ends = Vec::new();
         for arm in arms {
             let fails = self.pattern(&arm.pat, slot, arm.span);
+            self.cover(BranchKind::Arm(&arm.pat), arm.span);
             match &arm.body {
                 TirArmBody::Expr(e) => {
                     self.expr(e);

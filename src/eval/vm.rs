@@ -6,6 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::compile::{Code, NONE, Op, Pat};
+use super::coverage::{CoverageTracker, FnCoverage};
 use super::profile::Profile;
 use super::{
     Ast, At, Charge, DEPTH, Eval, FUEL, File, Functions, HEAP, Items, Stop, Text, Value, internal,
@@ -147,6 +148,24 @@ impl<'a> Machine<'a> {
         profile.settle(self.fuel);
         let ids: Vec<SymbolId> = self.code.fns.iter().map(|f| f.f.id).collect();
         profile.table(self.symbols, &ids)
+    }
+
+    /// Marks each branch the runs from here on take. Call it before the first one.
+    pub fn track(&mut self) {
+        self.code.coverage = Some(CoverageTracker::default());
+    }
+
+    /// The branches of `f` and which ones ran since `track`, whether or not `f` did.
+    pub fn coverage(&mut self, f: &TirFn) -> Option<FnCoverage> {
+        let i = self.code.function(f.id)?;
+        let (module, ..) = self.enter(i);
+        Some(FnCoverage {
+            path: self.files[module].path.to_owned(),
+            line: f.span.start.line,
+            name: self.symbols[f.id as usize].name.clone(),
+            skipped: f.examples.is_empty(),
+            branches: self.code.coverage.as_ref()?.of(i, self.symbols),
+        })
     }
 
     /// The bytes this run's live values hold.
@@ -490,6 +509,12 @@ impl<'a> Machine<'a> {
     #[allow(clippy::too_many_lines)]
     fn build(&mut self, op: Op, span: Span) -> Eval<Option<Value>> {
         let value = match op {
+            Op::Cover(id) => {
+                if let Some(coverage) = &mut self.code.coverage {
+                    coverage.hit(id);
+                }
+                return Ok(None);
+            }
             Op::List(n) => {
                 let items = self.stack.split_off(self.top(n));
                 self.list(span, items)?

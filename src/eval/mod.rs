@@ -12,6 +12,7 @@
 //! nominal id never decides an equality the checker has not already decided.
 
 mod compile;
+mod coverage;
 mod profile;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ use crate::tir::{
     ExampleKind, Symbol, SymbolId, TirExample, TirExpect, TirExpr, TirFn, TirModule, TirStmt, Type,
     prelude,
 };
+pub use coverage::{Coverage, CoverageReport, FnCoverage};
 pub use profile::{Costs, RootCost, examples_table};
 use vm::Machine;
 
@@ -712,7 +714,7 @@ impl<'a> Machine<'a> {
 /// Runs every function example in the modules `runnable` accepts, in link order and then
 /// source order, then their package examples the same way, and returns a diagnostic for each
 /// one that fails. The functions in `skip` and every example that reaches one do not run.
-/// What each example used is recorded in `costs`.
+/// What each example used is recorded in `costs`, and the branches they took in `coverage`.
 pub(crate) fn run_examples(
     symbols: &[Symbol],
     modules: &[TirModule],
@@ -720,8 +722,12 @@ pub(crate) fn run_examples(
     fields: &Fields,
     runnable: &dyn Fn(&TirModule) -> bool,
     costs: Option<&Costs>,
+    coverage: Option<&Coverage>,
 ) -> Vec<Diagnostic> {
     let mut machine = Machine::new(symbols, modules, skip);
+    if coverage.is_some() {
+        machine.track();
+    }
     let run: Vec<(usize, &TirModule)> = modules
         .iter()
         .enumerate()
@@ -752,6 +758,13 @@ pub(crate) fn run_examples(
             };
             machine.record(costs, at, format!("package example \"{}\"", ex.label));
         }
+    }
+    if let Some(coverage) = coverage {
+        let functions = run.iter().flat_map(|(_, module)| &module.functions);
+        coverage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(functions.filter_map(|f| machine.coverage(f)));
     }
     out
 }

@@ -689,10 +689,10 @@ impl Checker<'_> {
                 (out, true)
             }
             Stmt::If {
+                span,
                 cond,
                 then,
                 otherwise,
-                ..
             } => {
                 let c = self.bool_cond(cx, cond, "L027", "`if`");
                 let (then, a) = self.block(cx, then);
@@ -700,7 +700,8 @@ impl Checker<'_> {
                     Some(stmts) => self.block(cx, stmts),
                     None => (Vec::new(), false),
                 };
-                (c.map(|c| TirStmt::If(c, then, otherwise)), a && b)
+                let span = word_at(*span, "if".len());
+                (c.map(|c| TirStmt::If(c, then, otherwise, span)), a && b)
             }
             Stmt::ForList {
                 span,

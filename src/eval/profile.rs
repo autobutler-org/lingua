@@ -128,7 +128,7 @@ impl Profile {
 }
 
 // Right-aligned columns under `header`, then each row's name
-fn columns<const N: usize>(
+pub(super) fn columns<const N: usize>(
     header: [&str; N],
     name: &str,
     rows: &[([String; N], String)],
