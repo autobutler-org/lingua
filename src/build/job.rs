@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::arch::Arch;
 use super::cache::Cache;
 use super::{Error, view_with, write_image};
 use crate::check::{self as checker, Diagnostic, Options, Package, Verdict};
@@ -22,7 +23,7 @@ pub enum Stage {
     Tir,
     /// `lingua lir`: the LIR the link set lowers to.
     Lir,
-    /// `lingua asm`: the amd64 instructions selected for each user function.
+    /// `lingua asm`: the job target's instructions for each user function.
     Asm,
     /// The checked link set itself, for a caller that shows more than one view of one
     /// check (the playground). It cannot cross the standing runner's socket.
@@ -74,6 +75,76 @@ pub enum Link {
     Dynamic,
 }
 
+/// An operating system and architecture the backend writes executables for. Check does not
+/// read this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    LinuxAmd64,
+    LinuxArm64,
+    /// Always dynamic: a [`Link::Static`] build is the same image.
+    DarwinArm64,
+}
+
+impl Target {
+    /// The supported targets as a message lists them.
+    pub const LIST: &str = "`linux/amd64`, `linux/arm64`, or `darwin/arm64`";
+
+    /// `linux/amd64`, `linux/arm64`, or `darwin/arm64`. Anything else is `None`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::LinuxAmd64, Self::LinuxArm64, Self::DarwinArm64]
+            .into_iter()
+            .find(|target| target.as_str() == name)
+    }
+
+    /// The name [`Target::parse`] reads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LinuxAmd64 => "linux/amd64",
+            Self::LinuxArm64 => "linux/arm64",
+            Self::DarwinArm64 => "darwin/arm64",
+        }
+    }
+
+    /// The target this process runs on, or `None` when it is not a supported one.
+    #[must_use]
+    pub fn host() -> Option<Self> {
+        Self::of(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    // `os` and `arch` as `std::env::consts` names them
+    fn of(os: &str, arch: &str) -> Option<Self> {
+        match (os, arch) {
+            ("linux", "x86_64") => Some(Self::LinuxAmd64),
+            ("linux", "aarch64") => Some(Self::LinuxArm64),
+            ("macos", "aarch64") => Some(Self::DarwinArm64),
+            _ => None,
+        }
+    }
+
+    /// `--target` when it was given, else the host.
+    ///
+    /// # Errors
+    /// A usage error when neither names a supported target.
+    pub fn or_host(flag: Option<Self>) -> Result<Self, Error> {
+        flag.or_else(Self::host).ok_or_else(|| {
+            Error::Usage(format!(
+                "this host is not a supported target; pass `--target` with {}",
+                Self::LIST
+            ))
+        })
+    }
+
+    #[must_use]
+    pub const fn arch(self) -> Arch {
+        match self {
+            Self::LinuxAmd64 => Arch::Amd64,
+            Self::LinuxArm64 | Self::DarwinArm64 => Arch::Arm64,
+        }
+    }
+}
+
 /// What a job checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -93,6 +164,9 @@ pub struct Job {
     pub profile: Profile,
     /// Static or `--dynamic`. [`Job::new`] makes a [`Link::Static`] job.
     pub link: Link,
+    /// What the executable runs on, and the instructions [`Stage::Asm`] prints. [`Job::new`]
+    /// makes a [`Target::LinuxAmd64`] job on every host; the CLI defaults to the host.
+    pub target: Target,
     /// Where the executable is written. One-shot `lingua build` uses [`Profile::output_name`].
     /// Only [`Stage::Write`] writes it.
     pub output: PathBuf,
@@ -113,6 +187,7 @@ impl Job {
             options,
             profile,
             link: Link::Static,
+            target: Target::LinuxAmd64,
             output: output.as_ref().to_path_buf(),
             stop: Stage::Write,
         }
@@ -131,9 +206,10 @@ impl Job {
         }
     }
 
-    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a linux/amd64
-    /// executable in the job's `link` mode and writes it to `output`; any other stage returns its view and
-    /// writes nothing. A failed check or link writes nothing. `profile` picks the LIR.
+    /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links an
+    /// executable for the job's `target` and `link` mode and writes it to `output`; any other
+    /// stage returns its view and writes nothing. A failed check or link writes nothing.
+    /// `profile` picks the LIR.
     #[must_use]
     pub fn run(&self) -> Outcome {
         self.run_with(None)
@@ -169,20 +245,18 @@ impl Job {
             return Outcome::Program(program);
         }
         if self.stop != Stage::Write {
-            return match view_with(self.stop, &program, self.profile) {
+            return match view_with(self.stop, &program, self.profile, self.target.arch()) {
                 Ok(text) => Outcome::Stopped(text),
                 Err(err) => Outcome::Failed(err),
             };
         }
         let built = match cache {
-            None => super::build_tir(&program, self.link, self.profile),
-            Some(cache) => super::build_with(
-                &program,
-                super::Target::LinuxAmd64,
-                self.link,
-                self.profile,
-                |function| cache.encode(refresh, function, self.profile),
-            ),
+            None => super::build_target(&program, self.target, self.link, self.profile),
+            Some(cache) => {
+                super::build_with(&program, self.target, self.link, self.profile, |function| {
+                    cache.encode(refresh, self.target.arch(), function, self.profile)
+                })
+            }
         };
         let image = match built {
             Ok(image) => image,
@@ -201,15 +275,18 @@ impl Job {
 /// The jobs the source root's `build.lf` submits, when `paths` name a root that has one (as
 /// [`checker::compile_program`] decides); `None` otherwise, and the caller builds `paths`.
 /// Each job's paths are joined to the source root, its output is as written (relative to the
-/// current directory), and every job takes `options`.
+/// current directory), and every job takes `options`. A job whose target is `Default` takes
+/// `target`, the `--target` flag, or the host without one.
 ///
 /// # Errors
 /// A usage error for another path or any `profiles` beside the program, the program's
-/// diagnostics, its exception or fault, or `L078` for no job or two jobs with one output.
+/// diagnostics, its exception or fault, `L078` for no job or two jobs with one output, or a
+/// usage error for a `Default` target on an unsupported host.
 pub fn compile_jobs(
     paths: &[PathBuf],
     options: &Options,
     profiles: &[Profile],
+    target: Option<Target>,
 ) -> Result<Option<Vec<Job>>, Error> {
     let program = checker::compile_program(paths, options);
     let found = !matches!(program, Ok(None) | Err(checker::Error::Usage(_)));
@@ -252,10 +329,10 @@ pub fn compile_jobs(
     if submitted.is_empty() {
         return main(
             "the compile program submitted no job".to_owned(),
-            "call `build.submit(Job(paths, profile, output))` in `main` for each executable to build",
+            "call `build.submit(Job(paths, profile, target, output))` in `main` for each executable to build",
         );
     }
-    let outputs: Vec<&String> = submitted.iter().map(|(_, _, output)| output).collect();
+    let outputs: Vec<&String> = submitted.iter().map(|job| &job.output).collect();
     if let Some(output) = outputs
         .iter()
         .enumerate()
@@ -266,34 +343,41 @@ pub fn compile_jobs(
             "give each submitted `Job` its own output",
         );
     }
-    Ok(Some(
-        submitted
-            .into_iter()
-            .map(|(paths, profile, output)| {
-                // No paths is the root, as `lingua build` with none is `.`
-                let paths = if paths.is_empty() {
-                    vec![root.clone()]
-                } else {
-                    paths.iter().map(|p| root.join(p)).collect()
-                };
-                Job::new(paths, options.clone(), profile, output)
+    submitted
+        .into_iter()
+        .map(|job| {
+            // No paths is the root, as `lingua build` with none is `.`
+            let paths = if job.paths.is_empty() {
+                vec![root.clone()]
+            } else {
+                job.paths.iter().map(|p| root.join(p)).collect()
+            };
+            Ok(Job {
+                target: Target::or_host(job.target.or(target))?,
+                ..Job::new(paths, options.clone(), job.profile, job.output)
             })
-            .collect(),
-    ))
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
-// A submitted `Job` record as its paths, profile, and output
-fn decode(
-    symbols: &[Symbol],
-    job: SymbolId,
-    value: &Value,
-) -> Option<(Vec<String>, Profile, String)> {
+// A `Job` record as `build.lf` submitted it
+struct Submitted {
+    paths: Vec<String>,
+    profile: Profile,
+    // `None` is `Default`
+    target: Option<Target>,
+    output: String,
+}
+
+fn decode(symbols: &[Symbol], job: SymbolId, value: &Value) -> Option<Submitted> {
     let Value::Record(id, fields) = value else {
         return None;
     };
     let [
         Value::List(paths),
         Value::Variant(profile, None),
+        Value::Variant(target, None),
         Value::Text(output),
     ] = &fields[..]
     else {
@@ -306,8 +390,20 @@ fn decode(
             _ => None,
         })
         .collect::<Option<_>>()?;
-    let profile = Profile::parse(&symbols.get(*profile as usize)?.name.to_lowercase())?;
-    (*id == job).then(|| (paths, profile, output.to_string()))
+    let name = |variant: &SymbolId| Some(symbols.get(*variant as usize)?.name.as_str());
+    let target = match name(target)? {
+        "Default" => None,
+        "LinuxAmd64" => Some(Target::LinuxAmd64),
+        "LinuxArm64" => Some(Target::LinuxArm64),
+        "DarwinArm64" => Some(Target::DarwinArm64),
+        _ => return None,
+    };
+    (*id == job).then_some(Submitted {
+        paths,
+        profile: Profile::parse(&name(profile)?.to_lowercase())?,
+        target,
+        output: output.to_string(),
+    })
 }
 
 /// What [`Job::run`] produced.
@@ -327,7 +423,7 @@ pub enum Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::Profile;
+    use super::{Profile, Target};
 
     #[test]
     fn parse_and_output_names() {
@@ -337,5 +433,25 @@ mod tests {
         assert_eq!(Profile::parse("fast"), None);
         assert_eq!(Profile::Debug.output_name(), "lingua-out");
         assert_eq!(Profile::Release.output_name(), "lingua-out-release");
+    }
+
+    #[test]
+    fn targets_parse_and_map_from_the_host() {
+        for name in ["linux/amd64", "linux/arm64", "darwin/arm64"] {
+            assert_eq!(Target::parse(name).map(Target::as_str), Some(name));
+            assert!(Target::LIST.contains(name));
+        }
+        for name in ["", "linux", "Linux/amd64", "darwin/amd64", "linux/amd64 "] {
+            assert_eq!(Target::parse(name), None, "{name}");
+        }
+        assert_eq!(Target::of("macos", "aarch64"), Some(Target::DarwinArm64));
+        assert_eq!(Target::of("linux", "aarch64"), Some(Target::LinuxArm64));
+        assert_eq!(Target::of("linux", "x86_64"), Some(Target::LinuxAmd64));
+        assert_eq!(Target::of("macos", "x86_64"), None);
+        assert_eq!(Target::of("windows", "x86_64"), None);
+        assert_eq!(
+            Target::or_host(Some(Target::LinuxArm64)),
+            Ok(Target::LinuxArm64)
+        );
     }
 }

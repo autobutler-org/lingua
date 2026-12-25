@@ -317,9 +317,17 @@ const COMPILE_PRELUDE: &str = "type Profile
   Release
 end type Profile
 
+type Target
+  Default
+  LinuxAmd64
+  LinuxArm64
+  DarwinArm64
+end type Target
+
 type Job
   paths: List<Text>
   profile: Profile
+  target: Target
   output: Text
 end type Job
 

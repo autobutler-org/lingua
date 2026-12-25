@@ -5,8 +5,29 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use lingua::build::{Link, Profile, Target, build_target, check};
+
 const HELLO: &str =
     "fn main() -> Nothing\n  pure\n\n  log(\"hello, world\")\n  return nothing\nend fn main\n";
+
+// The first bytes of an executable for this host, which `lingua build` targets by default
+const MAGIC: &[u8] = if cfg!(target_os = "macos") {
+    b"\xcf\xfa\xed\xfe"
+} else {
+    b"\x7fELF"
+};
+
+const TARGETS: [&str; 3] = ["linux/amd64", "linux/arm64", "darwin/arm64"];
+
+// This host as a `--target`
+fn host() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux/amd64",
+        ("linux", "aarch64") => "linux/arm64",
+        ("macos", "aarch64") => "darwin/arm64",
+        other => panic!("the tests need a supported host, not {other:?}"),
+    }
+}
 
 // A fresh, empty working directory for one test
 fn workdir(name: &str) -> PathBuf {
@@ -37,7 +58,7 @@ fn build_writes_an_executable_lingua_out() {
     let output = lingua(&dir, &["build", "hello.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let image = std::fs::read(dir.join("lingua-out")).unwrap();
-    assert_eq!(&image[..4], b"\x7fELF");
+    assert_eq!(&image[..4], MAGIC);
     assert!(!dir.join("lingua-out.tmp").exists());
     #[cfg(unix)]
     {
@@ -48,17 +69,7 @@ fn build_writes_an_executable_lingua_out() {
             .mode();
         assert_eq!(mode & 0o777, 0o755);
     }
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert_eq!(stderr(&output), "");
-    } else {
-        assert!(
-            stderr(&output).starts_with(
-                "note: ./lingua-out is a linux/amd64 executable; run it here with `docker run "
-            ),
-            "{}",
-            stderr(&output)
-        );
-    }
+    assert_eq!(stderr(&output), "", "the host can run it");
 }
 
 #[test]
@@ -93,7 +104,7 @@ fn no_main_is_l074() {
 }
 
 // A well-formed compile program: its `main` is checked, not linked
-const COMPILE: &str = "fn main() -> Nothing\n  writes build\n\n  build.submit(Job([\"main.lf\"], Debug, \"app\"))\n  return nothing\nend fn main\n";
+const COMPILE: &str = "fn main() -> Nothing\n  writes build\n\n  build.submit(Job([\"main.lf\"], Debug, Default, \"app\"))\n  return nothing\nend fn main\n";
 
 #[test]
 fn build_lf_is_not_linked() {
@@ -102,7 +113,7 @@ fn build_lf_is_not_linked() {
     std::fs::write(dir.join("main.lf"), HELLO).unwrap();
     let output = lingua(&dir, &["build", "."]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(&std::fs::read(dir.join("app")).unwrap()[..4], b"\x7fELF");
+    assert_eq!(&std::fs::read(dir.join("app")).unwrap()[..4], MAGIC);
     assert!(!dir.join("lingua-out").exists());
 }
 
@@ -137,8 +148,8 @@ fn compile_program(name: &str, body: &str) -> PathBuf {
 
 const EACH_PROFILE: &str = "  for profile in [Debug, Release]
     match profile
-      Debug -> build.submit(Job([\"main.lf\"], profile, \"out/debug\"))
-      Release -> build.submit(Job([\"main.lf\"], profile, \"out/release\"))
+      Debug -> build.submit(Job([\"main.lf\"], profile, Default, \"out/debug\"))
+      Release -> build.submit(Job([\"main.lf\"], profile, Default, \"out/release\"))
     end
   end
 ";
@@ -156,10 +167,13 @@ fn has_interp(path: &Path) -> bool {
 fn dynamic_writes_an_executable_that_names_the_dynamic_linker() {
     let dir = workdir("dynamic");
     std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
-    let output = lingua(&dir, &["build", "hello.lf"]);
+    let output = lingua(&dir, &["build", "--target", "linux/amd64", "hello.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!has_interp(&dir.join("lingua-out")), "static by default");
-    let output = lingua(&dir, &["build", "--dynamic", "hello.lf"]);
+    let output = lingua(
+        &dir,
+        &["build", "--target", "linux/amd64", "--dynamic", "hello.lf"],
+    );
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(has_interp(&dir.join("lingua-out")));
 }
@@ -167,7 +181,7 @@ fn dynamic_writes_an_executable_that_names_the_dynamic_linker() {
 #[test]
 fn dynamic_applies_to_every_job_a_compile_program_submits() {
     let dir = compile_program("compile_dynamic", EACH_PROFILE);
-    let output = lingua(&dir, &["build", "--dynamic"]);
+    let output = lingua(&dir, &["build", "--dynamic", "--target", "linux/amd64"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     for file in ["out/debug", "out/release"] {
         assert!(has_interp(&dir.join(file)), "{file}");
@@ -180,7 +194,7 @@ fn a_compile_program_writes_each_submitted_job() {
     let output = lingua(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     for file in ["out/debug", "out/release"] {
-        assert_eq!(&std::fs::read(dir.join(file)).unwrap()[..4], b"\x7fELF");
+        assert_eq!(&std::fs::read(dir.join(file)).unwrap()[..4], MAGIC);
     }
     assert!(!dir.join("lingua-out").exists());
 }
@@ -188,16 +202,13 @@ fn a_compile_program_writes_each_submitted_job() {
 #[test]
 fn a_compile_program_that_drops_a_cell_writes_one() {
     let body = EACH_PROFILE.replace(
-        "Release -> build.submit(Job([\"main.lf\"], profile, \"out/release\"))",
+        "Release -> build.submit(Job([\"main.lf\"], profile, Default, \"out/release\"))",
         "Release -> nothing",
     );
     let dir = compile_program("compile_drop_cell", &body);
     let output = lingua(&dir, &["build", "."]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        &std::fs::read(dir.join("out/debug")).unwrap()[..4],
-        b"\x7fELF"
-    );
+    assert_eq!(&std::fs::read(dir.join("out/debug")).unwrap()[..4], MAGIC);
     assert!(!dir.join("out/release").exists());
 }
 
@@ -257,7 +268,7 @@ fn a_file_beside_a_compile_program_builds_alone() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         &std::fs::read(dir.join("lingua-out-release")).unwrap()[..4],
-        b"\x7fELF"
+        MAGIC
     );
     assert!(!dir.join("out/debug").exists());
     assert!(!dir.join("out/release").exists());
@@ -267,7 +278,7 @@ fn a_file_beside_a_compile_program_builds_alone() {
 fn an_exception_in_the_compile_program_writes_nothing() {
     // The first job is submitted before the exception, and still is not built
     let body = "  for name in [\"debug\", \"release\"]
-    build.submit(Job([\"main.lf\"], Debug, \"out/debug\"))
+    build.submit(Job([\"main.lf\"], Debug, Default, \"out/debug\"))
     assert name == \"debug\", \"boom\"
   end
 ";
@@ -278,6 +289,14 @@ fn an_exception_in_the_compile_program_writes_nothing() {
     assert!(err.starts_with("L058: "), "{err}");
     assert!(!dir.join("out/debug").exists());
     assert!(!dir.join("out/release").exists());
+}
+
+// `args` is exit 2, with `message` first and the usage text after it
+fn assert_usage(dir: &Path, args: &[&str], message: &str) {
+    let output = lingua(dir, args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(stderr(&output).starts_with(message), "{}", stderr(&output));
+    assert!(stderr(&output).contains("usage: lingua"), "{args:?}");
 }
 
 #[test]
@@ -295,10 +314,6 @@ fn usage_errors_say_what_to_do() {
         (
             &["build", "--serve", "--dynamic"][..],
             "error: `--serve` does not take `--dynamic`; the submitted job names its link mode\n",
-        ),
-        (
-            &["build", "--target", "linux/arm64", "hello.lf"][..],
-            "error: unknown flag `--target` for build\n",
         ),
         (
             &["build", "a.lf", "b.lf"][..],
@@ -357,10 +372,51 @@ fn usage_errors_say_what_to_do() {
             "error: unknown flag `--dynamic` for lir\n",
         ),
     ] {
-        let output = lingua(&dir, args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(stderr(&output).starts_with(message), "{}", stderr(&output));
-        assert!(stderr(&output).contains("usage: lingua"), "{args:?}");
+        assert_usage(&dir, args, message);
+    }
+    assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
+fn target_usage_errors_list_the_targets() {
+    let dir = workdir("usage-target");
+    for (args, message) in [
+        (
+            &["build", "--target", "windows/amd64", "hello.lf"][..],
+            "error: `--target windows/amd64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &["build", "--target"][..],
+            "error: `--target` needs `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &[
+                "build",
+                "--target",
+                "linux/amd64",
+                "--target",
+                "linux/arm64",
+            ][..],
+            "error: `--target` was given twice; build one target at a time, or submit a job per target from `build.lf`\n",
+        ),
+        (
+            &["asm", "--target", "arm64", "hello.lf"][..],
+            "error: `--target arm64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &["asm", "--target", "linux/arm64"][..],
+            "error: asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`\n",
+        ),
+        (
+            &["check", "--target", "linux/arm64"][..],
+            "error: unknown flag `--target` for check\n",
+        ),
+        (
+            &["build", "--serve", "--target", "linux/arm64"][..],
+            "error: `--serve` does not take `--target`; the submitted job names its target\n",
+        ),
+    ] {
+        assert_usage(&dir, args, message);
     }
     assert!(!dir.join("lingua-out").exists());
 }
@@ -371,10 +427,7 @@ fn named_debug_profile_still_writes_lingua_out() {
     std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
     let output = lingua(&dir, &["build", "--profile", "debug", "hello.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        &std::fs::read(dir.join("lingua-out")).unwrap()[..4],
-        b"\x7fELF"
-    );
+    assert_eq!(&std::fs::read(dir.join("lingua-out")).unwrap()[..4], MAGIC);
     assert!(!dir.join("lingua-out-release").exists());
 }
 
@@ -385,22 +438,10 @@ fn release_alone_writes_lingua_out_release() {
     let output = lingua(&dir, &["build", "--profile", "release", "hello.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let image = std::fs::read(dir.join("lingua-out-release")).unwrap();
-    assert_eq!(&image[..4], b"\x7fELF");
+    assert_eq!(&image[..4], MAGIC);
     assert!(!dir.join("lingua-out").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert_eq!(stderr(&output), "");
-    } else {
-        let err = stderr(&output);
-        assert!(
-            err.contains("note: ./lingua-out-release is a linux/amd64"),
-            "{err}"
-        );
-        assert!(
-            !err.contains("note: ./lingua-out is a linux/amd64"),
-            "{err}"
-        );
-    }
+    assert_eq!(stderr(&output), "", "the host can run it");
 }
 
 #[test]
@@ -421,24 +462,15 @@ fn both_profiles_write_their_own_files() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let debug = std::fs::read(dir.join("lingua-out")).unwrap();
     let release = std::fs::read(dir.join("lingua-out-release")).unwrap();
-    assert_eq!(&debug[..4], b"\x7fELF");
-    assert_eq!(&release[..4], b"\x7fELF");
+    assert_eq!(&debug[..4], MAGIC);
+    assert_eq!(&release[..4], MAGIC);
     assert!(
         release.len() < debug.len(),
         "release links only what it reaches"
     );
     assert!(!dir.join("lingua-out.tmp").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert_eq!(stderr(&output), "");
-    } else {
-        let err = stderr(&output);
-        assert!(err.contains("note: ./lingua-out is a linux/amd64"), "{err}");
-        assert!(
-            err.contains("note: ./lingua-out-release is a linux/amd64"),
-            "{err}"
-        );
-    }
+    assert_eq!(stderr(&output), "", "the host can run it");
 }
 
 #[test]
@@ -482,6 +514,119 @@ fn stop_without_a_runner_says_how_to_start_one() {
         "{err}"
     );
     assert!(err.contains("lingua build --serve"), "{err}");
+}
+
+// `dir/hello.lf` built through the library, whose containers `tests/build_container.rs` and
+// `tests/build_hello.rs` parse back
+fn library_image(dir: &Path, target: &str, profile: Profile) -> Vec<u8> {
+    let program = check(&[dir.join("hello.lf")], &lingua::check::Options::default()).unwrap();
+    build_target(
+        &program,
+        Target::parse(target).unwrap(),
+        Link::Static,
+        profile,
+    )
+    .unwrap()
+}
+
+#[test]
+fn every_target_builds_from_this_host() {
+    let dir = workdir("targets");
+    std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
+    for target in TARGETS {
+        let output = lingua(&dir, &["build", "--target", target, "hello.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(
+            std::fs::read(dir.join("lingua-out")).unwrap()
+                == library_image(&dir, target, Profile::Debug),
+            "{target}"
+        );
+        let note = if target == host() {
+            String::new()
+        } else {
+            format!("note: ./lingua-out is a {target} executable; ")
+        };
+        let err = stderr(&output);
+        assert_eq!(err.is_empty(), note.is_empty(), "{err}");
+        assert!(err.starts_with(&note), "{err}");
+    }
+    let output = lingua(&dir, &["build", "hello.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        std::fs::read(dir.join("lingua-out")).unwrap()
+            == library_image(&dir, host(), Profile::Debug)
+    );
+}
+
+#[test]
+fn dynamic_changes_nothing_on_darwin() {
+    let dir = workdir("darwin-dynamic");
+    std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
+    let args = ["build", "--target", "darwin/arm64", "--dynamic", "hello.lf"];
+    let output = lingua(&dir, &args);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        std::fs::read(dir.join("lingua-out")).unwrap()
+            == library_image(&dir, "darwin/arm64", Profile::Debug)
+    );
+}
+
+#[test]
+fn asm_prints_the_target_architecture() {
+    let dir = workdir("asm-target");
+    std::fs::write(dir.join("hello.lf"), HELLO).unwrap();
+    let asm = |args: &[&str]| {
+        let output = lingua(&dir, args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let [amd64, arm64, darwin] =
+        TARGETS.map(|target| asm(&["asm", "--target", target, "hello.lf"]));
+    assert!(amd64.contains("MOVQ"), "{amd64}");
+    assert!(darwin.contains("MOVD"), "{darwin}");
+    assert!(!darwin.contains("MOVQ"), "{darwin}");
+    assert_eq!(arm64, darwin);
+    let default = asm(&["asm", "hello.lf"]);
+    assert_eq!(default, asm(&["asm", "hello.lf", "--target", host()]));
+}
+
+#[test]
+fn a_compile_program_submits_a_target_matrix() {
+    let body = "  build.submit(Job([\"hello.lf\"], Release, LinuxAmd64, \"out/linux-amd64\"))
+  build.submit(Job([\"hello.lf\"], Release, LinuxArm64, \"out/linux-arm64\"))
+  build.submit(Job([\"hello.lf\"], Release, DarwinArm64, \"out/darwin-arm64\"))
+  build.submit(Job([\"hello.lf\"], Release, Default, \"out/default\"))
+";
+    let dir = compile_program("compile_targets", body);
+    std::fs::rename(dir.join("main.lf"), dir.join("hello.lf")).unwrap();
+    // `--target` is what `Default` means; a job that names its target keeps it
+    for (args, default) in [
+        (&["build"][..], host()),
+        (&["build", "--target", "linux/arm64"][..], "linux/arm64"),
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        for (file, target) in [
+            ("out/linux-amd64", "linux/amd64"),
+            ("out/linux-arm64", "linux/arm64"),
+            ("out/darwin-arm64", "darwin/arm64"),
+            ("out/default", default),
+        ] {
+            assert!(
+                std::fs::read(dir.join(file)).unwrap()
+                    == library_image(&dir, target, Profile::Release),
+                "{args:?} {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn l077_explains() {
+    let output = lingua(&workdir("explain"), &["check", "--explain", "L077"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("L077: Stack overflow"), "{text}");
 }
 
 struct RemoveDir(PathBuf);
@@ -540,7 +685,20 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     let built = lingua(&dir, &["build", "hello.lf"]);
     assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
     let image = std::fs::read(dir.join("lingua-out")).unwrap();
-    assert_eq!(&image[..4], b"\x7fELF");
+    assert_eq!(&image[..4], MAGIC);
+
+    // The runner caches encoded functions, which must not cross architectures
+    for target in TARGETS {
+        let output = lingua(&dir, &["build", "--target", target, "hello.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(
+            std::fs::read(dir.join("lingua-out")).unwrap()
+                == library_image(&dir, target, Profile::Debug),
+            "{target}"
+        );
+    }
+    let host = lingua(&dir, &["build", "hello.lf"]);
+    assert_eq!(host.status.code(), Some(0), "{}", stderr(&host));
 
     std::fs::write(
         dir.join("count.lf"),
@@ -557,10 +715,7 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
 
     let again = lingua(&dir, &["build", "hello.lf"]);
     assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
-    assert_eq!(
-        &std::fs::read(dir.join("lingua-out")).unwrap()[..4],
-        b"\x7fELF"
-    );
+    assert_eq!(&std::fs::read(dir.join("lingua-out")).unwrap()[..4], MAGIC);
 
     let stopped = lingua(&dir, &["build", "--stop"]);
     assert_eq!(stopped.status.code(), Some(0), "{}", stderr(&stopped));
@@ -598,7 +753,10 @@ fn lir_and_asm_take_a_profile() {
             &[command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
         );
         assert_eq!(release.status.code(), Some(0), "{}", stderr(&release));
-        assert!(release.stdout.len() < debug.stdout.len(), "{command}");
+        assert_ne!(release.stdout, debug.stdout, "{command}");
+        // The heap watermark, which only release has
+        let text = String::from_utf8_lossy(&release.stdout);
+        assert!(text.contains("rt.heap_ptr"), "{command}");
         for (args, want) in [
             (
                 [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
@@ -659,7 +817,12 @@ fn stage_dumps_match_goldens() {
         .filter_map(|(source, (command, extension))| {
             let golden = source.with_extension(extension);
             let name = golden.file_name().unwrap().to_string_lossy().into_owned();
-            let output = lingua(root, &[command, source.to_str().unwrap()]);
+            let source = source.to_str().unwrap();
+            let output = if command == "asm" {
+                lingua(root, &[command, "--target", "linux/amd64", source])
+            } else {
+                lingua(root, &[command, source])
+            };
             if output.status.code() != Some(0) {
                 return Some(format!(
                     "{name}: lingua {command} failed:\n{}",

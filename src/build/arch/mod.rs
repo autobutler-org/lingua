@@ -37,8 +37,8 @@ impl Reloc {
     }
 }
 
-/// The architecture an ELF image is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The architecture an image is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Arch {
     Amd64,
     Arm64,

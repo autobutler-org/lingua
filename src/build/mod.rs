@@ -1,7 +1,7 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
 //! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF or Mach-O
-//! linker. The targets are linux/amd64 (what `lingua build` writes) and linux/arm64, each
-//! static or `--dynamic`, and darwin/arm64, which always links `libSystem`.
+//! linker. The targets are linux/amd64 and linux/arm64, each static or `--dynamic`, and
+//! darwin/arm64, which always links `libSystem`.
 
 pub mod arch;
 mod cache;
@@ -31,7 +31,7 @@ use crate::check::{self, Diagnostic};
 use crate::tir::TirProgram;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
-pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
+pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
 use link::{Objects, elf, macho};
 use lir::LirProgram;
 pub use runner::Runner;
@@ -88,25 +88,29 @@ pub fn lower_with(program: &TirProgram, profile: Profile) -> Result<LirProgram, 
     Ok(lowered)
 }
 
-/// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`]. This is what
-/// `lingua asm` prints.
+/// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`].
 ///
 /// # Errors
 /// As [`lower`].
 pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
-    select_with(program, Profile::Debug)
+    select_with(program, Profile::Debug, Arch::Amd64)
 }
 
-/// As [`select`], from [`lower_with`] `profile`.
+/// As [`select`], from [`lower_with`] `profile` for `arch`. This is what `lingua asm` prints.
 ///
 /// # Errors
 /// As [`lower`].
-pub fn select_with(program: &TirProgram, profile: Profile) -> Result<Vec<Vec<prog::Prog>>, Error> {
-    Ok(lower_with(program, profile)?
-        .functions
-        .iter()
-        .map(amd64::select)
-        .collect())
+pub fn select_with(
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<Vec<Vec<prog::Prog>>, Error> {
+    let select = match arch {
+        Arch::Amd64 => amd64::select,
+        Arch::Arm64 => arm64::select,
+    };
+    let lowered = lower_with(program, profile)?;
+    Ok(lowered.functions.iter().map(select).collect())
 }
 
 /// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
@@ -116,38 +120,40 @@ pub fn select_with(program: &TirProgram, profile: Profile) -> Result<Vec<Vec<pro
 /// As [`lower`], or `Error::Internal` for [`Stage::Check`], [`Stage::Program`], and
 /// [`Stage::Write`], which have no text view of a checked program.
 pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
-    view_with(stage, program, Profile::Debug)
+    view_with(stage, program, Profile::Debug, Arch::Amd64)
 }
 
-/// As [`view`], with the LIR and assembly of `profile`.
+/// As [`view`], with the LIR and assembly of `profile`, and the assembly for `arch`.
 ///
 /// # Errors
 /// As [`view`].
-pub fn view_with(stage: Stage, program: &TirProgram, profile: Profile) -> Result<String, Error> {
+pub fn view_with(
+    stage: Stage,
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<String, Error> {
     match stage {
         Stage::Tir => Ok(crate::tir::dump(program)),
         Stage::Lir => {
             let lowered = lower_with(program, profile)?;
             Ok(lir::dump(&lowered.functions, &lowered.sites) + &lir::dump_consts(&lowered.rodata))
         }
-        Stage::Asm => Ok(select_with(program, profile)?
-            .iter()
-            .map(|progs| amd64::dump(progs))
-            .collect::<Vec<_>>()
-            .join("\n")),
+        Stage::Asm => {
+            let dump = match arch {
+                Arch::Amd64 => amd64::dump,
+                Arch::Arm64 => arm64::dump,
+            };
+            Ok(select_with(program, profile, arch)?
+                .iter()
+                .map(|progs| dump(progs))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
         Stage::Check | Stage::Program | Stage::Write => Err(Error::Internal(format!(
             "{stage:?} has no view of a checked program"
         ))),
     }
-}
-
-/// An operating system and architecture the backend writes executables for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    LinuxAmd64,
-    LinuxArm64,
-    /// Always dynamic: a [`Link::Static`] build is the same image.
-    DarwinArm64,
 }
 
 /// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
@@ -157,12 +163,15 @@ pub enum Target {
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
 pub fn build_tir(program: &TirProgram, link: Link, profile: Profile) -> Result<Vec<u8>, Error> {
-    build_with(program, Target::LinuxAmd64, link, profile, encode)
+    build_target(program, Target::LinuxAmd64, link, profile)
 }
 
-/// One LIR function as linux/amd64 machine code.
-fn encode(function: &lir::LirFn) -> Result<Encoded, String> {
-    amd64::encode(&amd64::select(function))
+/// One LIR function as machine code.
+fn encode(arch: Arch, function: &lir::LirFn) -> Result<Encoded, String> {
+    match arch {
+        Arch::Amd64 => amd64::encode(&amd64::select(function)),
+        Arch::Arm64 => arm64::encode(&arm64::select(function)),
+    }
 }
 
 /// Builds a checked TIR program into an executable image for `target`, from any host.
@@ -175,14 +184,9 @@ pub fn build_target(
     link: Link,
     profile: Profile,
 ) -> Result<Vec<u8>, Error> {
-    match target {
-        Target::LinuxAmd64 => build_with(program, target, link, profile, encode),
-        Target::LinuxArm64 | Target::DarwinArm64 => {
-            build_with(program, target, link, profile, |function| {
-                arm64::encode(&arm64::select(function))
-            })
-        }
-    }
+    build_with(program, target, link, profile, |function| {
+        encode(target.arch(), function)
+    })
 }
 
 /// [`build_target`] with `encode` for the user and runtime functions, for the standing
@@ -201,8 +205,9 @@ fn build_with(
         imports,
     } = objects(program, target, link, profile, encode)?;
     match target {
-        Target::LinuxAmd64 => elf::link(Arch::Amd64, &functions, &rodata, &bss, &imports),
-        Target::LinuxArm64 => elf::link(Arch::Arm64, &functions, &rodata, &bss, &imports),
+        Target::LinuxAmd64 | Target::LinuxArm64 => {
+            elf::link(target.arch(), &functions, &rodata, &bss, &imports)
+        }
         Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
     }
     .map_err(Error::Internal)
@@ -353,11 +358,10 @@ mod tests {
                 &["_write", "__exit", "_mmap"],
             ),
         ] {
-            let objects = |profile| match target {
-                Target::LinuxAmd64 => objects(&program, target, link, profile, encode),
-                _ => objects(&program, target, link, profile, |function| {
-                    arm64::encode(&arm64::select(function))
-                }),
+            let objects = |profile| {
+                objects(&program, target, link, profile, |function| {
+                    encode(target.arch(), function)
+                })
             };
             let release = objects(Profile::Release).unwrap();
             let names: Vec<&str> = release.functions.iter().map(|f| f.name.as_str()).collect();

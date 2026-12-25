@@ -8,7 +8,7 @@
 | **Status** | Draft |
 | **Audience** | Engineers implementing `src/build` |
 
-This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. Changes this design still needs in `lingua1.md` are listed under [Proposed amendments to lingua1.md](#proposed-amendments-to-lingua1md) and are not in force until that document is edited.
+This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. The changes this design needed there are listed under [Amendments to lingua1.md](#amendments-to-lingua1md).
 
 ---
 
@@ -64,7 +64,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 
 **Uniform boxed values.** `Int`, `Bool`, and `Nothing` are immediate words. `Text`, `List`, products, and sums are pointers to heap or read-only blocks with fixed layouts. Nominal types have the representation of their base. Match lowering, field access, and equality each have one shape.
 
-**Bump allocation, never free.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
+**Bump allocation, never unmapped.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
 
 **The runtime is LIR built in Rust.** Go writes its runtime in Go plus per-architecture assembly. Lingua has no second source language for the runtime, and writing it in `lingua1` would need raw memory access the language does not have. The runtime is therefore Rust code that builds LIR functions, compiled through the same selection and encoding as user code. Only process entry, the system-call shims, and the fault stub are written per target as `Prog` lists.
 
@@ -132,6 +132,7 @@ LirFn {
   vregs: u32                    (* total, parameters included *)
   blocks: List<Block>           (* blocks[0] is the entry *)
   stack_site: Option<SiteId>    (* None for nosplit runtime functions *)
+  returns_scalar: bool          (* the result is never a heap pointer; not in the dump *)
 }
 
 Block { id: BlockId, insts: List<Inst>, term: Term }
@@ -254,7 +255,7 @@ Every value is one 8-byte word. Words are little-endian on every v1 target. Poin
 | `Int`, every integer subtype, integer nominal (`Cents`) | the `i64` | none |
 | `Bool` | `0` or `1` | none |
 | `Nothing` | `0` | none |
-| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, zero-padded to a multiple of 8 |
+| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, padded to a multiple of 8 (with zeros in rodata) |
 | `List<T>` | pointer | `+0 len: i64`, `+8 elem[0]`, `+16 elem[1]`, ... one word each |
 | product with fields `f0 .. fk-1` | pointer | `+8i` field `fi`, declaration order |
 | sum, including `Result` and `BoundsError` | pointer | `+0 tag: i64`, `+8 payload` (a word, or `0` for a zero-payload variant) |
@@ -283,7 +284,16 @@ rt.alloc(bytes):
   return p
 ```
 
-`mmap` returns zeroed memory, so allocated blocks start zeroed. Memory is never freed. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+`mmap` returns zeroed memory, but a release build reuses heap (below), so a block's contents are undefined until written, and the padding after a `Text`'s bytes may not be zero there. No routine reads either. No chunk is ever unmapped. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+
+**Watermark reset.** Release builds give back the heap of a call whose result cannot point into it (`src/build/opt/arena.rs`). Values are immutable and there are no mutable globals, so when a function returns `Int`, `Bool`, `Nothing`, or an integer subtype or nominal, nothing it allocated is reachable afterward. Such a function saves `heap_ptr` and `heap_end` in a new entry block, and all its returns share one epilogue:
+
+```text
+if heap_end == saved_end:
+  heap_ptr = saved_ptr
+```
+
+If `heap_end` changed, the call mapped a chunk and `saved_ptr` is into the old one, so nothing is reset. A self tail call jumps past the save. The pass skips a function that cannot reach `rt.alloc`, and one that ends any path in `TailCall`, which has no return of its own to reset at. `ponytail:` a call that maps a chunk every time still grows the heap; a list of chunks to rewind through is the upgrade.
 
 The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the same way fuel does not. Allocation failure is `fault L047: out of memory` with no span line, because an allocation site is not tracked. See [Open Questions](#open-questions).
 
@@ -330,7 +340,7 @@ arm64:  ADRP rt.stack_limit, X9
         BLO  stack_fault
 ```
 
-`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is a new code; see [Proposed amendments](#proposed-amendments-to-lingua1md). Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
+`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is in the `lingua1.md` catalog. Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
 
 `ponytail:` fixed 64 MiB stack, so very deep recursion that is not a tail call faults with `L077` where Go would grow the stack; segmented or copied stacks are the upgrade and need a stack map, which v1 does not have.
 
@@ -778,7 +788,7 @@ lingua lir [--profile debug|release] PATH
 lingua asm [--target OS/ARCH] [--profile debug|release] PATH
 ```
 
-`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
+`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program), each for its own target. The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
 
 A standing runner (`lingua build --serve`) keeps parsed modules, check results, and encoded functions in memory between jobs. One-shot builds do not. Each entry is under a hash of its inputs, never a modification time:
 
@@ -786,13 +796,15 @@ A standing runner (`lingua build --serve`) keeps parsed modules, check results, 
 |---|---|
 | parsed module | file bytes, module key |
 | check result, diagnostics included | source root, `--offline`, `lingua.toml`, the requested modules, and the source and `provided/` file of each module in the import closure; the same for `build.lf` |
-| encoded function | its LIR, profile |
+| encoded function | its LIR, architecture, profile |
+
+The runner's messages start with a protocol version, and each job names its target. A runner refuses jobs of another version without reading them, and the client says to stop the runner and start it again. A stop message has the same bytes after the version in every protocol, so any `lingua` can stop a runner of protocol 3 or later.
 
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
-`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata while lowering and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does neither. The optimizer repeats these passes until nothing changes, up to three times, so `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata while lowering and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does neither. The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
@@ -897,11 +909,11 @@ src/sha256.rs             SHA-256
 
 ---
 
-## Proposed amendments to lingua1.md
+## Amendments to lingua1.md
 
-The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are still proposals and are not in force until `lingua1.md` is edited.
+The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are in force there.
 
-1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
+1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. A compile program's `Job` has a `target`. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
 2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per run, not counting tail calls, and reports that as `L047`, the implementation-limit code.
 3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
 4. **`lingua lir FILE` and `lingua asm [--target OS/ARCH] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.

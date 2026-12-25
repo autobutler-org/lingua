@@ -74,6 +74,9 @@ pub struct LirFn {
     pub blocks: Vec<Block>,
     /// The `L077` site of the prologue's stack check; `None` for nosplit runtime functions.
     pub stack_site: Option<SiteId>,
+    /// The result is an unboxed word, never a heap pointer, so nothing the function allocates
+    /// outlives a call. Only TIR lowering sets it; `opt::arena` reads it. Not in the dump.
+    pub returns_scalar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -414,6 +417,7 @@ impl FnBuilder {
                 })
                 .collect(),
             stack_site: self.stack_site,
+            returns_scalar: false,
         }
     }
 }
@@ -651,6 +655,7 @@ b3:
                 },
             ],
             stack_site: Some(0),
+            returns_scalar: false,
         };
         let report = |kind| Report {
             kind,
