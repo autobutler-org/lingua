@@ -34,6 +34,11 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  probe [--budget N] [--seed S] [--fn NAME] [PATH ...]
+                      check, then call each `pure` function with values at the edges of its
+                      parameter types and random ones; print each fault or exception with an
+                      example that reproduces it, and exit 1 if there is one. An `Err` value
+                      is not a finding
   lsp [--stdio] [--live]
                       serve an editor over stdin and stdout (Language Server Protocol 3.17):
                       diagnostics, hover, definition, quick fixes, and formatting, from the
@@ -46,7 +51,7 @@ commands:
   tir PATH            print the typed IR of PATH as an S-expression
   lir [--profile debug|release] PATH
                       print the LIR that `build` lowers PATH to; the default profile is debug
-  asm [--target OS/ARCH] [--profile debug|release] PATH
+  asm [--target TARGET] [--profile debug|release] PATH
                       print the instructions that `build` selects for PATH; the target defaults
                       to this host, or linux/amd64 when this host is not a supported target
 
@@ -54,10 +59,16 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, pack, build, and run:
+flags for check, expand, pack, probe, build, and run:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
+
+flags for probe:
+  --budget N          call each function at most N times; the default is 256
+  --seed S            draw other random values; the default is 0, and the same seed prints
+                      the same report
+  --fn NAME           probe only the function NAME
 
 flags for run:
   --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
@@ -67,11 +78,12 @@ flags for run:
                       calls, tail calls, bytes allocated, and peak live heap, most fuel first
 
 flags for build:
-  --target OS/ARCH    build for linux/amd64, linux/arm64, or darwin/arm64, from any host;
-                      the default is this host
+  --target TARGET     build for linux/amd64, linux/arm64, darwin/arm64, or wasm32, from any
+                      host; the default is this host. wasm32 writes a WebAssembly module to
+                      ./lingua-out.wasm (release: ./lingua-out-release.wasm)
   --dynamic           on linux, link the system C library (libc.so.6) instead of making raw
                       system calls; the default is a static executable. darwin/arm64 always
-                      links libSystem, so this changes nothing there
+                      links libSystem, so this changes nothing there, nor for wasm32
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.
                       Name each once. Omit the flag for one debug job at ./lingua-out.
@@ -165,6 +177,7 @@ fn main() -> ExitCode {
             }
             pack(&rest, focus, callers)
         }
+        ["probe", rest @ ..] => probe(rest),
         ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, flags| {
             build_paths(&paths, &options, &flags)
@@ -199,6 +212,55 @@ fn pack(args: &[&str], focus: Option<&str>, callers: bool) -> ExitCode {
             Err(err) => build_error(err.into()),
         }
     })
+}
+
+fn probe(args: &[&str]) -> ExitCode {
+    let mut config = lingua::probe::Config::default();
+    // `--budget`, `--seed`, and `--fn` are probe's own; the rest are the shared flags
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "--budget" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) if n > 0 => config.budget = n,
+                _ => {
+                    return usage_error(
+                        "`--budget` needs a positive number of calls, e.g. `lingua probe --budget 1000 order.lf`",
+                    );
+                }
+            },
+            "--seed" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) => config.seed = n,
+                _ => {
+                    return usage_error(
+                        "`--seed` needs a whole number that is not negative, e.g. `lingua probe --seed 7 order.lf`",
+                    );
+                }
+            },
+            "--fn" => match args.next() {
+                Some(name) if !name.starts_with('-') => config.focus = Some((*name).to_owned()),
+                _ => {
+                    return usage_error(
+                        "--fn needs a function name, e.g. `lingua probe --fn order_total order.lf`",
+                    );
+                }
+            },
+            "--source-root" => rest.extend([Some(arg), args.next().copied()].into_iter().flatten()),
+            other => rest.push(other),
+        }
+    }
+    with_flags(
+        "probe",
+        &rest,
+        false,
+        |paths, options, _| match lingua::probe::probe(&paths, &options, &config) {
+            Ok((report, findings)) => {
+                print!("{report}");
+                ExitCode::from(u8::from(findings > 0))
+            }
+            Err(err) => build_error(err.into()),
+        },
+    )
 }
 
 fn usage_error(message: &str) -> ExitCode {
@@ -648,7 +710,7 @@ fn build_paths(paths: &[PathBuf], options: &Options, flags: &BuildFlags) -> Exit
                         paths.to_vec(),
                         options.clone(),
                         *profile,
-                        profile.output_name(),
+                        target.output_name(*profile),
                     )
                 })
                 .collect()
@@ -702,7 +764,11 @@ fn report_outcomes(outputs: &[(PathBuf, Target)], outcomes: Vec<build::Outcome>)
             build::Outcome::Wrote(path) => {
                 if Target::host() != Some(*target) {
                     let (shown, target) = (shown_output(&path), target.as_str());
-                    if target.starts_with("linux/") {
+                    if target == "wasm32" {
+                        eprintln!(
+                            "note: {shown} is a wasm32 module; run it with a host that supplies `env.log`, `env.fault`, and `env.clock_now` and calls its `main`, such as `node wasm/run.mjs {shown}` with wasm/run.mjs from the lingua repository"
+                        );
+                    } else if target.starts_with("linux/") {
                         eprintln!(
                             "note: {shown} is a {target} executable; run it here with `docker run --rm --platform {target} -v \"$PWD\":/w -w /w debian:bookworm-slim {shown}`"
                         );

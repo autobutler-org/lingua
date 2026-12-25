@@ -194,7 +194,7 @@ Formatter input is the parse tree before splice. It does not need types. A file 
 | Parse | `lingua parse FILE` | `.ast` | One S-expression for the untyped AST of the file, in the form below. Spans are omitted. |
 | Typed IR | `lingua tir PATH` | `.tir` | One S-expression for the checked link set, in the form below. Spans are omitted. |
 | LIR | `lingua lir PATH` | `.lir` | The lowered functions of the link set and their fault sites. Not lossless, and there is no reader. The form is in [build.md](build.md#lir-dump). |
-| Assembly | `lingua asm [--target OS/ARCH] PATH` | `.<arch>.asm` | The instructions selected for each user function, in Go assembler syntax. Not lossless, and there is no reader. The form is in [build.md](build.md#prog). |
+| Assembly | `lingua asm [--target TARGET] PATH` | `.<arch>.asm` | The instructions selected for each user function, in Go assembler syntax. Not lossless, and there is no reader. The form is in [build.md](build.md#prog). |
 
 The `.ast` form:
 
@@ -302,6 +302,7 @@ type Target
   LinuxAmd64
   LinuxArm64
   DarwinArm64
+  Wasm32
 end type Target
 
 type Job
@@ -323,7 +324,7 @@ They are ordinary declarations of that file. Declaring `Profile`, `Target`, `Job
 
 **Entry.** The compile program's entry is `fn main() -> Nothing` with `writes build`. It may have zero examples, like any `main`. `build.lf` with no `main` is `L074`. A parameter, `Process` included, is `L075`, and so is a return type other than `Nothing`. Any effect other than `writes build` is `L025`. A second `main` in `build.lf` is a duplicate declaration, `L017`. `lingua check` of the source root checks `build.lf` and applies these rules. `check` of a file does not read it.
 
-**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile` for its `target`, written to its `output`. `Default` is the `--target` flag, or the host without one. `LinuxAmd64`, `LinuxArm64`, and `DarwinArm64` are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, whatever the flag says. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
+**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile` for its `target`, written to its `output`. `Default` is the `--target` flag, or the host without one. `LinuxAmd64`, `LinuxArm64`, `DarwinArm64`, and `Wasm32` are `linux/amd64`, `linux/arm64`, `darwin/arm64`, and `wasm32`, whatever the flag says. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
 
 A program that records no job is `L078`, and so are two jobs whose `output` texts are equal. Either builds nothing and points at `main`.
 
@@ -352,7 +353,7 @@ fn main() -> Nothing
 end fn main
 ```
 
-A cross-build matrix names each job's target. This one builds one file for every target, from any host:
+A cross-build matrix names each job's target. This one builds one file for every native target, from any host:
 
 ```lingua
 fn main() -> Nothing
@@ -2400,8 +2401,8 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, `build`, `run`, and `
 | Exit | When |
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. `lingua run` exits as the program would: 0 when `main` returns, 1 on an exception or fault. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
-| 1 | One or more Lingua diagnostics, `fmt --check` would change a file, or a mutant survived `check --mutate`. |
-| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--target` that is not supported or is given twice, no `--target` on a host that is not a supported target, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, a target, `--dynamic`, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
+| 1 | One or more Lingua diagnostics, `fmt --check` would change a file, a mutant survived `check --mutate`, or `probe` has a finding. |
+| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--target` that is not supported or is given twice, no `--target` on a host that is not a supported target, a `--fuel` or `--budget` that is not a positive integer, a `--seed` that is not a non-negative integer, a `probe --fn` that names no probed function, a `check --fn` that names no function to mutate or comes without `--mutate`, `--mutate` with `--format json`, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, a target, `--dynamic`, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
 lingua --version
@@ -2409,15 +2410,16 @@ lingua lex FILE
 lingua parse FILE
 lingua tir PATH
 lingua lir PATH
-lingua asm [--target OS/ARCH] PATH
+lingua asm [--target TARGET] PATH
 lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [--profile-examples] [PATH ...]
 lingua check --mutate [--fn NAME] [--source-root PATH] [--refresh | --offline] [--profile-examples] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
 lingua expand [--source-root PATH] [--refresh | --offline] [PATH ...]
+lingua probe [--source-root PATH] [--refresh | --offline] [--budget N] [--seed S] [--fn NAME] [PATH ...]
 lingua lsp [--stdio] [--live]
-lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
 lingua build --serve [--source-root PATH]
 lingua build --stop [--source-root PATH]
 lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PATH] [-- ARGS...]
@@ -2425,7 +2427,7 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PA
 
 `--version` prints `lingua1` and nothing else.
 
-`--target` is `linux/amd64`, `linux/arm64`, or `darwin/arm64`. `build` writes an executable for any of them from any host, with no tool or SDK from the target. The default is the host. On a host that is not one of the three, `build` without `--target` is exit 2 and `asm` prints `linux/amd64`. Any other value is exit 2, and the message lists the three. There is no `--static` flag: `lingua build --static` is exit 2, because static is already the default on Linux and darwin binaries always link `libSystem`. With a [compile program](#compile-program), `--target` applies to each job whose target is `Default`.
+`--target` is `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`. `build` writes an executable for any of the first three from any host, with no tool or SDK from the target. `wasm32` writes a WebAssembly module to `./lingua-out.wasm`, or `./lingua-out-release.wasm` under `--profile release`; the host that loads it prints its logs and reports (`build.md`, wasm32). The default is the host. On a host that is not one of the first three, `build` without `--target` is exit 2 and `asm` prints `linux/amd64`. Any other value is exit 2, and the message lists the four. There is no `--static` flag: `lingua build --static` is exit 2, because static is already the default on Linux and darwin binaries always link `libSystem`. With a [compile program](#compile-program), `--target` applies to each job whose target is `Default`.
 
 `tir`, `lir`, and `asm` check and link `PATH` as `build` does, print one stage, and write nothing. A failed check is exit 1 with its diagnostics.
 
@@ -2441,7 +2443,9 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PA
 
 `run --trace` prints a table to stderr after everything else, a fault report included. It has a row per function that ran, most fuel first and then by name: its fuel, its calls, its tail calls (not counted as calls), the bytes it allocated, and the most live bytes in the heap while it was the running function. Fuel and allocated bytes leave out what the functions it called used, so the fuel column adds up to the whole run. The line above the table has the totals.
 
-`check`, `expand`, `pack`, the check inside `build`, and the check inside `run` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
+`probe` checks like `check`, and a failed check is its diagnostics and exit 1. It then calls each `pure` function of the requested modules on the interpreter, with an example's fuel and heap, and prints a report to stdout. `main` and functions that take or return a comptime-only type are not probed. The arguments come from the parameter types: integers at and beside 0 and both ends of the range, a few short texts, lists of up to two items, records from their fields' values, and every variant of a sum. A type that contains itself is entered at most three times. Calls with random values follow. `--budget` caps the calls per function (default 256), and the same `--seed` (default 0) prints the same bytes. A fault (`L040`, `L042`, `L046`, `L047`, `L076`) or an exception (`L057`) is a finding, reported once per place it happens (`L042` and `L047` once per function); an `Err` is a value and is not. Each finding has its report and an `example` block with simplified inputs, which fails the same way when pasted into the function. Its `->` value is a placeholder. When the inputs need a constructor the module does not import, the import is printed above the block. Any finding is exit 1.
+
+`check`, `expand`, `pack`, `probe`, the check inside `build`, and the check inside `run` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
 
 `lsp` serves one editor over stdin and stdout with the Language Server Protocol 3.17 (`Content-Length` frames, JSON-RPC 2.0, full document sync, UTF-16 positions). Server logs go to stderr. It checks the open `.lf` files of each source root with their import closures, as `check` does, but reads every open buffer in place of its file, so diagnostics and example failures follow unsaved text. It publishes diagnostics for every file in the closure and answers `textDocument/hover`, `textDocument/definition`, `textDocument/codeAction` (the `edits` of `--format json`), and `textDocument/formatting`. Its cache policy differs from `check`: a declaration absent from `provided/` is evaluated only when its effect is `pure`, one with a provider effect is `L071`, and nothing is written. `--live` uses the default policy instead, so an effect may run on each edit and `provided/` is written. `--stdio` is accepted and changes nothing. Exit is 0 for `exit` after `shutdown`, and 1 for `exit` or a closed stdin without it.
 

@@ -383,11 +383,11 @@ fn target_usage_errors_list_the_targets() {
     for (args, message) in [
         (
             &["build", "--target", "windows/amd64", "hello.lf"][..],
-            "error: `--target windows/amd64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+            "error: `--target windows/amd64` is not a supported target; use `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`\n",
         ),
         (
             &["build", "--target"][..],
-            "error: `--target` needs `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+            "error: `--target` needs `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`\n",
         ),
         (
             &[
@@ -401,7 +401,7 @@ fn target_usage_errors_list_the_targets() {
         ),
         (
             &["asm", "--target", "arm64", "hello.lf"][..],
-            "error: `--target arm64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+            "error: `--target arm64` is not a supported target; use `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`\n",
         ),
         (
             &["asm", "--target", "linux/arm64"][..],

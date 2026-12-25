@@ -43,6 +43,7 @@ use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 
 pub use catalog::explain;
 pub use pack::pack;
+pub(crate) use pack::sees;
 pub use package::{Cache, Options, is_module_key, resolve};
 pub(crate) use package::{Loaded, Parse, parse_module};
 pub use query::{Analysis, analyze};

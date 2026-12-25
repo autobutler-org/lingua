@@ -778,6 +778,54 @@ pub(crate) fn passes(
         })
 }
 
+/// Why a probed call stopped.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub code: &'static str,
+    /// The report `lingua run` would print.
+    pub report: String,
+}
+
+impl Failure {
+    /// Whether both are one finding: the same report, or the same limit, which stops
+    /// different inputs at different places.
+    pub fn same(&self, other: &Failure) -> bool {
+        self.code == other.code
+            && (matches!(self.code, "L042" | "L047") || self.report == other.report)
+    }
+}
+
+/// Runs one call at a time for `lingua probe`, each with an example's fuel and heap.
+pub(crate) struct Sandbox<'a>(Machine<'a>);
+
+impl<'a> Sandbox<'a> {
+    pub fn new(symbols: &'a [Symbol], modules: &'a [TirModule]) -> Self {
+        Sandbox(Machine::new(symbols, modules, &HashSet::new()))
+    }
+
+    /// Calls `f`; `None` when it returns, whatever the value.
+    pub fn call(&mut self, f: SymbolId, args: Vec<Value>) -> Option<Failure> {
+        let machine = &mut self.0;
+        machine.reset(FUEL);
+        let stop = machine.call(f, args).err()?;
+        if let Stop::Exception { message, at } = &stop {
+            let file = machine.files[at.module];
+            return Some(Failure {
+                code: "L057",
+                report: crate::report::exception(message, file.path, file.source, at.span),
+            });
+        }
+        let (module, span) = machine
+            .function(f)
+            .map_or((0, NOWHERE), |(m, f)| (m, f.span));
+        let d = machine.stopped("probe", At { module, span }, stop);
+        Some(Failure {
+            code: d.code,
+            report: d.to_string(),
+        })
+    }
+}
+
 /// Why a comptime root has no value.
 pub(crate) enum Unfolded {
     /// It called a function it was not given; check that one and fold again.
