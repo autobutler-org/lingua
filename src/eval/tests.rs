@@ -334,6 +334,133 @@ end fn grow
     );
 }
 
+// 400 lists of 256 KiB, 100 MiB in all
+const CHURN: &str = "fn churn(n: Int) -> Int
+  pure
+  example \"discards every list\"
+    n: 400
+    -> 32768
+  end
+
+  var xs: List<Int> = [1]
+  for i in 0 until 14
+    set xs = join(left: xs, right: xs)
+  end
+  var last: List<Int> = []
+  for i in 0 until n
+    set last = join(left: xs, right: xs)
+  end
+  return length(last)
+end fn churn
+";
+
+#[test]
+fn discarded_lists_do_not_count_toward_the_heap() {
+    assert_eq!(summaries(CHURN), [""; 0]);
+
+    let source = format!(
+        "{CHURN}
+fn main() -> Nothing
+  pure
+
+  log(\"{{churn(400)}}\")
+  return nothing
+end fn main
+"
+    );
+    let program = crate::check::link_source("m", &source).expect("the program checks");
+    let config = super::RunConfig {
+        trace: true,
+        ..run_config(&[])
+    };
+    let (text, exit) = super::run(&program, &config);
+    assert_eq!(exit, 0, "{text}");
+    let row = text.lines().find(|l| l.ends_with(" m.churn")).unwrap();
+    let cells: Vec<usize> = row
+        .split_whitespace()
+        .filter_map(|cell| cell.parse().ok())
+        .collect();
+    let [_, _, _, alloc, peak] = cells[..] else {
+        panic!("{row}");
+    };
+    assert!(alloc > 80 << 20, "{text}");
+    assert!(peak < 1 << 20, "{text}");
+}
+
+#[test]
+fn retained_lists_count_toward_the_heap() {
+    let source = CHURN
+        .replace("var last: List<Int>", "var last: List<List<Int>>")
+        .replace(
+            "set last = join(left: xs, right: xs)",
+            "set last = join(left: last, right: [join(left: xs, right: xs)])",
+        );
+    assert_eq!(
+        summaries(&source),
+        ["L047: example \"discards every list\" exceeded the 64 MiB heap limit"]
+    );
+}
+
+#[test]
+fn the_last_reference_releases_what_it_was_charged() {
+    let source = "type Tree
+  Leaf(Text)
+  Node(List<Tree>)
+end type Tree
+
+type Pair
+  left: Tree
+  right: Tree
+end type Pair
+
+fn build(n: Int) -> Pair
+  pure
+  example \"one\"
+    n: 1
+    -> Pair(left: Node([Leaf(\"n is 1\"), Leaf(\"n is 1\")]), right: Leaf(\"n is 1\"))
+  end
+
+  let leaf = Leaf(\"n is {n}\")
+  return Pair(left: Node([leaf, leaf]), right: leaf)
+end fn build
+
+fn main() -> Nothing
+  pure
+
+  log(\"{length([build(1), build(2)])}\")
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    let mut machine = super::Machine::new(
+        &program.symbols,
+        &program.modules,
+        &std::collections::HashSet::new(),
+    );
+    let id = |name: &str| {
+        let i = program.symbols.iter().position(|s| s.name == name);
+        super::SymbolId::try_from(i.unwrap()).unwrap()
+    };
+    let pair = machine
+        .call(id("build"), vec![super::Value::Int(1)])
+        .unwrap();
+    // The text \"n is 1\", `Leaf`, the list of two, `Node`, and the record
+    assert_eq!(machine.live(), 16 + 16 + 24 + 16 + 16);
+    let copy = pair.clone();
+    assert_eq!(machine.live(), 88);
+    drop(pair);
+    assert_eq!(machine.live(), 88);
+    // A value that outlives its run releases that run's bytes, not the next one's
+    machine.reset(super::FUEL);
+    let second = machine
+        .call(id("build"), vec![super::Value::Int(1)])
+        .unwrap();
+    drop(copy);
+    assert_eq!(machine.live(), 88);
+    drop(second);
+    assert_eq!(machine.live(), 0);
+}
+
 #[test]
 fn clock_scripts_pop_in_order_and_run_out_with_l041() {
     let source = "fn stamped(customer: Text) -> Int
@@ -955,6 +1082,7 @@ fn run_config(argv: &[&str]) -> super::RunConfig {
         fuel: None,
         live_clock: true,
         stream_logs: false,
+        trace: false,
     }
 }
 

@@ -1381,7 +1381,7 @@ L043: example "two cups" expected 1000 got 500
 | `log` (discarded) | `primitive` other than allowlisted `money.percent` |
 | Pop the script | `http_get` or `fs.read` (those are const and provider effects, not example effects) |
 
-Fuel per example, and per comptime root or provider execution, is **100_000** steps. One step is one TIR expression node evaluated, one statement entered, or one loop back-edge. A primitive call costs one step, not a step per digit. Exceeding fuel is `L042` for that root. Heap per root is **64 MiB** (`L047`). These limits exist because `while`-assignment does not prove termination: `set next = More(cursor)` on every iteration typechecks and must not hang the compiler. The same cap stops a comptime loop.
+Fuel per example, and per comptime root or provider execution, is **100_000** steps. One step is one TIR expression node evaluated, one statement entered, or one loop back-edge. A primitive call costs one step, not a step per digit. Exceeding fuel is `L042` for that root. Heap per root is **64 MiB** of live values (`L047`): a value counts from its allocation until nothing refers to it, so a loop may allocate more in total. A `TypeExpr` counts to the end of its root. These limits exist because `while`-assignment does not prove termination: `set next = More(cursor)` on every iteration typechecks and must not hang the compiler. The same cap stops a comptime loop.
 
 All examples run even if an earlier example in the same function fails, provided typecheck succeeded. Order is source order. The runner is deterministic.
 
@@ -2370,7 +2370,7 @@ lingua --version
 lingua lex FILE
 lingua parse FILE
 lingua tir PATH
-lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [PATH ...]
+lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [--profile-examples] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
@@ -2379,16 +2379,20 @@ lingua lsp [--stdio] [--live]
 lingua build [--source-root PATH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
 lingua build --serve [--source-root PATH]
 lingua build --stop [--source-root PATH]
-lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]
+lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PATH] [-- ARGS...]
 ```
 
 `--version` prints `lingua1` and nothing else.
 
 `check --format json` prints the diagnostics to stdout as one JSON array, `[]` when clean, with the same exit codes as text. Each object has `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (`start_line`, `start_col`, `end_line`, `end_col`, or `null`), `help` (or `null`), and `edits`. Lines and columns are 1-based and an end column is exclusive. An edit is `path`, the same four positions, `replacement`, and `title`; an empty range inserts. Edits are given only for unambiguous fixes: `L079` inserts the import on line 1, `L031` on a closed type inserts an arm skeleton (`Variant(_) -> ...`) per missing variant before the `match`'s `end`, and `L032` replaces the `_` arm with a copy for each missing variant. The default, `--format text`, is the report above on stderr.
 
+`check --profile-examples` prints one more table to stderr after the report, in either format: the ten examples and comptime roots that used the most fuel, each with its steps, its share of the 100_000 limit, and its place. A root that ran out is 100%. The exit code does not change.
+
 `PATH` defaults to `.` for `check`, `fmt`, `expand`, and `build`. The source-root rule in [Module and file model](#module-and-file-model) decides the root: the upward `lingua.toml` walk, or `--source-root`. A directory argument is legal only when it is that root, and then it means every `*.lf` file directly in the root, in lexicographic path order. It does not recurse, and it does not treat `provided/` as modules. A path outside that root is `L016`. `fmt` rewrites `.lf` files in place unless `--check`. `pack` writes the prompt to stdout and never writes the source `.lf` file. It does write the provider cache when it runs an effect.
 
 `run` checks and links `PATH` exactly as `build` does, including examples and `L072`, `L074`, and `L075`, then runs `main` on the TIR interpreter on the host, whatever its OS and architecture. It writes no `./lingua-out`. Everything after the first `--` is passed through as `Process.args`, even arguments that start with `-`; `Process.program` is `PATH` as given, or `.`. The interpreter fills the other `Process` fields from the host: `os` and `arch` as Rust names them (`"macos"`, `"aarch64"`), the process id, thread `Thread(1, "main")`, and the available parallelism. `log` writes its line to stderr as it runs, and `clock.now()` reads the host's Unix seconds, so `run` behaves like the built binary. Without `--fuel` there is no step cap. `--fuel N` stops `main` after `N` steps with `fault L042` and exit 1. An exception or a fault (`L040`, `L046`, `L047`, `L076`) prints the same report the built binary prints and exits 1.
+
+`run --trace` prints a table to stderr after everything else, a fault report included. It has a row per function that ran, most fuel first and then by name: its fuel, its calls, its tail calls (not counted as calls), the bytes it allocated, and the most live bytes in the heap while it was the running function. Fuel and allocated bytes leave out what the functions it called used, so the fuel column adds up to the whole run. The line above the table has the totals.
 
 `check`, `expand`, `pack`, the check inside `build`, and the check inside `run` share one cache policy. Default: reuse a declaration already present in `{source_root}/provided/<module>.lf`; otherwise run the effect and write that declaration. `--offline` runs no provider effect and emits one `L071` per generated declaration that is absent, including a `pure` generative type. `--refresh` runs the effects again and replaces the cache. `--refresh` and `--offline` together are exit 2. `check` does not rewrite source `.lf` files.
 

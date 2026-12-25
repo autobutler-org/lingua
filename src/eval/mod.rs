@@ -12,13 +12,17 @@
 //! nominal id never decides an equality the checker has not already decided.
 
 mod compile;
+mod profile;
 #[cfg(test)]
 mod tests;
 mod vm;
 
+use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::PoisonError;
 
 use crate::ast::Span;
 use crate::check::Diagnostic;
@@ -26,6 +30,7 @@ use crate::tir::{
     ExampleKind, Symbol, SymbolId, TirExample, TirExpect, TirExpr, TirFn, TirModule, TirStmt, Type,
     prelude,
 };
+pub use profile::{Costs, RootCost, examples_table};
 use vm::Machine;
 
 /// Each product's field names and types, in declaration order.
@@ -33,10 +38,8 @@ pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
 
 /// Steps per example: one per expression evaluated, statement entered, or loop back-edge.
 const FUEL: u64 = 100_000;
-/// Bytes per example, counted as the native heap would allocate them (docs/build.md, Value
-/// representation) and never freed, like that bump heap.
-// ponytail: cumulative allocation, not live bytes, so a loop that rebuilds a big list can hit
-// `L047` while holding little; count live bytes (drop of `Rc`s) if a real example trips it.
+/// Live bytes per example, sized as the native heap would allocate them (docs/build.md, Value
+/// representation). A block counts until its last reference drops, unlike in that bump heap.
 const HEAP: usize = 64 << 20;
 /// Nested user calls per example, reported as `L047`. A tail call replaces its caller, so it
 /// does not nest.
@@ -46,7 +49,7 @@ const DEPTH: usize = 10_000;
 #[derive(Debug, Clone)]
 pub(crate) enum Value {
     Int(i64),
-    Text(Rc<str>),
+    Text(Text),
     Bool(bool),
     Nothing,
     List(Items),
@@ -62,29 +65,82 @@ pub(crate) enum Value {
     Expr(Ast),
 }
 
+/// Bytes counted against one run's live heap until this drops. It holds that run's counter,
+/// so a value that outlives its run does not touch the next one's.
+#[derive(Debug)]
+struct Charge {
+    bytes: usize,
+    live: Rc<Cell<usize>>,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.live.set(self.live.get().saturating_sub(self.bytes));
+    }
+}
+
+/// What a value's references share. `charge` is `None` for a constant or a value from
+/// outside the run, which allocate nothing.
+#[derive(Debug)]
+struct Block<T> {
+    data: T,
+    #[allow(dead_code, reason = "held for its `Drop`")]
+    charge: Option<Charge>,
+}
+
+/// A text, shared.
+#[derive(Debug, Clone)]
+pub(crate) struct Text(Rc<Block<String>>);
+
+impl Text {
+    fn new(data: String, charge: Option<Charge>) -> Self {
+        Text(Rc::new(Block { data, charge }))
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0.data
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Text::new(text.to_owned(), None)
+    }
+}
+
 /// A value's children, shared. A recursive type can nest as deep as the heap allows, so
 /// dropping a value, comparing two, rendering one ([`render`]), and finding where two
 /// differ ([`diff_values`]) loop instead of recursing.
 #[derive(Debug, Clone)]
-pub(crate) struct Items(Rc<[Value]>);
+pub(crate) struct Items(Rc<Block<Vec<Value>>>);
 
 impl std::ops::Deref for Items {
     type Target = [Value];
     fn deref(&self) -> &[Value] {
-        &self.0
+        &self.0.data
     }
 }
 
 impl FromIterator<Value> for Items {
     fn from_iter<I: IntoIterator<Item = Value>>(items: I) -> Self {
-        Items(items.into_iter().collect())
+        Items::new(items.into_iter().collect(), None)
     }
 }
 
 impl Items {
+    fn new(data: Vec<Value>, charge: Option<Charge>) -> Self {
+        Items(Rc::new(Block { data, charge }))
+    }
+
     // Moves the children only this holds, and that have children, to `out`
     fn unlink(&mut self, out: &mut Vec<Items>) {
-        for child in Rc::get_mut(&mut self.0).unwrap_or_default() {
+        let Some(block) = Rc::get_mut(&mut self.0) else {
+            return;
+        };
+        for child in &mut block.data {
             if !child.children().is_empty()
                 && let Value::List(items) | Value::Record(_, items) | Value::Variant(_, Some(items)) =
                     std::mem::replace(child, Value::Nothing)
@@ -121,7 +177,7 @@ impl PartialEq for Value {
         loop {
             let same = match (a, b) {
                 (Value::Int(a), Value::Int(b)) => a == b,
-                (Value::Text(a), Value::Text(b)) => a == b,
+                (Value::Text(a), Value::Text(b)) => **a == **b,
                 (Value::Bool(a), Value::Bool(b)) => a == b,
                 (Value::Nothing, Value::Nothing) => true,
                 (Value::List(a), Value::List(b)) => a.len() == b.len(),
@@ -406,6 +462,23 @@ fn arrow_span(source: &str, ex: &TirExample) -> Span {
 }
 
 impl<'a> Machine<'a> {
+    // Records in `costs` what the root `name` at `at` used of its `FUEL`
+    fn record(&self, costs: Option<&Costs>, at: At, name: String) {
+        let Some(costs) = costs else {
+            return;
+        };
+        costs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RootCost {
+                fuel: Reverse(FUEL - self.fuel),
+                path: self.files[at.module].path.to_owned(),
+                line: at.span.start.line,
+                column: at.span.start.column,
+                name,
+            });
+    }
+
     fn render(&self, v: &Value) -> String {
         render(self.symbols, v)
     }
@@ -636,12 +709,14 @@ impl<'a> Machine<'a> {
 /// Runs every function example in the modules `runnable` accepts, in link order and then
 /// source order, then their package examples the same way, and returns a diagnostic for each
 /// one that fails. The functions in `skip` and every example that reaches one do not run.
+/// What each example used is recorded in `costs`.
 pub(crate) fn run_examples(
     symbols: &[Symbol],
     modules: &[TirModule],
     skip: &HashSet<SymbolId>,
     fields: &Fields,
     runnable: &dyn Fn(&TirModule) -> bool,
+    costs: Option<&Costs>,
 ) -> Vec<Diagnostic> {
     let mut machine = Machine::new(symbols, modules, skip);
     let run: Vec<(usize, &TirModule)> = modules
@@ -655,6 +730,12 @@ pub(crate) fn run_examples(
             for ex in &f.examples {
                 if ex.kind == ExampleKind::Function {
                     out.extend(machine.example(m, f, ex, fields));
+                    let at = At {
+                        module: m,
+                        span: ex.span,
+                    };
+                    let name = &symbols[f.id as usize].name;
+                    machine.record(costs, at, format!("{name} example \"{}\"", ex.label));
                 }
             }
         }
@@ -662,6 +743,11 @@ pub(crate) fn run_examples(
     for &(m, module) in &run {
         for ex in &module.examples {
             out.extend(machine.package_example(m, ex));
+            let at = At {
+                module: m,
+                span: ex.span,
+            };
+            machine.record(costs, at, format!("package example \"{}\"", ex.label));
         }
     }
     out
@@ -705,12 +791,14 @@ pub(crate) fn fold(
         Root::Expr(e) => (machine.eval(m, &[], Some(e)), e.span),
         Root::Body(stmts, span) => (machine.eval(m, stmts, None), span),
     };
+    let at = At { module: m, span };
+    // The caller folds a root that is missing a function again
+    if !matches!(ran, Err(Stop::Missing(_))) {
+        machine.record(loaded.costs.as_ref(), at, what.to_owned());
+    }
     ran.map_err(|stop| match stop {
         Stop::Missing(id) => Unfolded::Missing(id),
-        stop => {
-            let at = At { module: m, span };
-            Unfolded::Failed(Box::new(machine.comptime_failed(what, at, stop)))
-        }
+        stop => Unfolded::Failed(Box::new(machine.comptime_failed(what, at, stop))),
     })
 }
 
@@ -761,6 +849,7 @@ pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<St
         fuel: Some(fuel),
         live_clock: false,
         stream_logs: false,
+        trace: false,
     };
     let help = "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap";
     Some(interpret_main(program, &config, help).0)
@@ -779,11 +868,13 @@ pub struct RunConfig {
     pub live_clock: bool,
     /// `log` writes each line to stderr as it runs.
     pub stream_logs: bool,
+    /// Adds a table of what each function used after everything else.
+    pub trace: bool,
 }
 
 /// Runs a linked program's `main` on the interpreter as `config` says, passing a `Process`
 /// built from the host when `main` takes one. Returns the stderr text not already streamed
-/// (the buffered logs, then the exception or fault report) and the exit status: 0 when
+/// (the buffered logs, then the exception or fault report, then the trace) and the exit status: 0 when
 /// `main` returns, 1 on an exception or fault.
 #[must_use]
 pub fn run(program: &crate::tir::TirProgram, config: &RunConfig) -> (String, u8) {
@@ -855,6 +946,7 @@ fn interpret_main(
     };
     let fuel = config.fuel.unwrap_or(u64::MAX);
     machine.reset(fuel);
+    machine.trace(config.trace);
     let result = machine.call(f.id, args);
     let exit = u8::from(result.is_err());
     let module = |at: At| &program.modules[at.module];
@@ -882,5 +974,5 @@ fn interpret_main(
         Err(stop) => format!("{stop:?}\n"),
     };
     let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
-    (logs + &tail, exit)
+    (logs + &tail + &machine.trace_table(), exit)
 }

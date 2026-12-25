@@ -22,6 +22,8 @@ pub struct Options {
     /// Texts read in place of the files at these canonical paths: an editor's unsaved
     /// buffers. A path here need not be on disk.
     pub overlay: HashMap<PathBuf, String>,
+    /// `--profile-examples`: records the fuel each example and comptime root used.
+    pub costs: Option<crate::eval::Costs>,
 }
 
 impl Options {
@@ -92,6 +94,8 @@ pub struct Loaded {
     pub diagnostics: Vec<Diagnostic>,
     // Whether the check ran a provider or read a file; see `Loaded::live`
     live: AtomicBool,
+    /// See [`Options::costs`].
+    pub costs: Option<crate::eval::Costs>,
 }
 
 impl Loaded {
@@ -583,6 +587,7 @@ pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Loaded
         requested,
         diagnostics,
         live: AtomicBool::new(false),
+        costs: options.costs.clone(),
     })
 }
 
@@ -629,6 +634,7 @@ pub(super) fn load_compile_program(
         requested: vec![COMPILE_PROGRAM.to_owned()],
         diagnostics,
         live: AtomicBool::new(false),
+        costs: options.costs.clone(),
     }))
 }
 
@@ -681,6 +687,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
         requested: vec![key.to_owned()],
         diagnostics,
         live: AtomicBool::new(false),
+        costs: None,
     }
 }
 
