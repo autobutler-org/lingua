@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Diagnostic, Error};
-use crate::ast::{Module, Span};
+use crate::ast::{Effect, Module, Span};
 use crate::lex::Location;
 use crate::parse::{self, parse_source};
 use crate::provider::{self, FsFail};
@@ -19,6 +19,22 @@ pub struct Options {
     /// `--source-root`: overrides the upward `lingua.toml` walk.
     pub source_root: Option<PathBuf>,
     pub cache: Cache,
+    /// Texts read in place of the files at these canonical paths: an editor's unsaved
+    /// buffers. A path here need not be on disk.
+    pub overlay: HashMap<PathBuf, String>,
+}
+
+impl Options {
+    fn read(&self, path: &Path) -> Vec<u8> {
+        match self.overlay.get(path) {
+            Some(text) => text.clone().into_bytes(),
+            None => std::fs::read(path).unwrap_or_default(),
+        }
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.overlay.contains_key(path) || path.is_file()
+    }
 }
 
 /// The provider cache policy (docs/lingua1.md, Compilation pipeline, Provider cache flags).
@@ -31,6 +47,25 @@ pub enum Cache {
     Refresh,
     /// `--offline`: run no provider effect; a missing declaration is `L071`.
     Offline,
+    /// `lingua lsp`: a missing declaration is evaluated when its effect is `pure` and is
+    /// `L071` otherwise, and the cache is never written.
+    Editor,
+}
+
+impl Cache {
+    /// What refuses to expand a declaration with `effect` that the cache lacks, as `L071`
+    /// names it; `None` when it runs.
+    pub(super) fn refuses(self, effect: &Effect) -> Option<&'static str> {
+        match self {
+            Cache::Offline => Some("--offline"),
+            Cache::Editor if *effect != Effect::Pure => Some("lingua lsp"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn writes(self) -> bool {
+        matches!(self, Cache::Default | Cache::Refresh)
+    }
 }
 
 /// One module file.
@@ -93,7 +128,7 @@ impl Loaded {
             .collect();
         (
             &self.root,
-            self.cache == Cache::Offline,
+            matches!(self.cache, Cache::Offline | Cache::Editor).then_some(self.cache as u8),
             &self.toml,
             sources,
             &self.requested,
@@ -140,7 +175,7 @@ fn start_dir(path: &Path) -> PathBuf {
     }
 }
 
-fn root_for(path: &Path) -> PathBuf {
+pub(super) fn root_for(path: &Path) -> PathBuf {
     let start = start_dir(path);
     start
         .ancestors()
@@ -267,6 +302,14 @@ fn compile_prelude() -> Vec<crate::ast::Decl> {
         .decls
 }
 
+/// The text that declares `name` in module `key` when that is the compile prelude, which is in
+/// no file.
+pub(super) fn compile_prelude_of(key: &str, name: &str) -> Option<&'static str> {
+    let declares = key == COMPILE_PROGRAM
+        && ["Profile", "Debug", "Release", "Job", COMPILE_PROGRAM].contains(&name);
+    declares.then_some(COMPILE_PRELUDE)
+}
+
 /// How [`load`] parses a file, from its bytes and module key: [`parse_module`], or a cache of it.
 pub type Parse<'a> = &'a dyn Fn(&[u8], &str) -> Result<Arc<Module>, Vec<parse::Diagnostic>>;
 
@@ -284,6 +327,7 @@ pub fn parse_module(bytes: &[u8], key: &str) -> Result<Arc<Module>, Vec<parse::D
 
 struct Loader<'a> {
     parse: Parse<'a>,
+    options: &'a Options,
     root: PathBuf,
     sources: Vec<Source>,
     index: HashMap<String, usize>,
@@ -300,7 +344,7 @@ impl Loader<'_> {
             return i;
         }
         let path = format!("{key}.lf");
-        let bytes = std::fs::read(self.root.join(&path)).unwrap_or_default();
+        let bytes = self.options.read(&self.root.join(&path));
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let module = match (self.parse)(&bytes, key) {
             Ok(module) => Some(module),
@@ -354,7 +398,10 @@ impl Loader<'_> {
                 ))
             } else if target == key {
                 Some(format!("module `{key}` imports itself"))
-            } else if !self.root.join(format!("{target}.lf")).is_file() {
+            } else if !self
+                .options
+                .is_file(&self.root.join(format!("{target}.lf")))
+            {
                 Some(format!(
                     "module `{target}` not found: no `{target}.lf` in the source root"
                 ))
@@ -403,6 +450,18 @@ pub fn resolve(
     paths: &[PathBuf],
     source_root: Option<&Path>,
 ) -> Result<(PathBuf, Vec<Requested>, Vec<Diagnostic>), Error> {
+    let options = Options {
+        source_root: source_root.map(Path::to_path_buf),
+        ..Options::default()
+    };
+    resolve_with(paths, &options)
+}
+
+// [`resolve`], where a file may be only in the overlay
+fn resolve_with(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<(PathBuf, Vec<Requested>, Vec<Diagnostic>), Error> {
     let paths: Vec<PathBuf> = if paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -410,9 +469,15 @@ pub fn resolve(
     };
     let canon: Vec<PathBuf> = paths
         .iter()
-        .map(|p| canonical(p))
+        .map(|p| {
+            if options.overlay.contains_key(p) {
+                Ok(p.clone())
+            } else {
+                canonical(p)
+            }
+        })
         .collect::<Result<_, _>>()?;
-    let root = if let Some(root) = source_root {
+    let root = if let Some(root) = &options.source_root {
         canonical(root)?
     } else {
         let roots: Vec<PathBuf> = canon.iter().map(|p| root_for(p)).collect();
@@ -453,7 +518,7 @@ pub fn resolve(
                 .help(COMPILE_PROGRAM_HELP),
             );
             continue;
-        } else if path.is_file()
+        } else if options.is_file(path)
             && path.extension().is_some_and(|e| e == "lf")
             && path.parent() == Some(root.as_path())
         {
@@ -484,12 +549,13 @@ pub fn resolve(
 /// # Errors
 /// A usage error: a path that does not exist, or paths that imply different roots.
 pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Loaded, Error> {
-    let (root, requested, mut diagnostics) = resolve(paths, options.source_root.as_deref())?;
+    let (root, requested, mut diagnostics) = resolve_with(paths, options)?;
     let toml = std::fs::read_to_string(root.join("lingua.toml")).unwrap_or_default();
     diagnostics.splice(0..0, check_toml(&toml));
     let requested: Vec<String> = requested.into_iter().map(|(_, key)| key).collect();
     let mut loader = Loader {
         parse,
+        options,
         root: root.clone(),
         sources: Vec::new(),
         index: HashMap::new(),
@@ -530,14 +596,15 @@ pub(super) fn load_compile_program(
     options: &Options,
     parse: Parse,
 ) -> Result<Option<Loaded>, Error> {
-    let (root, _, _) = resolve(paths, options.source_root.as_deref())?;
+    let (root, _, _) = resolve_with(paths, options)?;
     let names_root =
         paths.is_empty() || paths.iter().any(|p| canonical(p).is_ok_and(|p| p == root));
-    if !names_root || !root.join(format!("{COMPILE_PROGRAM}.lf")).is_file() {
+    if !names_root || !options.is_file(&root.join(format!("{COMPILE_PROGRAM}.lf"))) {
         return Ok(None);
     }
     let mut loader = Loader {
         parse,
+        options,
         root: root.clone(),
         sources: Vec::new(),
         index: HashMap::new(),

@@ -27,6 +27,11 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  lsp [--stdio] [--live]
+                      serve an editor over stdin and stdout (Language Server Protocol 3.17):
+                      diagnostics, hover, definition, quick fixes, and formatting, from the
+                      unsaved buffers. It writes nothing; `--live` runs provider effects and
+                      writes `provided/`, as `check` does
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
@@ -166,6 +171,7 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => {
             with_flags("build", rest, true, |paths, options, profiles, link| {
                 build_paths(&paths, &options, &profiles, link)
@@ -180,6 +186,16 @@ fn main() -> ExitCode {
         ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
+    }
+}
+
+fn lsp(args: &[&str]) -> ExitCode {
+    let known = |arg: &&&str| matches!(**arg, "--stdio" | "--live");
+    match args.iter().find(|arg| !known(arg)) {
+        Some(other) => usage_error(&format!(
+            "lsp takes only `--stdio` and `--live`, not `{other}`; the editor opens the files"
+        )),
+        None => lingua::lsp::run(args.contains(&"--live")),
     }
 }
 

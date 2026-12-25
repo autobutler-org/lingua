@@ -3,6 +3,7 @@
 //! `pattern.rs`.
 
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
+use super::query::Refers;
 use super::types::{self, comptime_only, contains};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
@@ -82,6 +83,15 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::WhileIs { span, .. }
         | Stmt::Provide { span, .. }
         | Stmt::ExprStmt { span, .. } => *span,
+    }
+}
+
+// `word` where it ends `span`: the field of `base.field`
+fn last_word(span: Span, word: &str) -> Span {
+    let column = span.end.column.saturating_sub(word.chars().count());
+    Span {
+        start: Location { column, ..span.end },
+        end: span.end,
     }
 }
 
@@ -256,6 +266,8 @@ impl Checker<'_> {
         if let Some(scope) = cx.scopes.last_mut() {
             scope.push((name.to_owned(), id));
         }
+        let ty = self.sym_ty(id);
+        self.note(cx.m, span, &ty, Some(Refers::Symbol(id)));
         id
     }
 
@@ -380,6 +392,7 @@ impl Checker<'_> {
             }
             seen.push(&bind.name);
             if let Some(i) = sig.params.iter().position(|(n, _)| *n == bind.name) {
+                self.note(m, span, &sig.params[i].1, Some(Refers::Symbol(sig.ids[i])));
                 match self.check(&mut cx, &bind.value, &sig.params[i].1) {
                     Some(e) => inputs.push((sig.ids[i], e)),
                     None => ok = false,
@@ -624,6 +637,7 @@ impl Checker<'_> {
                         return (None, false);
                     }
                 };
+                self.note(m, name_span, &self.sym_ty(id), Some(Refers::Symbol(id)));
                 if self.is_poisoned(id) {
                     let _ = self.synth(cx, value);
                     return (None, false);
@@ -883,7 +897,10 @@ impl Checker<'_> {
                 None
             }
         }
-        .filter(|id| !self.is_poisoned(*id));
+        .filter(|id| {
+            self.note(m, name_span, &self.sym_ty(*id), Some(Refers::Symbol(*id)));
+            !self.is_poisoned(*id)
+        });
         let ty = id.map(|id| self.sym_ty(id));
         let variants = ty.as_ref().and_then(|t| self.sum_variants(t));
         if let (Some(t), None) = (&ty, &variants) {
@@ -1146,8 +1163,14 @@ impl Checker<'_> {
     // ---- expressions
 
     /// `check(e, T)`.
-    #[allow(clippy::too_many_lines)]
     pub(super) fn check(&mut self, cx: &mut FnCx, e: &Expr, t: &Type) -> Option<TirExpr> {
+        let out = self.check_expr(cx, e, t)?;
+        self.note(cx.m, e.span(), &out.ty, None);
+        Some(out)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn check_expr(&mut self, cx: &mut FnCx, e: &Expr, t: &Type) -> Option<TirExpr> {
         if let Some((id, call)) = self.macro_call(cx, e) {
             return self.splice_expr(cx, e, id, call, Some(t));
         }
@@ -1367,8 +1390,14 @@ impl Checker<'_> {
     }
 
     /// `synth(e)`.
-    #[allow(clippy::too_many_lines)]
     pub(super) fn synth(&mut self, cx: &mut FnCx, e: &Expr) -> Option<TirExpr> {
+        let out = self.synth_expr(cx, e)?;
+        self.note(cx.m, e.span(), &out.ty, None);
+        Some(out)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn synth_expr(&mut self, cx: &mut FnCx, e: &Expr) -> Option<TirExpr> {
         let m = cx.m;
         if let Some((id, call)) = self.macro_call(cx, e) {
             return self.splice_expr(cx, e, id, call, None);
@@ -1528,6 +1557,7 @@ impl Checker<'_> {
         let m = cx.m;
         match self.resolve_name(cx, name) {
             Some(Binding::Local(id)) => {
+                self.note(m, span, &self.sym_ty(id), Some(Refers::Symbol(id)));
                 if self.is_poisoned(id) {
                     return None;
                 }
@@ -1767,6 +1797,8 @@ impl Checker<'_> {
         for arg in args {
             let i = if let Some(n) = &arg.name {
                 if let Some(i) = names.iter().position(|p| p == n) {
+                    let at = word_at(arg.span, n.chars().count());
+                    self.note(cx.m, at, &params[i].1, None);
                     i
                 } else {
                     self.report_help(
@@ -1944,6 +1976,10 @@ impl Checker<'_> {
             && let Expr::Name(rspan, r) = base.as_ref()
             && let Some(Binding::Resource(rid)) = self.resolve_name(cx, r)
         {
+            if let Some(&id) = self.resource_ops.get(&rid) {
+                let at = last_word(callee.span(), op);
+                self.note(m, at, &self.sym_ty(id), Some(Refers::Symbol(id)));
+            }
             return self.resource_call(cx, span, *rspan, rid, r, op, args);
         }
         let Expr::Name(nspan, name) = callee else {
@@ -2330,6 +2366,8 @@ impl Checker<'_> {
             return None;
         };
         let ty = fields[index].1.clone();
+        let at = last_word(span, field);
+        self.note(cx.m, at, &ty, Some(Refers::Field(id, field.to_owned())));
         Some(tx(
             ty,
             span,
