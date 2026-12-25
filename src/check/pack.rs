@@ -3,12 +3,13 @@
 //! generative types are expanded under the same cache policy as `check`, but it does not run
 //! examples and does not need the file itself to typecheck.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use super::body::effect_text;
+use super::splice::Splice;
 use super::types::show;
 use super::{Checked, Error, Options, decl, finish, package};
 use crate::ast::{Decl, Module, Span, Stmt, TypeExpr, print, quote};
@@ -25,6 +26,7 @@ use crate::tir::{SymbolKind, TirExpr, TirKind, Type};
 /// # Errors
 /// A usage error: no file or several, a directory, a path that does not exist, or a `focus`
 /// that `FILE` does not declare.
+#[allow(clippy::too_many_lines)]
 pub fn pack(
     paths: &[PathBuf],
     options: &Options,
@@ -87,17 +89,23 @@ pub fn pack(
         .filter_map(|i| loaded.index(&i.path))
         .collect();
     let is_target = |path: &str| targets.iter().any(|&t| loaded.sources[t].path == path);
+    let is_cache = |path: &str| {
+        let mut keys = targets.iter().map(|&t| &loaded.sources[t].key);
+        keys.any(|key| provider::cache_name(key) == path)
+    };
 
     // What stops an import resolving: the loader's report on this file (`L016`, `L015`, a
     // parse error) or on a module it imports, an unknown export (`L010`), and an imported
-    // module's `--offline` miss (`L071`)
+    // module's `--offline` miss (`L071`) or corrupt cache file
     let diagnostics = finish(
         loaded
             .diagnostics
             .iter()
             .filter(|d| d.path == own || is_target(&d.path))
             .chain(more.iter().filter(|d| {
-                (d.code == "L010" && d.path == own) || (d.code == "L071" && is_target(&d.path))
+                (d.code == "L010" && d.path == own)
+                    || (d.code == "L071" && is_target(&d.path))
+                    || is_cache(&d.path)
             }))
             .cloned()
             .collect(),
@@ -436,6 +444,8 @@ fn entry(
             effect,
             ..
         } if n == name => {
+            // A bound broken over lines stays in the comment
+            let ty = |t: &TypeExpr| ty(t).replace('\n', "\n# ");
             let params: Vec<String> = params
                 .iter()
                 .map(|p| format!("{}: {}", p.name, ty(&p.ty)))
@@ -514,16 +524,47 @@ fn entry(
 /// and each folded comptime root (a const initializer, a `comptime` operand, a bound) is its
 /// value as a literal; an untyped binding gets its type. A root whose value has no literal
 /// (`Type`, `Expr`), or whose literal or type names what `m` does not import (qualified paths
-/// are not lingua1), prints as written.
-// ponytail: a splice inside spliced code has the outer call site as its span, so it prints
-// as its unspliced call; key splices by more than the span if nested macros need the view.
-pub(super) fn residue(checked: &Checked, m: usize, module: &Module) -> String {
+/// are not lingua1), prints as written. A splice that names what `m` does not import adds the
+/// import, or prints as its call when `m`'s source `text` uses that name for something else.
+pub(super) fn residue(checked: &Checked, m: usize, module: &Module, text: &str) -> String {
+    let words: HashSet<String> = lex_source(text.as_bytes())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| match t.kind {
+            TokenKind::Identifier(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let mut printed: Vec<&Splice> = Vec::new();
+    // Each added import: the name and its module
+    let mut added: Vec<(&str, &str)> = Vec::new();
+    // Every name those bind, and the module it comes from
+    let mut bound: HashMap<&str, &str> = HashMap::new();
+    for splice in checked.spliced.iter().filter(|s| s.module == m) {
+        let Some(imports) = &splice.imports else {
+            continue;
+        };
+        let clear = imports.iter().all(|i| {
+            i.binds.iter().all(|n| {
+                !words.contains(n) && bound.get(n.as_str()).is_none_or(|from| *from == i.from)
+            })
+        });
+        if !clear {
+            continue;
+        }
+        printed.push(splice);
+        for i in imports {
+            bound.extend(i.binds.iter().map(|n| (n.as_str(), i.from.as_str())));
+            if !added.contains(&(&i.name, &i.from)) {
+                added.push((&i.name, &i.from));
+            }
+        }
+    }
     let spliced = |span: Span| {
-        checked
-            .spliced
+        printed
             .iter()
-            .find(|(sm, site, _)| *sm == m && *site == span)
-            .map(|(.., body)| body)
+            .find(|s| s.call.span() == span)
+            .map(|s| &s.body)
     };
     let folded = |span: Span| {
         let (.., e) = checked
@@ -542,6 +583,9 @@ pub(super) fn residue(checked: &Checked, m: usize, module: &Module) -> String {
     };
     let imports = module.imports.iter().fold(String::new(), |out, i| {
         format!("{out}import {} from \"{}\"\n", i.names.join(", "), i.path)
+    });
+    let imports = added.iter().fold(imports, |out, (name, from)| {
+        format!("{out}import {name} from \"{from}\"\n")
     });
     let decls: Vec<String> = module
         .decls

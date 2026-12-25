@@ -8,6 +8,8 @@
 //! - `name\u{2}` is a binder the quote introduces; each splice makes it `name\u{2}N`, fresh.
 //! - `\u{3}I` is the `I`th `unquote` hole of a template.
 
+use std::collections::{HashMap, HashSet};
+
 use super::{Arg, Arm, ArmBody, Expr, Pattern, QuoteBody, Span, Stmt, TextPart, TypeExpr};
 
 /// Marks a free name qualified with its module index.
@@ -32,6 +34,9 @@ pub trait VisitMut {
     fn name(&mut self, _name: &mut String, _span: Span) {}
     /// A name a statement or a pattern binds. A bare pattern ident may still be a variant.
     fn binder(&mut self, _name: &mut String, _span: Span, _pattern: bool) {}
+    /// A lexical scope opens, for the binders walked until its [`VisitMut::exit`].
+    fn enter(&mut self) {}
+    fn exit(&mut self) {}
     /// An `unquote` in a type outside `type(...)`, whose operand the walk skips.
     fn stray_unquote(&mut self, _span: Span) {}
 }
@@ -111,9 +116,13 @@ pub fn stmt_mut(v: &mut impl VisitMut, s: &mut Stmt) {
             otherwise,
         } => {
             expr_mut(v, cond);
+            v.enter();
             stmts_mut(v, then);
+            v.exit();
             if let Some(o) = otherwise {
+                v.enter();
                 stmts_mut(v, o);
+                v.exit();
             }
             v.span(span);
         }
@@ -124,8 +133,10 @@ pub fn stmt_mut(v: &mut impl VisitMut, s: &mut Stmt) {
             body,
         } => {
             expr_mut(v, iter);
+            v.enter();
             v.binder(name, *span, false);
             stmts_mut(v, body);
+            v.exit();
             v.span(span);
         }
         Stmt::ForRange {
@@ -137,8 +148,10 @@ pub fn stmt_mut(v: &mut impl VisitMut, s: &mut Stmt) {
         } => {
             expr_mut(v, low);
             expr_mut(v, high);
+            v.enter();
             v.binder(name, *span, false);
             stmts_mut(v, body);
+            v.exit();
             v.span(span);
         }
         Stmt::WhileIs {
@@ -148,8 +161,10 @@ pub fn stmt_mut(v: &mut impl VisitMut, s: &mut Stmt) {
             body,
         } => {
             v.name(name, *span);
+            v.enter();
             pattern_mut(v, pattern);
             stmts_mut(v, body);
+            v.exit();
             v.span(span);
         }
         Stmt::Provide { span, init, .. } => {
@@ -228,11 +243,13 @@ pub fn expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
                 body,
             } in arms
             {
+                v.enter();
                 pattern_mut(v, pattern);
                 match body {
                     ArmBody::ExprArm(e) => expr_mut(v, e),
                     ArmBody::StmtArm(stmts) => stmts_mut(v, stmts),
                 }
+                v.exit();
                 v.span(span);
             }
             v.span(span);
@@ -370,8 +387,8 @@ pub fn fill(template: &mut QuoteBody, values: &[&QuoteBody]) -> Result<(), NotAN
                     self.bad = true;
                     true
                 }
-                // Another quote's holes are its own
-                None => matches!(e, Expr::Quote(..)),
+                // An `unquote` that is no hole belongs to a quote in the template
+                None => false,
             }
         }
     }
@@ -417,20 +434,96 @@ pub fn freshen(body: &mut QuoteBody, n: usize, site: Span) {
     body_mut(&mut Fresh { n, site }, body);
 }
 
-/// `text` with the hygiene marks spelled as source: a qualified name loses its module and
-/// a fresh binder `t\u{2}7` reads `t_7`.
-// ponytail: so printed source re-parses, but a macro-module name the caller does not import
-// does not resolve there, and `t_7` could meet a user's `t_7`; print a qualified spelling if
-// expand output needs to check as well as parse.
+/// Puts each splice's tree in place of its call in `body`, itself a splice: a macro call in a
+/// template or in an argument. Equal calls take their splices in order, so each keeps its own
+/// fresh binders. A splice used this way, and any repeat of it from a call checked twice, is
+/// `None` afterwards.
+pub fn nest(body: &mut QuoteBody, splices: &mut [Option<(Expr, QuoteBody)>]) {
+    struct Nest<'s> {
+        splices: &'s mut [Option<(Expr, QuoteBody)>],
+        used: Vec<Expr>,
+    }
+    impl Nest<'_> {
+        fn take(&mut self, call: &Expr) -> Option<QuoteBody> {
+            let slot = self
+                .splices
+                .iter_mut()
+                .find(|s| s.as_ref().is_some_and(|(c, _)| c == call))?;
+            let (call, tree) = slot.take()?;
+            self.used.push(call);
+            Some(tree)
+        }
+    }
+    impl VisitMut for Nest<'_> {
+        fn stmt(&mut self, s: &mut Stmt) -> bool {
+            if let Stmt::ExprStmt { expr, .. } = s
+                && let Some(QuoteBody::QuotedStmt(tree)) = self.take(expr)
+            {
+                *s = *tree;
+                return true;
+            }
+            false
+        }
+        fn expr(&mut self, e: &mut Expr) -> bool {
+            // A call in a nested quote is part of that quote's tree
+            if matches!(e, Expr::Quote(..)) {
+                return true;
+            }
+            if let Some(QuoteBody::QuotedExpr(tree)) = self.take(e) {
+                *e = *tree;
+                return true;
+            }
+            false
+        }
+    }
+    let mut v = Nest {
+        splices,
+        used: Vec::new(),
+    };
+    body_mut(&mut v, body);
+    let used = v.used;
+    for slot in splices {
+        if slot.as_ref().is_some_and(|(call, _)| used.contains(call)) {
+            *slot = None;
+        }
+    }
+}
+
+/// `text` with the hygiene marks spelled as source: a qualified name loses its module, and a
+/// fresh binder `t\u{2}7` reads `t_7`, with more `_` until no other word in `text` is spelled
+/// so.
 #[must_use]
 pub fn clean(text: &str) -> String {
+    let in_word = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+    let mut taken: HashSet<String> = text
+        .split(|c| !in_word(&c))
+        .map(ToOwned::to_owned)
+        .collect();
+    let mut fresh: HashMap<String, String> = HashMap::new();
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        match c {
-            QUALIFIED => while chars.next_if(char::is_ascii_digit).is_some() {},
-            BINDER => out.push('_'),
-            c => out.push(c),
+        if c == QUALIFIED {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+        } else if in_word(&c) {
+            let mut word = String::from(c);
+            while let Some(c) = chars.next_if(|c| in_word(c) || *c == BINDER) {
+                word.push(c);
+            }
+            if word.contains(BINDER) {
+                let spelled = fresh.entry(word).or_insert_with_key(|word| {
+                    let mut spelled = word.replace(BINDER, "_");
+                    while !taken.insert(spelled.clone()) {
+                        spelled.push('_');
+                    }
+                    spelled
+                });
+                out.push_str(spelled);
+            } else {
+                out.push_str(&word);
+            }
+        } else {
+            out.push(c);
         }
     }
     out

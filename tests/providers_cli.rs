@@ -280,6 +280,103 @@ fn check_writes_the_cache_and_reuses_it_without_running_the_body() {
 }
 
 #[test]
+fn a_bound_broken_over_lines_round_trips_through_the_cache() {
+    let dir = workdir("multiline", &["orders.lf"]);
+    let broken = "type OrderRow\n  id: Int at least max(\n    a: 1,\n    b: 2,\n  )\n  lines: List<Int in 1 through max(\n    a: 3,\n    b: 4,\n  )>\nend type OrderRow\n";
+    std::fs::create_dir_all(dir.join("provided")).unwrap();
+    std::fs::write(dir.join("provided/orders.lf"), broken).unwrap();
+    for args in [
+        &["expand", "orders.lf"][..],
+        &["expand", "--offline", "orders.lf"],
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), broken, "{args:?}");
+        assert_eq!(cache(&dir, "orders").as_deref(), Some(broken));
+    }
+}
+
+#[test]
+fn a_cache_file_that_does_not_parse_is_reported_and_kept() {
+    for (name, corrupt, start) in [
+        (
+            "corrupt",
+            "type OrderRow\n  id: \nend type OrderRow\n",
+            "L001: ",
+        ),
+        (
+            "corrupt_kind",
+            "type OrderRow = Int\n",
+            "L001: provided/orders.lf holds a declaration that is not a record or a sum\n  --> provided/orders.lf:1:1\n",
+        ),
+        (
+            "corrupt_field",
+            "type OrderRow\n  id: Int\n  id: Int\nend type OrderRow\n",
+            "L001: duplicate field in `type OrderRow`\n  --> provided/orders.lf:1:1\n",
+        ),
+    ] {
+        let dir = workdir(name, &["orders.lf"]);
+        std::fs::create_dir_all(dir.join("provided")).unwrap();
+        std::fs::write(dir.join("provided/orders.lf"), corrupt).unwrap();
+        // Neither a miss that reruns the effect over the edit, nor an `L071`
+        for args in [
+            &["check", "orders.lf"][..],
+            &["check", "--offline", "orders.lf"],
+        ] {
+            let output = lingua(&dir, args);
+            let err = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
+            assert!(err.starts_with(start), "{args:?}: {err}");
+            assert_eq!(err.matches("-->").count(), 1, "{args:?}: {err}");
+            assert!(err.contains("--> provided/orders.lf:"), "{args:?}: {err}");
+            assert!(
+                err.contains("= help: ") && err.contains("--refresh"),
+                "{err}"
+            );
+            assert_eq!(cache(&dir, "orders").as_deref(), Some(corrupt));
+        }
+        // An importer's pack header says so too
+        std::fs::write(
+            dir.join("use.lf"),
+            "import OrderRow from \"orders\"\n\nconst n = 1\n",
+        )
+        .unwrap();
+        let output = lingua(&dir, &["pack", "use.lf"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).contains("# L001: "), "{}", stdout(&output));
+        let output = lingua(&dir, &["check", "--refresh", "orders.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            cache(&dir, "orders").as_deref(),
+            Some(&*fixture("orders.expanded"))
+        );
+    }
+}
+
+#[test]
+fn a_block_builds_only_the_names_the_cache_lacks() {
+    let dir = workdir("partial", &["shapes.lf"]);
+    let expanded = fixture("shapes.expanded");
+    let (_, second) = expanded.split_at(expanded.find("\ntype ").unwrap() + 1);
+    let edited = "type Point\n  edited: Text\nend type Point\n";
+    std::fs::create_dir_all(dir.join("provided")).unwrap();
+    std::fs::write(dir.join("provided/shapes.lf"), edited).unwrap();
+    // Offline, only the missing name is `L071`
+    let output = lingua(&dir, &["check", "--offline", "shapes.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output).matches("L071").count(), 1);
+    // The cached one is kept as it is and the other is built beside it
+    let output = lingua(&dir, &["check", "shapes.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(cache(&dir, "shapes"), Some(format!("{edited}\n{second}")));
+}
+
+#[test]
 fn offline_without_a_cache_entry_is_l071_and_writes_nothing() {
     let dir = workdir("offline", &["orders.lf"]);
     let output = lingua(&dir, &["check", "--offline", "orders.lf"]);
@@ -378,6 +475,146 @@ fn expand_prints_the_residue_as_source() {
         assert!(cache(&dir, name).is_none());
         assert_fixed_point(&format!("{name}_residue"), &[(name.to_owned(), golden)]);
     }
+}
+
+// Expands `user.lf` beside `lib.lf`, and checks that the two residues are a fixed point
+fn expand_user(name: &str, lib: &str, user: &str) -> String {
+    let dir = workdir(name, &[]);
+    std::fs::write(dir.join("lib.lf"), lib).unwrap();
+    std::fs::write(dir.join("user.lf"), user).unwrap();
+    let output = lingua(&dir, &["check"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let residues = ["lib", "user"].map(|m| {
+        let output = lingua(&dir, &["expand", &format!("{m}.lf")]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        (m.to_owned(), stdout(&output))
+    });
+    assert_fixed_point(&format!("{name}_residue"), &residues);
+    residues[1].1.clone()
+}
+
+const MACROS: &str = "fn helper(n: Int) -> Int
+  pure
+  example \"adds\"
+    n: 1
+    -> 2
+  end
+
+  return n + 1
+end fn helper
+
+fn helped(value: Expr) -> Expr
+  pure
+  example \"calls\"
+    value: quote(1)
+    -> quote(helper(1))
+  end
+
+  return quote(helper(unquote(value)))
+end fn helped
+
+fn twice(value: Expr) -> Expr
+  pure
+  example \"nests\"
+    value: quote(1)
+    -> quote(comptime helped(1) + comptime helped(1 + 1))
+  end
+
+  return quote(comptime helped(unquote(value)) + comptime helped(unquote(value) + 1))
+end fn twice
+
+fn shout(value: Expr) -> Expr
+  pure
+  example \"loops\"
+    value: quote(1)
+    -> quote(
+      for t in 0 until 1
+        log(\"{t}\")
+      end
+    )
+  end
+
+  return quote(
+    for t in 0 until unquote(value)
+      log(\"{t}\")
+    end
+  )
+end fn shout
+
+fn shout_twice(value: Expr) -> Expr
+  pure
+  example \"nests\"
+    value: quote(1)
+    -> quote(
+      if true
+        comptime shout(1)
+        comptime shout(1)
+      end
+    )
+  end
+
+  return quote(
+    if true
+      comptime shout(unquote(value))
+      comptime shout(unquote(value))
+    end
+  )
+end fn shout_twice
+";
+
+fn user_main(imports: &str, body: &str) -> String {
+    format!(
+        "import {imports} from \"lib\"\n\nfn main() -> Nothing\n  pure\n\n{body}  return nothing\nend fn main\n"
+    )
+}
+
+// A spliced name the caller does not import gets its import in the residue
+#[test]
+fn expand_imports_what_a_splice_names() {
+    let user = user_main("helped", "  let n = comptime helped(3)\n  log(\"{n}\")\n");
+    assert_eq!(
+        expand_user("splice_import", MACROS, &user),
+        user.replace("\n\nfn main", "\nimport helper from \"lib\"\n\nfn main")
+            .replace("comptime helped(3)", "helper(3)")
+    );
+    // One the caller already imports needs nothing
+    let user = user_main(
+        "helped, helper",
+        "  let n = comptime helped(3)\n  log(\"{n}\")\n",
+    );
+    assert_eq!(
+        expand_user("splice_imported", MACROS, &user),
+        user.replace("comptime helped(3)", "helper(3)")
+    );
+    // A caller's own `helper` would clash with that import, so the call stays as written
+    let user = user_main(
+        "helped",
+        "  let helper = 3\n  let n = comptime helped(helper)\n  log(\"{n}\")\n",
+    );
+    assert_eq!(expand_user("splice_clash", MACROS, &user), user);
+}
+
+// A macro call inside a splice prints as its own splice, not as the call
+#[test]
+fn expand_prints_nested_splices() {
+    let user = user_main("twice", "  let n = comptime twice(3)\n  log(\"{n}\")\n");
+    assert_eq!(
+        expand_user("splice_nested", MACROS, &user),
+        user.replace("\n\nfn main", "\nimport helper from \"lib\"\n\nfn main")
+            .replace("comptime twice(3)", "helper(3) + helper(3 + 1)")
+    );
+    // Each nested splice keeps its own fresh binder, clear of the caller's spelling
+    let user = user_main(
+        "shout_twice",
+        "  let t_1 = 2\n  comptime shout_twice(t_1)\n",
+    );
+    assert_eq!(
+        expand_user("splice_nested_stmt", MACROS, &user),
+        user.replace(
+            "  comptime shout_twice(t_1)\n",
+            "  if true\n    for t_1_ in 0 until t_1\n      log(\"{t_1_}\")\n    end\n    for t_2 in 0 until t_1\n      log(\"{t_2}\")\n    end\n  end\n",
+        )
+    );
 }
 
 // Every end-to-end program, one file or a source root of several: each module's residue
