@@ -1,0 +1,799 @@
+fn rc_sharing.grow params=3 vregs=25 stack=site.0
+b0:
+  v3 = const 0
+  v4 = eq v1, v3
+  branch v4, b1, b2
+b1:
+  ret v0
+b2:
+  jump b3
+b3:
+  v5 = call rt.int_to_text(v1)
+  v6 = const 16
+  v7 = call rt.alloc(v6)
+  v8 = const 1
+  store v7, 0, v8
+  store v7, 8, v5
+  v9 = call rt.text_concat(v7)
+  v10 = const 16
+  v11 = call rt.alloc(v10)
+  v12 = const 1
+  store v11, 0, v12
+  store v11, 8, v9
+  v13 = call rt.join(v0, v11)
+  v14 = const 1
+  v15 = sub.chk v1, v14 @site.1
+  v16 = addr str.0
+  v17 = call rt.int_to_text(v1)
+  v18 = const 24
+  v19 = call rt.alloc(v18)
+  v20 = const 2
+  store v19, 0, v20
+  store v19, 8, v16
+  store v19, 16, v17
+  v21 = call rt.text_concat(v19)
+  v22 = move v13
+  v23 = move v15
+  v24 = move v21
+  v0 = move v22
+  v1 = move v23
+  v2 = move v24
+  jump b0
+
+fn rc_sharing.even params=3 vregs=23 stack=site.2
+b0:
+  v3 = const 0
+  v4 = eq v1, v3
+  branch v4, b1, b2
+b1:
+  v5 = addr str.1
+  v6 = load v0, 0
+  v7 = call rt.int_to_text(v6)
+  v8 = const 24
+  v9 = call rt.alloc(v8)
+  v10 = const 2
+  store v9, 0, v10
+  store v9, 8, v5
+  store v9, 16, v7
+  v11 = call rt.text_concat(v9)
+  ret v11
+b2:
+  jump b3
+b3:
+  v12 = const 1
+  v13 = sub.chk v1, v12 @site.3
+  v14 = addr str.2
+  v15 = call rt.int_to_text(v1)
+  v16 = const 24
+  v17 = call rt.alloc(v16)
+  v18 = const 2
+  store v17, 0, v18
+  store v17, 8, v14
+  store v17, 16, v15
+  v19 = call rt.text_concat(v17)
+  v20 = move v13
+  v21 = move v19
+  v22 = move v0
+  v0 = move v20
+  v1 = move v21
+  v2 = move v22
+  tailcall rc_sharing.odd
+
+fn rc_sharing.odd params=3 vregs=18 stack=site.4
+b0:
+  v3 = const 0
+  v4 = eq v0, v3
+  branch v4, b1, b2
+b1:
+  v5 = addr str.3
+  v6 = const 24
+  v7 = call rt.alloc(v6)
+  v8 = const 2
+  store v7, 0, v8
+  store v7, 8, v5
+  store v7, 16, v1
+  v9 = call rt.text_concat(v7)
+  ret v9
+b2:
+  jump b3
+b3:
+  v10 = const 24
+  v11 = call rt.alloc(v10)
+  v12 = const 2
+  store v11, 0, v12
+  store v11, 8, v1
+  store v11, 16, v1
+  v13 = call rt.join(v2, v11)
+  v14 = const 1
+  v15 = sub.chk v0, v14 @site.5
+  v16 = move v13
+  v17 = move v15
+  v0 = move v16
+  v1 = move v17
+  tailcall rc_sharing.even
+
+fn rc_sharing.first params=1 vregs=14 stack=site.6
+b0:
+  v1 = const 0
+  v2 = call rt.list_index(v0, v1)
+  v3 = load v2, 0
+  v4 = const 0
+  v5 = eq v3, v4
+  branch v5, b3, b2
+b1:
+  v13 = const 0
+  ret v13
+b2:
+  v8 = load v2, 0
+  v9 = const 1
+  v10 = eq v8, v9
+  branch v10, b5, b4
+b3:
+  v6 = load v2, 8
+  v7 = move v6
+  ret v7
+b4:
+  raise site.7
+b5:
+  v11 = load v2, 8
+  v12 = addr str.4
+  ret v12
+
+fn rc_sharing.twice params=1 vregs=4 stack=site.8
+b0:
+  v1 = const 24
+  v2 = call rt.alloc(v1)
+  v3 = const 2
+  store v2, 0, v3
+  store v2, 8, v0
+  store v2, 16, v0
+  ret v2
+
+fn rc_sharing.leaves params=1 vregs=26 stack=site.9
+b0:
+  v1 = load v0, 0
+  v2 = const 0
+  v3 = eq v1, v2
+  branch v3, b3, b2
+b1:
+  v25 = const 0
+  ret v25
+b2:
+  v6 = load v0, 0
+  v7 = const 1
+  v8 = eq v6, v7
+  branch v8, b5, b4
+b3:
+  v4 = load v0, 8
+  v5 = const 1
+  ret v5
+b4:
+  raise site.11
+b5:
+  v9 = load v0, 8
+  v10 = move v9
+  v11 = const 0
+  v12 = move v11
+  v13 = move v10
+  v14 = load v13, 0
+  v15 = const 0
+  v16 = move v15
+  jump b6
+b6:
+  v17 = lt v16, v14
+  branch v17, b7, b8
+b7:
+  v18 = const 3
+  v19 = shl v16, v18
+  v20 = add v13, v19
+  v21 = load v20, 8
+  v22 = call rc_sharing.leaves(v21)
+  v23 = add.chk v12, v22 @site.10
+  v12 = move v23
+  v24 = const 1
+  v16 = add v16, v24
+  jump b6
+b8:
+  ret v12
+
+fn rc_sharing.show params=1 vregs=18 stack=site.12
+b0:
+  v1 = addr str.5
+  v2 = move v1
+  v3 = move v0
+  v4 = load v3, 0
+  v5 = const 0
+  v6 = move v5
+  jump b1
+b1:
+  v7 = lt v6, v4
+  branch v7, b2, b3
+b2:
+  v8 = const 3
+  v9 = shl v6, v8
+  v10 = add v3, v9
+  v11 = load v10, 8
+  v12 = addr str.6
+  v13 = const 32
+  v14 = call rt.alloc(v13)
+  v15 = const 3
+  store v14, 0, v15
+  store v14, 8, v2
+  store v14, 16, v11
+  store v14, 24, v12
+  v16 = call rt.text_concat(v14)
+  v2 = move v16
+  v17 = const 1
+  v6 = add v6, v17
+  jump b1
+b3:
+  ret v2
+
+fn rc_sharing.main params=0 vregs=342 stack=site.13
+b0:
+  v0 = const 1
+  v1 = call rt.int_to_text(v0)
+  v2 = const 16
+  v3 = call rt.alloc(v2)
+  v4 = const 1
+  store v3, 0, v4
+  store v3, 8, v1
+  v5 = call rt.text_concat(v3)
+  v6 = const 2
+  v7 = call rt.int_to_text(v6)
+  v8 = const 16
+  v9 = call rt.alloc(v8)
+  v10 = const 1
+  store v9, 0, v10
+  store v9, 8, v7
+  v11 = call rt.text_concat(v9)
+  v12 = const 24
+  v13 = call rt.alloc(v12)
+  v14 = const 2
+  store v13, 0, v14
+  store v13, 8, v5
+  store v13, 16, v11
+  v15 = move v13
+  v16 = move v15
+  v17 = const 3
+  v18 = call rt.int_to_text(v17)
+  v19 = const 16
+  v20 = call rt.alloc(v19)
+  v21 = const 1
+  store v20, 0, v21
+  store v20, 8, v18
+  v22 = call rt.text_concat(v20)
+  v23 = const 16
+  v24 = call rt.alloc(v23)
+  v25 = const 1
+  store v24, 0, v25
+  store v24, 8, v22
+  v26 = call rt.join(v15, v24)
+  v15 = move v26
+  v27 = const 4
+  v28 = call rt.int_to_text(v27)
+  v29 = const 16
+  v30 = call rt.alloc(v29)
+  v31 = const 1
+  store v30, 0, v31
+  store v30, 8, v28
+  v32 = call rt.text_concat(v30)
+  v33 = const 16
+  v34 = call rt.alloc(v33)
+  v35 = const 1
+  store v34, 0, v35
+  store v34, 8, v32
+  v36 = call rt.join(v15, v34)
+  v15 = move v36
+  v37 = call rc_sharing.show(v16)
+  v38 = addr str.7
+  v39 = call rc_sharing.show(v15)
+  v40 = const 32
+  v41 = call rt.alloc(v40)
+  v42 = const 3
+  store v41, 0, v42
+  store v41, 8, v37
+  store v41, 16, v38
+  store v41, 24, v39
+  v43 = call rt.text_concat(v41)
+  v44 = call rt.log(v43)
+  v45 = call rt.join(v15, v15)
+  v15 = move v45
+  v46 = call rc_sharing.show(v15)
+  v47 = call rt.log(v46)
+  v48 = move v15
+  v49 = call rt.join(v48, v48)
+  v15 = move v49
+  v50 = load v48, 0
+  v51 = call rt.int_to_text(v50)
+  v52 = addr str.7
+  v53 = load v15, 0
+  v54 = call rt.int_to_text(v53)
+  v55 = const 32
+  v56 = call rt.alloc(v55)
+  v57 = const 3
+  store v56, 0, v57
+  store v56, 8, v51
+  store v56, 16, v52
+  store v56, 24, v54
+  v58 = call rt.text_concat(v56)
+  v59 = call rt.log(v58)
+  v60 = move v16
+  v61 = load v60, 0
+  v62 = const 0
+  v63 = move v62
+  jump b1
+b1:
+  v64 = lt v63, v61
+  branch v64, b2, b3
+b2:
+  v65 = const 3
+  v66 = shl v63, v65
+  v67 = add v60, v66
+  v68 = load v67, 8
+  v69 = const 16
+  v70 = call rt.alloc(v69)
+  v71 = const 1
+  store v70, 0, v71
+  store v70, 8, v68
+  v72 = call rt.join(v15, v70)
+  v15 = move v72
+  v15 = move v15
+  v73 = const 1
+  v63 = add v63, v73
+  jump b1
+b3:
+  v74 = load v16, 0
+  v75 = call rt.int_to_text(v74)
+  v76 = addr str.7
+  v77 = load v15, 0
+  v78 = call rt.int_to_text(v77)
+  v79 = addr str.7
+  v80 = call rc_sharing.first(v15)
+  v81 = addr str.7
+  v82 = const 8
+  v83 = call rt.alloc(v82)
+  v84 = const 0
+  store v83, 0, v84
+  v85 = call rc_sharing.first(v83)
+  v86 = const 64
+  v87 = call rt.alloc(v86)
+  v88 = const 7
+  store v87, 0, v88
+  store v87, 8, v75
+  store v87, 16, v76
+  store v87, 24, v78
+  store v87, 32, v79
+  store v87, 40, v80
+  store v87, 48, v81
+  store v87, 56, v85
+  v89 = call rt.text_concat(v87)
+  v90 = call rt.log(v89)
+  v91 = const 1
+  v92 = const 2
+  v93 = const 3
+  v94 = const 32
+  v95 = call rt.alloc(v94)
+  v96 = const 3
+  store v95, 0, v96
+  store v95, 8, v91
+  store v95, 16, v92
+  store v95, 24, v93
+  v97 = move v95
+  v98 = const 0
+  v99 = const 3
+  v100 = move v99
+  v101 = move v98
+  jump b4
+b4:
+  v102 = lt v101, v100
+  branch v102, b5, b6
+b5:
+  v103 = move v101
+  v104 = const 1
+  v105 = const 2
+  v106 = const 3
+  v107 = const 32
+  v108 = call rt.alloc(v107)
+  v109 = const 3
+  store v108, 0, v109
+  store v108, 8, v104
+  store v108, 16, v105
+  store v108, 24, v106
+  v110 = const 16
+  v111 = call rt.alloc(v110)
+  v112 = const 1
+  store v111, 0, v112
+  store v111, 8, v103
+  v113 = call rt.join(v108, v111)
+  v114 = move v113
+  v115 = call rt.join(v97, v114)
+  v97 = move v115
+  v116 = const 1
+  v101 = add v101, v116
+  jump b4
+b6:
+  v117 = load v97, 0
+  v118 = call rt.int_to_text(v117)
+  v119 = const 16
+  v120 = call rt.alloc(v119)
+  v121 = const 1
+  store v120, 0, v121
+  store v120, 8, v118
+  v122 = call rt.text_concat(v120)
+  v123 = call rt.log(v122)
+  v124 = const 8
+  v125 = call rt.alloc(v124)
+  v126 = const 0
+  store v125, 0, v126
+  v127 = move v125
+  v128 = const 0
+  v129 = const 1500
+  v130 = move v129
+  v131 = move v128
+  jump b7
+b7:
+  v132 = lt v131, v130
+  branch v132, b8, b9
+b8:
+  v133 = move v131
+  v134 = const 16
+  v135 = call rt.alloc(v134)
+  v136 = const 1
+  store v135, 0, v136
+  store v135, 8, v133
+  v137 = call rt.join(v127, v135)
+  v127 = move v137
+  v138 = const 1
+  v131 = add v131, v138
+  jump b7
+b9:
+  v139 = call rt.join(v127, v127)
+  v127 = move v139
+  v140 = const 4
+  v141 = const 16
+  v142 = call rt.alloc(v141)
+  v143 = const 1
+  store v142, 0, v143
+  store v142, 8, v140
+  v144 = call rt.join(v127, v142)
+  v127 = move v144
+  v145 = const 0
+  v146 = move v145
+  v147 = move v127
+  v148 = load v147, 0
+  v149 = const 0
+  v150 = move v149
+  jump b10
+b10:
+  v151 = lt v150, v148
+  branch v151, b11, b12
+b11:
+  v152 = const 3
+  v153 = shl v150, v152
+  v154 = add v147, v153
+  v155 = load v154, 8
+  v156 = add.chk v146, v155 @site.14
+  v146 = move v156
+  v157 = const 1
+  v150 = add v150, v157
+  jump b10
+b12:
+  v158 = load v127, 0
+  v159 = call rt.int_to_text(v158)
+  v160 = addr str.7
+  v161 = call rt.int_to_text(v146)
+  v162 = const 32
+  v163 = call rt.alloc(v162)
+  v164 = const 3
+  store v163, 0, v164
+  store v163, 8, v159
+  store v163, 16, v160
+  store v163, 24, v161
+  v165 = call rt.text_concat(v163)
+  v166 = call rt.log(v165)
+  v167 = load v97, 0
+  v168 = call rt.int_to_text(v167)
+  v169 = const 16
+  v170 = call rt.alloc(v169)
+  v171 = const 1
+  store v170, 0, v171
+  store v170, 8, v168
+  v172 = call rt.text_concat(v170)
+  v173 = call rc_sharing.twice(v172)
+  v174 = move v173
+  v175 = const 1
+  v176 = call rt.int_to_text(v175)
+  v177 = const 16
+  v178 = call rt.alloc(v177)
+  v179 = const 1
+  store v178, 0, v179
+  store v178, 8, v176
+  v180 = call rt.text_concat(v178)
+  v181 = const 16
+  v182 = call rt.alloc(v181)
+  store v182, 0, v180
+  store v182, 8, v174
+  v183 = const 2
+  v184 = call rt.int_to_text(v183)
+  v185 = const 16
+  v186 = call rt.alloc(v185)
+  v187 = const 1
+  store v186, 0, v187
+  store v186, 8, v184
+  v188 = call rt.text_concat(v186)
+  v189 = call rt.join(v174, v174)
+  v190 = const 16
+  v191 = call rt.alloc(v190)
+  store v191, 0, v188
+  store v191, 8, v189
+  v192 = const 24
+  v193 = call rt.alloc(v192)
+  v194 = const 2
+  store v193, 0, v194
+  store v193, 8, v182
+  store v193, 16, v191
+  v195 = move v193
+  v196 = move v195
+  v197 = load v196, 0
+  v198 = const 0
+  v199 = move v198
+  jump b13
+b13:
+  v200 = lt v199, v197
+  branch v200, b14, b15
+b14:
+  v201 = const 3
+  v202 = shl v199, v201
+  v203 = add v196, v202
+  v204 = load v203, 8
+  v205 = load v204, 0
+  v206 = addr str.7
+  v207 = load v204, 8
+  v208 = call rc_sharing.show(v207)
+  v209 = const 32
+  v210 = call rt.alloc(v209)
+  v211 = const 3
+  store v210, 0, v211
+  store v210, 8, v205
+  store v210, 16, v206
+  store v210, 24, v208
+  v212 = call rt.text_concat(v210)
+  v213 = call rt.log(v212)
+  v214 = const 1
+  v199 = add v199, v214
+  jump b13
+b15:
+  v215 = const 5
+  v216 = addr str.8
+  v217 = call rc_sharing.grow(v16, v215, v216)
+  v218 = call rc_sharing.show(v217)
+  v219 = call rt.log(v218)
+  v220 = const 6
+  v221 = const 0
+  v222 = call rc_sharing.even(v16, v220, v221)
+  v223 = call rt.log(v222)
+  v224 = const 7
+  v225 = const 0
+  v226 = call rc_sharing.even(v16, v224, v225)
+  v227 = call rt.log(v226)
+  v228 = addr var.rc_sharing.Chain.End
+  v229 = move v228
+  v230 = const 0
+  v231 = call rt.int_to_text(v230)
+  v232 = const 16
+  v233 = call rt.alloc(v232)
+  v234 = const 1
+  store v233, 0, v234
+  store v233, 8, v231
+  v235 = call rt.text_concat(v233)
+  v236 = const 0
+  v237 = const 16
+  v238 = call rt.alloc(v237)
+  store v238, 0, v236
+  store v238, 8, v235
+  v239 = move v238
+  v240 = const 0
+  v241 = const 50
+  v242 = move v241
+  v243 = move v240
+  jump b16
+b16:
+  v244 = lt v243, v242
+  branch v244, b17, b18
+b17:
+  v245 = move v243
+  v246 = call rt.int_to_text(v245)
+  v247 = const 16
+  v248 = call rt.alloc(v247)
+  v249 = const 1
+  store v248, 0, v249
+  store v248, 8, v246
+  v250 = call rt.text_concat(v248)
+  v251 = const 16
+  v252 = call rt.alloc(v251)
+  store v252, 0, v250
+  store v252, 8, v229
+  v253 = const 0
+  v254 = const 16
+  v255 = call rt.alloc(v254)
+  store v255, 0, v253
+  store v255, 8, v252
+  v229 = move v255
+  v256 = const 6
+  v257 = lt v245, v256
+  branch v257, b19, b20
+b18:
+  v273 = move v229
+  v274 = const 0
+  v275 = move v274
+  v276 = addr str.5
+  v277 = move v276
+  jump b22
+b19:
+  v258 = call rt.int_to_text(v245)
+  v259 = const 16
+  v260 = call rt.alloc(v259)
+  v261 = const 1
+  store v260, 0, v261
+  store v260, 8, v258
+  v262 = call rt.text_concat(v260)
+  v263 = const 0
+  v264 = const 16
+  v265 = call rt.alloc(v264)
+  store v265, 0, v263
+  store v265, 8, v262
+  v266 = const 32
+  v267 = call rt.alloc(v266)
+  v268 = const 3
+  store v267, 0, v268
+  store v267, 8, v239
+  store v267, 16, v265
+  store v267, 24, v239
+  v269 = const 1
+  v270 = const 16
+  v271 = call rt.alloc(v270)
+  store v271, 0, v269
+  store v271, 8, v267
+  v239 = move v271
+  jump b21
+b20:
+  jump b21
+b21:
+  v272 = const 1
+  v243 = add v243, v272
+  jump b16
+b22:
+  v278 = load v229, 0
+  v279 = const 0
+  v280 = eq v278, v279
+  branch v280, b23, b24
+b23:
+  v281 = load v229, 8
+  v282 = move v281
+  v283 = const 1
+  v284 = add.chk v275, v283 @site.15
+  v275 = move v284
+  v285 = load v282, 0
+  v277 = move v285
+  v286 = load v282, 8
+  v229 = move v286
+  jump b22
+b24:
+  v288 = load v273, 0
+  v289 = const 0
+  v290 = eq v288, v289
+  branch v290, b27, b26
+b25:
+  v310 = addr var.rc_sharing.Mark.Seen
+  v311 = const 16
+  v312 = call rt.alloc(v311)
+  v313 = const 1
+  store v312, 0, v313
+  store v312, 8, v310
+  v314 = move v312
+  v315 = addr var.rc_sharing.Mark.Unseen
+  v316 = const 16
+  v317 = call rt.alloc(v316)
+  v318 = const 1
+  store v317, 0, v318
+  store v317, 8, v315
+  v319 = call rt.join(v314, v317)
+  v314 = move v319
+  v320 = move v314
+  v321 = load v320, 0
+  v322 = const 0
+  v323 = move v322
+  jump b30
+b26:
+  v305 = load v273, 0
+  v306 = const 1
+  v307 = eq v305, v306
+  branch v307, b29, b28
+b27:
+  v291 = load v273, 8
+  v292 = move v291
+  v293 = load v292, 0
+  v294 = addr str.7
+  v295 = call rt.int_to_text(v275)
+  v296 = addr str.7
+  v297 = addr str.7
+  v298 = call rc_sharing.leaves(v239)
+  v299 = call rt.int_to_text(v298)
+  v300 = const 64
+  v301 = call rt.alloc(v300)
+  v302 = const 7
+  store v301, 0, v302
+  store v301, 8, v293
+  store v301, 16, v294
+  store v301, 24, v295
+  store v301, 32, v296
+  store v301, 40, v277
+  store v301, 48, v297
+  store v301, 56, v299
+  v303 = call rt.text_concat(v301)
+  v304 = call rt.log(v303)
+  v287 = move v304
+  jump b25
+b28:
+  raise site.16
+b29:
+  v308 = addr str.9
+  v309 = call rt.log(v308)
+  v287 = move v309
+  jump b25
+b30:
+  v324 = lt v323, v321
+  branch v324, b31, b32
+b31:
+  v325 = const 3
+  v326 = shl v323, v325
+  v327 = add v320, v326
+  v328 = load v327, 8
+  v330 = load v328, 0
+  v331 = const 0
+  v332 = eq v330, v331
+  branch v332, b35, b34
+b32:
+  v341 = const 0
+  ret v341
+b33:
+  v340 = const 1
+  v323 = add v323, v340
+  jump b30
+b34:
+  v335 = load v328, 0
+  v336 = const 1
+  v337 = eq v335, v336
+  branch v337, b37, b36
+b35:
+  v333 = addr str.10
+  v334 = call rt.log(v333)
+  v329 = move v334
+  jump b33
+b36:
+  raise site.17
+b37:
+  v338 = addr str.11
+  v339 = call rt.log(v338)
+  v329 = move v339
+  jump b33
+
+site.0 fault L077 rc_sharing.lf:26:1
+site.1 fault L040 rc_sharing.lf:38:60
+site.2 fault L077 rc_sharing.lf:41:1
+site.3 fault L040 rc_sharing.lf:52:17
+site.4 fault L077 rc_sharing.lf:55:1
+site.5 fault L040 rc_sharing.lf:67:59
+site.6 fault L077 rc_sharing.lf:70:1
+site.7 internal rc_sharing.lf:77:9
+site.8 fault L077 rc_sharing.lf:83:1
+site.9 fault L077 rc_sharing.lf:93:1
+site.10 fault L040 rc_sharing.lf:105:22
+site.11 internal rc_sharing.lf:100:9
+site.12 fault L077 rc_sharing.lf:111:1
+site.13 fault L077 rc_sharing.lf:125:1
+site.14 fault L040 rc_sharing.lf:157:16
+site.15 fault L040 rc_sharing.lf:180:18
+site.16 internal rc_sharing.lf:184:3
+site.17 internal rc_sharing.lf:191:5

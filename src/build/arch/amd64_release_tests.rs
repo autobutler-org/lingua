@@ -609,7 +609,7 @@ fn function(seed: u64) -> LirFn {
         vregs: b.vregs,
         blocks,
         stack_site: seed.is_multiple_of(2).then_some(0),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     }
 }
@@ -652,7 +652,7 @@ fn one_block(params: u32, vregs: u32, insts: Vec<Inst>, term: Term) -> LirFn {
         vregs,
         blocks: vec![Block { insts, term }],
         stack_site: Some(0),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     }
 }

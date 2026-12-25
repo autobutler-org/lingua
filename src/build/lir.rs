@@ -1,6 +1,7 @@
 //! LIR, the target-independent lowered IR (docs/build.md, LIR): types, a builder shared by
 //! TIR lowering (`build::lower`) and the runtime (`build::runtime`), and the `lingua lir` dump.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::prog::SymName;
@@ -11,6 +12,8 @@ pub type VReg = u32;
 pub type BlockId = u32;
 /// An index into `LirProgram.sites`.
 pub type SiteId = u32;
+/// An index into `LirProgram.shapes`.
+pub type ShapeId = u32;
 
 /// A read-only data symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +30,26 @@ pub struct LirProgram {
     pub entry: LirFn,
     pub rodata: Vec<RoData>,
     pub sites: Vec<Site>,
+    /// The types of heap blocks, for `opt::rc`. `Release` only.
+    pub shapes: Vec<Shape>,
+}
+
+/// What a heap block of one type points to.
+#[derive(Debug, PartialEq)]
+pub struct Shape {
+    /// `Text`, `List<Text>`, or `<module>.<Type>`: its drop function is `rt.drop.<name>`.
+    pub name: String,
+    pub children: Children,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Children {
+    /// The offset and shape of each pointer word. None for a block that holds no pointers.
+    Fields(Vec<(i32, ShapeId)>),
+    /// Every element of a list.
+    Elems(ShapeId),
+    /// The payload at `+8` of the variants with these tags.
+    Payload(Vec<(u32, ShapeId)>),
 }
 
 /// A place where the binary can stop: a checked op, an `assert` or `fail`, a stack check, a
@@ -77,9 +100,9 @@ pub struct LirFn {
     pub blocks: Vec<Block>,
     /// The `L077` site of the prologue's stack check; `None` for nosplit runtime functions.
     pub stack_site: Option<SiteId>,
-    /// The result is an unboxed word, never a heap pointer, so nothing the function allocates
-    /// outlives a call. Only TIR lowering sets it; `opt::arena` reads it. Not in the dump.
-    pub returns_scalar: bool,
+    /// The registers that hold heap pointers, and the shape of what each points to. Lowering
+    /// sets it under `Release`, and `opt::rc` uses it up. Not in the dump.
+    pub heap: BTreeMap<VReg, ShapeId>,
     /// The inclusive range each parameter's type gives it on entry, where it has one. Only TIR
     /// lowering sets it; `opt::range` reads it. Not in the dump.
     pub param_ranges: Vec<Option<(i64, i64)>>,
@@ -338,7 +361,7 @@ impl FnBuilder {
         self.vregs - 1
     }
 
-    fn push(&mut self, inst: Inst) {
+    pub fn push(&mut self, inst: Inst) {
         self.blocks[self.current as usize].0.push(inst);
     }
 
@@ -510,7 +533,7 @@ impl FnBuilder {
                 })
                 .collect(),
             stack_site: self.stack_site,
-            returns_scalar: false,
+            heap: BTreeMap::new(),
             param_ranges: Vec::new(),
         }
     }
@@ -757,7 +780,7 @@ b3:
                 },
             ],
             stack_site: Some(0),
-            returns_scalar: false,
+            heap: std::collections::BTreeMap::new(),
             param_ranges: vec![],
         };
         let report = |kind| Report {

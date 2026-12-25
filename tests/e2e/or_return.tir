@@ -126,11 +126,11 @@
               (arms
                 (arm (variant "Missing") (expr (text "missing" : text)))
                 (arm
-                  (variant "Invalid" (bind "name#64"))
+                  (variant "Invalid" (bind "name"))
                   (expr
                     (concat
                       (text "invalid " : text)
-                      (local "name#64" : text)
+                      (local "name" : text)
                       :
                       text))))
               :

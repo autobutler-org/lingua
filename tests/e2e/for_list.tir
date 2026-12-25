@@ -15,16 +15,12 @@
               (text "edsger" : text)
               :
               (list text)))
-          (for-list "name#47"
+          (for-list "name"
             (local "names" : (list text))
             (statements
               (expr
                 (log
-                  (concat
-                    (text "hello " : text)
-                    (local "name#47" : text)
-                    :
-                    text)
+                  (concat (text "hello " : text) (local "name" : text) : text)
                   :
                   nothing))))
           (let "total" (int 0 : int))

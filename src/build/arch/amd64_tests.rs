@@ -936,7 +936,7 @@ fn selection_spills_every_vreg_and_follows_the_lingua_abi() {
             term: Term::Ret(Some(4)),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     };
     let progs = select(&function);
@@ -996,7 +996,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
             term: Term::Ret(Some(3)),
         }],
         stack_site: Some(0),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     };
     let progs = select(&function);
@@ -1109,7 +1109,7 @@ fn every_lir_form_selects_to_encodable_progs() {
             },
         ],
         stack_site: Some(1),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     };
     let progs = select(&function);
@@ -1145,7 +1145,7 @@ fn a_frame_without_calls_still_reserves_a_result_slot_and_stays_16_byte_aligned(
             term: Term::Ret(None),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     };
     assert_eq!(
@@ -1166,7 +1166,7 @@ fn a_tail_call_tears_down_the_frame_and_jumps_to_the_callee() {
             term: Term::TailCall("m.g".to_owned()),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
     };
     let progs = select(&function);

@@ -3,7 +3,7 @@
 use super::{run, words};
 use crate::build::lir::{BinOp, CmpOp, FnBuilder, LirFn, RoData, VReg, dump, singleton_block};
 use crate::build::lir_eval::Machine;
-use crate::build::runtime;
+use crate::build::{Profile, runtime};
 
 fn after(b: FnBuilder) -> (LirFn, String) {
     let mut function = b.finish();
@@ -59,8 +59,15 @@ fn countdown(extra: impl FnOnce(&mut FnBuilder, VReg)) -> FnBuilder {
 }
 
 fn eval(function: LirFn, arg: u64) -> (u64, usize) {
-    let functions: Vec<LirFn> = [function].into_iter().chain(runtime::functions()).collect();
-    let mut machine = Machine::new(&functions, &[singleton_block("var.m.T.Done", 1)]);
+    let functions: Vec<LirFn> = [function]
+        .into_iter()
+        .chain(runtime::functions(Profile::Release))
+        .collect();
+    let mut machine = Machine::new(
+        &functions,
+        &[singleton_block("var.m.T.Done", 1)],
+        Profile::Release,
+    );
     let result = machine.call("m.f", &[arg]).unwrap();
     (result, machine.allocs)
 }
@@ -76,9 +83,23 @@ fn a_loop_state_becomes_two_registers() {
 }
 
 #[test]
+fn counts_of_a_replaced_block_go_with_it() {
+    let count = |b: &mut FnBuilder, v| {
+        b.call_void("rt.inc", &[v]);
+        b.call_void("rt.drop", &[v]);
+    };
+    let (function, text) = after(countdown(count));
+    assert!(!text.contains("rt."), "{text}");
+    assert_eq!(eval(function, 9), (10, 0));
+}
+
+#[test]
 fn an_escape_of_any_alias_keeps_the_whole_group() {
     type Use = fn(&mut FnBuilder, VReg);
-    let uses: [(&str, Use); 9] = [
+    let uses: [(&str, Use); 10] = [
+        ("a drop that reads the payload", |b, v| {
+            b.call_void("rt.drop.m.T", &[v]);
+        }),
         ("a call", |b, v| b.call_void("rt.log", &[v])),
         ("a copy passed to a call", |b, v| {
             let copy = b.fresh();
