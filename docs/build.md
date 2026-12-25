@@ -311,7 +311,7 @@ All registers are caller-saved. There are no callee-saved registers in the Lingu
 | Arch | Operand scratch | Notes |
 |---|---|---|
 | amd64 | `AX`, `CX`, `DX`, `R11` | `DX:AX` for `IDIV`. `R11` for the stack check |
-| arm64 | `X9`, `X10`, `X11`, `X12` | `X16`/`X17` are left to veneers and the darwin import sequence |
+| arm64 | `X9`, `X10`, `X11`, `X12` | `X16`/`X17` are left to veneers and the darwin import sequence. Inside one table row, the encoder computes an out-of-range memory address in `X17` |
 
 **Stack.** rt0 maps a 64 MiB stack with `mmap` and switches `SP` to its top before calling `main`. The OS main-thread stack is not used for Lingua code, so the bound is known exactly on every OS. `rt.stack_limit` is the stack base plus a 64 KiB reserve. The reserve is for nosplit runtime functions and for the `libSystem` calls they make.
 
@@ -422,6 +422,8 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 
 A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, scratch in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `write` returns `-1` on any error without reading `errno`, so `rt.write_all` gives up instead of retrying `EINTR`. A program with no signal handlers never sees `EINTR`, because the kernel restarts the call.
 
+darwin has no affinity mask, only a CPU count. Its `rt.sys_getaffinity` writes one byte of `1` for each active CPU, up to the 128-byte buffer, and returns how many it wrote, so `rt.ncpu`'s popcount is the count.
+
 Linux system-call numbers for the raw shims:
 
 | Call | amd64 (`RAX`) | arm64 (`X8`) |
@@ -438,7 +440,7 @@ Raw amd64 arguments go in `DI`, `SI`, `DX`, `R10`, `R8`, `R9`, and `syscall` clo
 
 **rt0.** Every target's rt0 does the same steps:
 
-1. Read `argc` and `argv`. On Linux, static or dynamic, `argc` is at `SP` and `argv` starts at `SP + 8` on entry. A dynamic Linux entry also receives a finalizer pointer in `DX` (amd64) or `X0` (arm64) from `ld.so`; rt0 ignores it, because the program exits through `_exit`. On darwin, `dyld` calls `_main` with `argc` in `X0` and `argv` in `X1`, per the C ABI.
+1. Read `argc` and `argv`. On Linux, static or dynamic, `argc` is at `SP` and `argv` starts at `SP + 8` on entry. A dynamic Linux entry also receives a finalizer pointer in `DX` (amd64) or `X0` (arm64) from `ld.so`; rt0 ignores it, because the program exits through `_exit`. On darwin, `dyld` calls `_main` with `argc` in `X0` and `argv` in `X1`, per the C ABI; after step 2, rt0 copies `argc` and the `argv` pointers to the top of the Lingua stack, so `rt.argp` points to the same block as on Linux.
 2. Map the 64 MiB stack, set `rt.stack_limit`, and switch `SP`.
 3. If `main` takes `Process`, build it: `program` and `args` from `argv` (C strings copied into Text blocks), `os` and `arch` from rodata, `pid`, `thread` as `Thread(gettid, "main")`, `parallelism`.
 4. Call `main` with the Lingua ABI.
@@ -478,14 +480,21 @@ The slot is an ordinary data symbol, so these use the ordinary `Pcrel32`, `AdrpP
 
 All bindings are immediate. There is no PLT, no lazy-binding stub, and no `__stubs` section. A later FFI that resolves the Host ABI question in `lingua1.md` adds `(library, symbol)` pairs to the same table: another `DT_NEEDED` or `LC_LOAD_DYLIB`, more slots, and nothing new in selection or encoding.
 
-**What is not settled.** These facts match Go's toolchain and Apple's and glibc's published behavior, but should be checked against Go's `cmd/link`, `cmd/internal/codesign`, and current systems before the PR that depends on each:
+#### What is not settled
 
-- Whether current `dyld` still accepts `LC_DYLD_INFO_ONLY` bind opcodes for new binaries, or whether `LC_DYLD_CHAINED_FIXUPS` is required. This design uses `LC_DYLD_INFO_ONLY` because the import set is seven non-lazy symbols. Switching to chained fixups changes only the Mach-O writer.
-- The exact `CodeDirectory` version and fields `dyld` and the kernel require for an ad-hoc, linker-signed binary. The values below are taken from Go's `codesign` package as remembered, not re-verified.
-- Whether `LC_SYMTAB` and `LC_DYSYMTAB` are required when the binary exports nothing. Go emits both; this design emits both, with the import symbols only.
+These facts match Go's toolchain and Apple's and glibc's published behavior, but should be checked against Go's `cmd/link`, `cmd/internal/codesign`, and current systems before the PR that depends on each:
+
 - Whether glibc's `ld.so` requires `DT_HASH` or `DT_GNU_HASH` in an executable that exports nothing. This design emits a `DT_HASH` with one bucket, as a minimal table.
-- Whether calling the C library on an `mmap`'d stack trips any stack-guard check, on glibc or on darwin. Go makes C-library calls from its own system stack, which is also not the main-thread stack, so this is expected to work.
+- Whether calling the C library on an `mmap`'d stack trips any stack-guard check on glibc. Go makes C-library calls from its own system stack, which is also not the main-thread stack, so this is expected to work.
 - Dynamic Linux binaries need glibc 2.30 or later for `gettid`, and do not run on musl systems, whose dynamic linker has a different path. Static binaries run on both.
+
+**Verified on darwin.** Checked on macOS 26.6.2 (build 25G83, Apple Silicon) by running the linker's output, and variants of it with one thing changed and the page hashes recomputed:
+
+- `dyld` accepts `LC_DYLD_INFO_ONLY` bind opcodes in a new binary. `LC_DYLD_CHAINED_FIXUPS` is not required, so the writer does not emit it. Switching would change only the Mach-O writer.
+- `LC_BUILD_VERSION` decides which checks `dyld` applies. With SDK 11.0 the binary runs without `LC_UUID`. With SDK 26.0, `dyld` aborts it with "missing LC_UUID load command". The writer therefore keeps SDK 11.0, and must add an `LC_UUID` (derived from the contents, so output stays reproducible) before it raises the SDK.
+- The kernel kills a binary with no `LC_CODE_SIGNATURE`, or with a signature that is all zeros (`SIGKILL`). The `CodeDirectory` fields below match Go's `cmd/internal/codesign` source, and `codesign -v --strict` accepts them. The kernel also ran binaries whose version was `0x20100`, whose `execSeg` fields were zero, and whose `flags` were `0`, but `codesign -v` rejects `flags` of `0`. The writer keeps Go's values.
+- `LC_SYMTAB` and `LC_DYSYMTAB` can both be absent. `LC_DYSYMTAB` without `LC_SYMTAB` aborts in `dyld`. The writer emits both, with the import symbols only, so `nm` and `otool` can name the slots.
+- `libSystem` calls on the `mmap`'d Lingua stack work: every shim runs there, and no stack-guard check fires.
 
 ### Prog
 
@@ -532,7 +541,7 @@ Selection is a function per architecture from `Inst` to `Prog`s. Each `Inst` loa
 | `Chk(Sub)` | `SUBQ CX, AX`; `JOS stub` | `SUBS X10, X9, X11`; `BVS stub` |
 | `Chk(Mul)` | `IMULQ CX, AX`; `JOS stub` | `MUL X10, X9, X11`; `SMULH X10, X9, X12`; `CMP X11 ASR 63, X12`; `BNE stub` |
 | `Chk(Div)` | test `CX` zero, test `AX = INT_MIN` and `CX = -1`; `CQO`; `IDIVQ CX` | the same two tests; `SDIV X10, X9, X11` |
-| `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X9, X11, X11` |
+| `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X11, X9` (`X9 = X9 - X11 * X10`) |
 | `Neg` | `NEGQ AX`; `JOS stub` | `NEGS X9, X11`; `BVS stub` |
 | `Cmp` | `CMPQ AX, CX` (Go order: flags from `AX - CX`); `SETcc AL`; `MOVBQZX AL, AX` | `CMP X10, X9`; `CSET cc, X11` |
 | `Call` | store args to `n(SP)`; `CALL f(SB)`; load result | the same with `BL f(SB)` |
@@ -761,13 +770,25 @@ Code slot `i` is the SHA-256 of file bytes `[4096 i, min(4096 (i+1), codeLimit))
 
 ```text
 lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--refresh | --offline] [PATH ...]
-lingua lir PATH
-lingua asm [--target OS/ARCH] PATH
+lingua lir [--profile debug|release] PATH
+lingua asm [--target OS/ARCH] [--profile debug|release] PATH
 ```
 
 `lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
 
+A standing runner (`lingua build --serve`) keeps parsed modules, check results, and encoded functions in memory between jobs. One-shot builds do not. Each entry is under a hash of its inputs, never a modification time:
+
+| Kept | Key |
+|---|---|
+| parsed module | file bytes, module key |
+| check result, diagnostics included | source root, `--offline`, `lingua.toml`, the requested modules, and the source and `provided/` file of each module in the import closure; the same for `build.lf` |
+| encoded function | its LIR, profile |
+
+A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
+
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. The optimizer is the identity so far. Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 
@@ -814,10 +835,10 @@ src/build/prog.rs         Prog, Addr, As generic range, dump
 src/build/arch/amd64.rs   selection and encoding table
 src/build/arch/arm64.rs   selection and encoding table
 src/build/target/         rt0, raw shims per os/arch, C shims per arch
-src/build/link/imports.rs import table and GOT slots, shared by ELF and Mach-O
+src/build/link/mod.rs     import slot names, layout and relocation shared by ELF and Mach-O
 src/build/link/elf.rs     ELF64 writer, static and --dynamic
 src/build/link/macho.rs   Mach-O writer, bind opcodes, code signature
-src/build/sha256.rs       SHA-256
+src/sha256.rs             SHA-256
 ```
 
 ---
@@ -888,7 +909,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 **Host ABI for resource calls.** Unchanged from `lingua1.md`. The Lingua ABI here is internal and is not that boundary. `L072` stays.
 
-**Platform details** listed under [What is not settled](#what-is-not-settled) are to be verified before PR 18.5 and PR 18.6.
+**Platform details** listed under [What is not settled](#what-is-not-settled) are to be verified before PR 18.6.
 
 ---
 
@@ -937,9 +958,9 @@ These PRs replace PR 18 in `lingua1.md`. They stack in order, and each depends o
 
 ### PR 18.5 — Mach-O and darwin/arm64
 
-- **Files/components:** `src/build/link/imports.rs`, `src/build/link/macho.rs`, `src/build/sha256.rs`, `src/build/target/c_arm64.rs`, `src/build/target/darwin_arm64.rs`.
+- **Files/components:** `src/build/link/mod.rs`, `src/build/link/macho.rs`, `src/sha256.rs`, `src/build/target/c_arm64.rs`, `src/build/target/darwin_arm64.rs`.
 - **Depends on:** PR 18.4.
-- **Changes:** The shared import table and GOT slots. arm64 C shims. Mach-O writer, `libSystem` bind opcodes, ad-hoc code signature, SHA-256. Verify the items under [What is not settled](#what-is-not-settled) first and update this document with what was found. The smoke program and the parity fixtures build and run on `darwin/arm64`.
+- **Changes:** The shared import table and GOT slots. arm64 C shims. Mach-O writer, `libSystem` bind opcodes, ad-hoc code signature, SHA-256. What was checked against macOS is under "Verified on darwin" in [Link modes and imports](#link-modes-and-imports). The smoke program and the parity fixtures build and run on `darwin/arm64`.
 
 ### PR 18.6 — `--dynamic` on Linux
 

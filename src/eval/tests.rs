@@ -125,6 +125,47 @@ fn structural_equality_walks_records_lists_and_variants() {
     );
 }
 
+fn helps(source: &str) -> Vec<Option<String>> {
+    diagnostics(source).into_iter().map(|d| d.help).collect()
+}
+
+#[test]
+fn a_compound_mismatch_names_the_first_differing_path_in_help() {
+    let with = |expected: &str| SHAPES.replace("EXPECTED", expected);
+    assert_eq!(
+        helps(&with("Ok(Pair(\"b\", [Dot, Box(1)]))")),
+        [Some(
+            "at Ok.name: expected \"b\", got \"a\\\"{{\"".to_owned()
+        )]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot]))")),
+        [Some("at Ok.shapes length: expected 1, got 2".to_owned())]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot, Dot]))")),
+        [Some("at Ok.shapes[1]: expected Dot, got Box(1)".to_owned())]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot, Box(2)]))")),
+        [Some("at Ok.shapes[1].Box: expected 2, got 1".to_owned())]
+    );
+    // Different variants at the top have no path to name
+    assert_eq!(helps(&with("Err(Box(1))")), [None]);
+    // A top-level list
+    let list = "fn two(n: Int) -> List<Int>\n  pure\n  example \"two\"\n    n: 1\n    -> EXPECTED\n  end\n\n  return [n, n + 1]\nend fn two\n";
+    assert_eq!(
+        helps(&list.replace("EXPECTED", "[1]")),
+        [Some("length: expected 1, got 2".to_owned())]
+    );
+    assert_eq!(
+        helps(&list.replace("EXPECTED", "[1, 3]")),
+        [Some("at [1]: expected 3, got 2".to_owned())]
+    );
+    // A scalar mismatch stays byte-identical: no help line
+    assert_eq!(helps(CUPS), [None]);
+}
+
 #[test]
 fn exception_arrows_match_the_message_exactly() {
     let source = "fn half(n: Int) -> Int

@@ -12,8 +12,8 @@
 //! caller's check goes on (`splice.rs`); the macro itself is comptime only and is not linked.
 //!
 //! Out of scope until their PRs, and reported per declaration as
-//! `error: ... not supported yet` rather than guessed at: `http_get`, `catalog.columns`,
-//! `schema`, and `types_from_openapi`. Such a diagnostic does not stop the module's examples,
+//! `error: ... not supported yet` rather than guessed at: `http_get` and
+//! `catalog.columns`. Such a diagnostic does not stop the module's examples,
 //! only those of functions whose check had a diagnostic or met the unsupported declaration, and
 //! of examples that call them.
 
@@ -25,6 +25,7 @@ mod generative;
 mod pack;
 mod package;
 mod pattern;
+mod query;
 mod splice;
 pub(crate) mod types;
 
@@ -32,7 +33,9 @@ pub(crate) mod types;
 mod tests;
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::ast::Span;
 use crate::report;
@@ -41,12 +44,24 @@ use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 pub use catalog::explain;
 pub use pack::pack;
 pub use package::{Cache, Options, is_module_key, resolve};
+pub(crate) use package::{Loaded, Parse, parse_module};
+pub use query::{Analysis, analyze};
 
 /// The code for a construct that is legal Lingua but that this checker cannot handle yet.
 /// Not an `L` code.
 pub const NOT_YET: &str = "error";
 
-/// One issue: code, summary, where, and an optional `help:` line.
+/// A machine-applicable fix: replace `span` (end exclusive, as a diagnostic's) in `path` with
+/// `replacement`. An empty span inserts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub path: String,
+    pub span: Span,
+    pub replacement: String,
+    pub title: String,
+}
+
+/// One issue: code, summary, where, an optional `help:` line, and any mechanical fixes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -59,6 +74,8 @@ pub struct Diagnostic {
     pub help: Option<String>,
     /// A runtime fault (`L040`, `L042`, `L046`, `L076`): rendered as `fault CODE: summary`.
     pub fault: bool,
+    /// Unambiguous fixes for `lingua check --format json`; the text report does not show them.
+    pub edits: Vec<Edit>,
 }
 
 impl Diagnostic {
@@ -72,6 +89,7 @@ impl Diagnostic {
             line: String::new(),
             help: None,
             fault: false,
+            edits: Vec::new(),
         }
     }
 
@@ -102,6 +120,12 @@ impl Diagnostic {
         }
     }
 
+    #[must_use]
+    pub fn edit(mut self, edit: Edit) -> Self {
+        self.edits.push(edit);
+        self
+    }
+
     /// A parser or lexer diagnostic, which has a position but no extent.
     #[must_use]
     pub fn from_parse(d: &crate::parse::Diagnostic, path: &str, source: &str) -> Self {
@@ -117,6 +141,7 @@ impl Diagnostic {
             line: report::line_of(source, span).to_owned(),
             help: d.help.clone(),
             fault: false,
+            edits: Vec::new(),
         }
     }
 }
@@ -132,6 +157,68 @@ impl std::fmt::Display for Diagnostic {
             self.help.as_deref(),
         ))
     }
+}
+
+/// `diagnostics` as the JSON array `lingua check --format json` prints, one object per line:
+/// `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (or `null`), `help` (or
+/// `null`), and `edits`. Lines and columns are 1-based; an end column is exclusive.
+#[must_use]
+pub fn json(diagnostics: &[Diagnostic]) -> String {
+    use std::fmt::Write;
+    fn range(out: &mut String, span: Span) {
+        let _ = write!(
+            out,
+            "\"start_line\":{},\"start_col\":{},\"end_line\":{},\"end_col\":{}",
+            span.start.line, span.start.column, span.end.line, span.end.column
+        );
+    }
+    let objects: Vec<String> = diagnostics
+        .iter()
+        .map(|d| {
+            let mut out = String::from("{\"code\":");
+            report::push_json_string(&mut out, d.code);
+            out.push_str(if d.fault {
+                ",\"kind\":\"fault\",\"summary\":"
+            } else {
+                ",\"kind\":\"error\",\"summary\":"
+            });
+            report::push_json_string(&mut out, &d.summary);
+            out.push_str(",\"path\":");
+            report::push_json_string(&mut out, &d.path);
+            out.push_str(",\"span\":");
+            match d.span {
+                Some(span) => {
+                    out.push('{');
+                    range(&mut out, span);
+                    out.push('}');
+                }
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"help\":");
+            match &d.help {
+                Some(help) => report::push_json_string(&mut out, help),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"edits\":[");
+            for (i, edit) in d.edits.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"path\":");
+                report::push_json_string(&mut out, &edit.path);
+                out.push(',');
+                range(&mut out, edit.span);
+                out.push_str(",\"replacement\":");
+                report::push_json_string(&mut out, &edit.replacement);
+                out.push_str(",\"title\":");
+                report::push_json_string(&mut out, &edit.title);
+                out.push('}');
+            }
+            out.push_str("]}");
+            out
+        })
+        .collect();
+    format!("[{}]", objects.join(",\n"))
 }
 
 /// Why a check produced nothing to build.
@@ -161,10 +248,14 @@ pub struct Checked {
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.
     generated: Vec<(usize, Span, String, crate::provider::Generated)>,
-    /// Splices: module index, the call site, and the tree that replaced it.
-    spliced: Vec<(usize, Span, crate::ast::QuoteBody)>,
+    /// Macro calls and the trees that replaced them.
+    spliced: Vec<splice::Splice>,
     /// Comptime roots: module index, the root's span, and its value as literal TIR.
     folded: Vec<(usize, Span, crate::tir::TirExpr)>,
+    /// What each checked span is, for [`Analysis`].
+    notes: Vec<query::Note>,
+    /// Symbols whose declaration has a diagnostic; their types mean nothing.
+    poisoned: HashSet<SymbolId>,
 }
 
 /// `lingua check`: loads `paths` (default `.`) and their import closure and typechecks them.
@@ -173,14 +264,85 @@ pub struct Checked {
 /// A usage error, or every diagnostic.
 /// A source root's `build.lf` is checked too, as [`compile_program`].
 pub fn check(paths: &[PathBuf], options: &Options) -> Result<Checked, Error> {
-    let checked = check_loaded(&package::load(paths, options)?);
-    match (checked, compile_program(paths, options)) {
-        (Err(Error::Diagnostics(mut a)), Err(Error::Diagnostics(b))) => {
-            a.extend(b);
-            Err(Error::Diagnostics(finish(a)))
+    Package::load(paths, options, &parse_module)?
+        .check()
+        .map_err(Error::Diagnostics)
+}
+
+/// What one check reads: the modules `paths` name with their import closure, and the source
+/// root's `build.lf` with its own.
+#[derive(Debug)]
+pub(crate) struct Package {
+    modules: Loaded,
+    program: Option<Loaded>,
+}
+
+/// What [`check`] and then [`link`] make of a [`Package`].
+#[derive(Debug, Clone)]
+pub(crate) enum Verdict {
+    /// The package does not check.
+    Unchecked(Vec<Diagnostic>),
+    /// It checks and breaks a link-set rule.
+    Unlinked(Vec<Diagnostic>),
+    Linked(Arc<TirProgram>),
+}
+
+impl Package {
+    /// # Errors
+    /// A usage error: a path that does not exist, or paths that imply different roots.
+    pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Self, Error> {
+        Ok(Self {
+            modules: package::load(paths, options, parse)?,
+            program: package::load_compile_program(paths, options, parse)?,
+        })
+    }
+
+    /// See [`Loaded::inputs`].
+    pub fn inputs(&self) -> impl Hash {
+        (
+            self.modules.inputs(),
+            self.program.as_ref().map(Loaded::inputs),
+        )
+    }
+
+    /// See [`Loaded::live`].
+    pub fn live(&self) -> bool {
+        self.modules.live() || self.program.as_ref().is_some_and(Loaded::live)
+    }
+
+    fn check(&self) -> Result<Checked, Vec<Diagnostic>> {
+        let checked = check_loaded(&self.modules);
+        let program = match &self.program {
+            Some(program) => check_program(program).map(drop),
+            None => Ok(()),
+        };
+        match (checked, program) {
+            (Err(mut a), Err(b)) => {
+                a.extend(b);
+                Err(finish(a))
+            }
+            (Err(e), Ok(())) | (Ok(_), Err(e)) => Err(e),
+            (Ok(checked), Ok(())) => Ok(checked),
         }
-        (Err(e), _) | (_, Err(e)) => Err(e),
-        (Ok(checked), Ok(_)) => Ok(checked),
+    }
+
+    pub fn verdict(&self) -> Verdict {
+        Verdict::of(self.check())
+    }
+}
+
+impl Verdict {
+    fn of(checked: Result<Checked, Vec<Diagnostic>>) -> Self {
+        match checked.map(link_checked) {
+            Err(diagnostics) => Self::Unchecked(diagnostics),
+            Ok(Err(diagnostics)) => Self::Unlinked(diagnostics),
+            Ok(Ok(program)) => Self::Linked(Arc::new(program)),
+        }
+    }
+
+    /// For one source buffer, with no source root: the playground's input.
+    pub fn of_source(key: &str, source: &str) -> Self {
+        Self::of(check_loaded(&package::load_memory(key, source)))
     }
 }
 
@@ -207,16 +369,28 @@ pub fn compile_program(
     paths: &[PathBuf],
     options: &Options,
 ) -> Result<Option<CompileProgram>, Error> {
-    let Some(loaded) = package::load_compile_program(paths, options)? else {
+    let Some(loaded) = package::load_compile_program(paths, options, &parse_module)? else {
         return Ok(None);
     };
-    decl::compile_entry(check_loaded(&loaded)?)
-        .map(Some)
-        .map_err(|d| Error::Diagnostics(finish(d)))
+    check_program(&loaded).map(Some).map_err(Error::Diagnostics)
+}
+
+fn check_program(loaded: &Loaded) -> Result<CompileProgram, Vec<Diagnostic>> {
+    decl::compile_entry(check_loaded(loaded)?).map_err(finish)
 }
 
 /// Checks one module already in memory. Same rules as [`check`], including examples.
-fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
+fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
+    let (checked, diagnostics) = check_all(loaded);
+    if diagnostics.is_empty() {
+        Ok(checked)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+// [`check_loaded`], with what checked even when there are diagnostics
+fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
     let mut diagnostics = loaded.diagnostics.clone();
     let (checked, mut more) = decl::check_package(loaded);
     let runnable = runnable(loaded, &more);
@@ -224,14 +398,11 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
         &checked.symbols,
         &checked.modules,
         &checked.skip,
+        &checked.fields,
         &|module| runnable.contains(&module.key),
     ));
     diagnostics.extend(more);
-    if diagnostics.is_empty() {
-        Ok(checked)
-    } else {
-        Err(Error::Diagnostics(finish(diagnostics)))
-    }
+    (checked, finish(diagnostics))
 }
 
 /// `lingua expand`: the same fixed point and cache policy as [`check`], without the examples.
@@ -242,7 +413,7 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
 /// # Errors
 /// A usage error.
 pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagnostic>), Error> {
-    let loaded = package::load(paths, options)?;
+    let loaded = package::load(paths, options, &parse_module)?;
     let mut diagnostics = loaded.diagnostics.clone();
     let (checked, more) = decl::check_package(&loaded);
     diagnostics.extend(more);
@@ -251,10 +422,12 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
         .iter()
         .filter_map(|key| {
             let m = loaded.index(key)?;
+            let source = &loaded.sources[m];
             Some(pack::residue(
                 &checked,
                 m,
-                loaded.sources[m].module.as_ref()?,
+                source.module.as_deref()?,
+                &source.text,
             ))
         })
         .collect::<Vec<_>>()
@@ -263,19 +436,21 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
 }
 
 // The modules whose examples run: those with no diagnostic but a "not yet" one, whose imports
-// all run too, since a function with a diagnostic may be missing from the residue. Sources
+// all run too, since a function with a diagnostic may be missing from the residue. One in a
+// module's `provided/` file is the module's: its generated names did not expand. Sources
 // come imports first, so one pass sees every import before its importer. `diagnostics` must
 // include the loader's.
-fn runnable(loaded: &package::Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
+fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
     let mut out = HashSet::new();
     for source in &loaded.sources {
         let Some(module) = &source.module else {
             continue;
         };
+        let provided = crate::provider::cache_name(&source.key);
         if diagnostics
             .iter()
             .chain(&loaded.diagnostics)
-            .all(|d| d.path != source.path || d.code == NOT_YET)
+            .all(|d| (d.path != source.path && d.path != provided) || d.code == NOT_YET)
             && module.imports.iter().all(|i| out.contains(&i.path))
         {
             out.insert(source.key.clone());
@@ -291,20 +466,22 @@ fn runnable(loaded: &package::Loaded, diagnostics: &[Diagnostic]) -> HashSet<Str
 /// # Errors
 /// As [`check`], plus the link-set diagnostics.
 pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
-    link_checked(check(paths, options)?)
+    link_checked(check(paths, options)?).map_err(Error::Diagnostics)
 }
 
-/// [`check`] for one source buffer, as [`link_source`] loads it.
+/// [`check`] for one source buffer.
+#[cfg(test)]
 pub(crate) fn check_source(key: &str, source: &str) -> Result<Checked, Error> {
-    check_loaded(&package::load_memory(key, source))
+    check_loaded(&package::load_memory(key, source)).map_err(Error::Diagnostics)
 }
 
-/// [`link`] for one source buffer. Used by the playground, which has no source root.
+/// [`link`] for one source buffer.
+#[cfg(test)]
 pub(crate) fn link_source(key: &str, source: &str) -> Result<TirProgram, Error> {
-    link_checked(check_loaded(&package::load_memory(key, source))?)
+    link_checked(check_source(key, source)?).map_err(Error::Diagnostics)
 }
 
-fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
+fn link_checked(checked: Checked) -> Result<TirProgram, Vec<Diagnostic>> {
     let mut diagnostics: Vec<Diagnostic> = checked
         .resource_calls
         .iter()
@@ -349,7 +526,7 @@ fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
         diagnostics.push(d.help("add `fn main() -> Nothing`"));
     }
     if !diagnostics.is_empty() {
-        return Err(Error::Diagnostics(finish(diagnostics)));
+        return Err(finish(diagnostics));
     }
     let (m, i) = mains[0];
     let main = checked.modules[m].functions[i].id;

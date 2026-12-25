@@ -1,7 +1,7 @@
 //! The backend end to end from hand-built TIR (`tests/support/cases.rs`): every case builds
-//! into a static linux/amd64 executable on every host, and on linux/amd64 each one runs and
-//! is compared on stdout, stderr, and exit code. The same cases run through the LIR evaluator
-//! in `src/build/lower_tests.rs`.
+//! into an executable for every target on every host, and on a host that is one of those targets
+//! each one runs and is compared on stdout, stderr, and exit code. The same cases run through
+//! the LIR evaluator in `src/build/lower_tests.rs`.
 
 mod support;
 
@@ -10,13 +10,28 @@ use lingua::build;
 #[test]
 fn every_case_builds() {
     for case in support::cases::all() {
-        let image = build::build_tir(&case.program, build::Link::Static)
-            .unwrap_or_else(|err| panic!("{}: {err:?}", case.name));
-        assert_eq!(&image[..4], b"\x7fELF", "{}", case.name);
+        for (target, magic) in [
+            (build::Target::LinuxAmd64, b"\x7fELF"),
+            (build::Target::LinuxArm64, b"\x7fELF"),
+            (build::Target::DarwinArm64, b"\xcf\xfa\xed\xfe"),
+        ] {
+            let image = build::build_target(
+                &case.program,
+                target,
+                build::Link::Static,
+                build::Profile::Debug,
+            )
+            .unwrap_or_else(|err| panic!("{} {target:?}: {err:?}", case.name));
+            assert_eq!(&image[..4], magic, "{}", case.name);
+        }
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn every_case_runs_natively() {
     use std::os::unix::ffi::OsStrExt;
@@ -26,7 +41,20 @@ fn every_case_runs_natively() {
     std::fs::create_dir_all(&root).unwrap();
     let mut failures = Vec::new();
     for case in support::cases::all() {
-        let image = build::build_tir(&case.program, build::Link::Static).unwrap();
+        let target = if cfg!(target_os = "macos") {
+            build::Target::DarwinArm64
+        } else if cfg!(target_arch = "aarch64") {
+            build::Target::LinuxArm64
+        } else {
+            build::Target::LinuxAmd64
+        };
+        let image = build::build_target(
+            &case.program,
+            target,
+            build::Link::Static,
+            build::Profile::Debug,
+        )
+        .unwrap();
         let dir = root.join(case.name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -40,10 +68,15 @@ fn every_case_runs_natively() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
             output.stdout.is_empty(),
         );
-        if got != (Some(case.exit), case.stderr.clone(), true) {
+        // The cases expect linux/amd64's `Process.os` and `Process.arch`
+        let stderr = case
+            .stderr
+            .replace("x86_64", std::env::consts::ARCH)
+            .replace("linux", std::env::consts::OS);
+        if got != (Some(case.exit), stderr.clone(), true) {
             failures.push(format!(
-                "{}: expected exit {} and {:?}\n  got {got:?}",
-                case.name, case.exit, case.stderr
+                "{}: expected exit {} and {stderr:?}\n  got {got:?}",
+                case.name, case.exit
             ));
         }
     }

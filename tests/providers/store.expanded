@@ -1,0 +1,18 @@
+type Order
+  id: Text
+  status: Status
+  lines: List<Line>
+  paid: Bool
+end type Order
+
+type Line
+  sku: Text
+  cents: Int at least 0
+  quantity: Int in 1 through 100
+  offset: Int
+end type Line
+
+type Status
+  Open
+  Shipped
+end type Status

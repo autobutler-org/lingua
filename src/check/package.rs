@@ -2,12 +2,16 @@
 //! model): which files are modules, their import graph (`L015`, `L016`), and `L050`.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Diagnostic, Error};
-use crate::ast::{Module, Span};
+use crate::ast::{Effect, Module, Span};
 use crate::lex::Location;
-use crate::parse::parse_source;
+use crate::parse::{self, parse_source};
+use crate::provider::{self, FsFail};
 
 /// Flags shared by `check`, `expand`, `pack`, and `build`.
 #[derive(Debug, Default, Clone)]
@@ -15,6 +19,22 @@ pub struct Options {
     /// `--source-root`: overrides the upward `lingua.toml` walk.
     pub source_root: Option<PathBuf>,
     pub cache: Cache,
+    /// Texts read in place of the files at these canonical paths: an editor's unsaved
+    /// buffers. A path here need not be on disk.
+    pub overlay: HashMap<PathBuf, String>,
+}
+
+impl Options {
+    fn read(&self, path: &Path) -> Vec<u8> {
+        match self.overlay.get(path) {
+            Some(text) => text.clone().into_bytes(),
+            None => std::fs::read(path).unwrap_or_default(),
+        }
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.overlay.contains_key(path) || path.is_file()
+    }
 }
 
 /// The provider cache policy (docs/lingua1.md, Compilation pipeline, Provider cache flags).
@@ -27,6 +47,25 @@ pub enum Cache {
     Refresh,
     /// `--offline`: run no provider effect; a missing declaration is `L071`.
     Offline,
+    /// `lingua lsp`: a missing declaration is evaluated when its effect is `pure` and is
+    /// `L071` otherwise, and the cache is never written.
+    Editor,
+}
+
+impl Cache {
+    /// What refuses to expand a declaration with `effect` that the cache lacks, as `L071`
+    /// names it; `None` when it runs.
+    pub(super) fn refuses(self, effect: &Effect) -> Option<&'static str> {
+        match self {
+            Cache::Offline => Some("--offline"),
+            Cache::Editor if *effect != Effect::Pure => Some("lingua lsp"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn writes(self) -> bool {
+        matches!(self, Cache::Default | Cache::Refresh)
+    }
 }
 
 /// One module file.
@@ -37,7 +76,7 @@ pub struct Source {
     pub path: String,
     pub text: String,
     /// `None` when the file did not lex or parse; its diagnostics are already reported.
-    pub module: Option<Module>,
+    pub module: Option<Arc<Module>>,
 }
 
 /// Every module in the request and its import closure, imports before importers.
@@ -46,12 +85,58 @@ pub struct Loaded {
     /// The source root, canonical.
     pub root: PathBuf,
     pub cache: Cache,
+    /// The text of `lingua.toml`, empty when there is none.
+    pub toml: String,
     pub sources: Vec<Source>,
     pub requested: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
+    // Whether the check ran a provider or read a file; see `Loaded::live`
+    live: AtomicBool,
 }
 
 impl Loaded {
+    /// Whether checking this ran a provider or `fs.read`, so its result and what it wrote to
+    /// `provided/` depend on more than [`Loaded::inputs`].
+    pub fn live(&self) -> bool {
+        self.live.load(Ordering::Relaxed)
+    }
+
+    pub fn set_live(&self) {
+        self.live.store(true, Ordering::Relaxed);
+    }
+
+    /// `fs.read(path)` under the source root.
+    ///
+    /// # Errors
+    /// See [`FsFail`].
+    pub fn fs_read(&self, path: &str) -> Result<String, FsFail> {
+        self.set_live();
+        provider::fs_read(&self.root, path)
+    }
+
+    /// Everything a check that is not [`Loaded::live`] depends on, including each module's
+    /// `provided/` file as it is now. `--refresh` is not in it: when no provider runs, it
+    /// changes nothing.
+    pub fn inputs(&self) -> impl Hash {
+        let sources: Vec<_> = self
+            .sources
+            .iter()
+            .map(|s| {
+                let provided = std::fs::read(provider::cache_path(&self.root, &s.key)).ok();
+                (&s.key, &s.text, provided)
+            })
+            .collect();
+        (
+            &self.root,
+            matches!(self.cache, Cache::Offline | Cache::Editor).then_some(self.cache as u8),
+            &self.toml,
+            sources,
+            &self.requested,
+            // Paths outside the root and files that do not parse
+            format!("{:?}", self.diagnostics),
+        )
+    }
+
     pub fn index(&self, key: &str) -> Option<usize> {
         self.sources.iter().position(|s| s.key == key)
     }
@@ -90,7 +175,7 @@ fn start_dir(path: &Path) -> PathBuf {
     }
 }
 
-fn root_for(path: &Path) -> PathBuf {
+pub(super) fn root_for(path: &Path) -> PathBuf {
     let start = start_dir(path);
     start
         .ancestors()
@@ -217,7 +302,32 @@ fn compile_prelude() -> Vec<crate::ast::Decl> {
         .decls
 }
 
-struct Loader {
+/// The text that declares `name` in module `key` when that is the compile prelude, which is in
+/// no file.
+pub(super) fn compile_prelude_of(key: &str, name: &str) -> Option<&'static str> {
+    let declares = key == COMPILE_PROGRAM
+        && ["Profile", "Debug", "Release", "Job", COMPILE_PROGRAM].contains(&name);
+    declares.then_some(COMPILE_PRELUDE)
+}
+
+/// How [`load`] parses a file, from its bytes and module key: [`parse_module`], or a cache of it.
+pub type Parse<'a> = &'a dyn Fn(&[u8], &str) -> Result<Arc<Module>, Vec<parse::Diagnostic>>;
+
+/// The module in `bytes`. `build.lf` gets the compile prelude ahead of its declarations.
+///
+/// # Errors
+/// The lexer or parser diagnostics.
+pub fn parse_module(bytes: &[u8], key: &str) -> Result<Arc<Module>, Vec<parse::Diagnostic>> {
+    let mut module = parse_source(bytes, key)?;
+    if key == COMPILE_PROGRAM {
+        module.decls.splice(0..0, compile_prelude());
+    }
+    Ok(Arc::new(module))
+}
+
+struct Loader<'a> {
+    parse: Parse<'a>,
+    options: &'a Options,
     root: PathBuf,
     sources: Vec<Source>,
     index: HashMap<String, usize>,
@@ -228,19 +338,15 @@ struct Loader {
     diagnostics: Vec<Diagnostic>,
 }
 
-impl Loader {
+impl Loader<'_> {
     fn read(&mut self, key: &str) -> usize {
         if let Some(&i) = self.index.get(key) {
             return i;
         }
         let path = format!("{key}.lf");
-        let bytes = std::fs::read(self.root.join(&path)).unwrap_or_default();
+        let bytes = self.options.read(&self.root.join(&path));
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let module = match parse_source(&bytes, key) {
-            Ok(mut module) if key == COMPILE_PROGRAM => {
-                module.decls.splice(0..0, compile_prelude());
-                Some(module)
-            }
+        let module = match (self.parse)(&bytes, key) {
             Ok(module) => Some(module),
             Err(errors) => {
                 self.diagnostics.extend(
@@ -292,7 +398,10 @@ impl Loader {
                 ))
             } else if target == key {
                 Some(format!("module `{key}` imports itself"))
-            } else if !self.root.join(format!("{target}.lf")).is_file() {
+            } else if !self
+                .options
+                .is_file(&self.root.join(format!("{target}.lf")))
+            {
                 Some(format!(
                     "module `{target}` not found: no `{target}.lf` in the source root"
                 ))
@@ -341,6 +450,18 @@ pub fn resolve(
     paths: &[PathBuf],
     source_root: Option<&Path>,
 ) -> Result<(PathBuf, Vec<Requested>, Vec<Diagnostic>), Error> {
+    let options = Options {
+        source_root: source_root.map(Path::to_path_buf),
+        ..Options::default()
+    };
+    resolve_with(paths, &options)
+}
+
+// [`resolve`], where a file may be only in the overlay
+fn resolve_with(
+    paths: &[PathBuf],
+    options: &Options,
+) -> Result<(PathBuf, Vec<Requested>, Vec<Diagnostic>), Error> {
     let paths: Vec<PathBuf> = if paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -348,9 +469,15 @@ pub fn resolve(
     };
     let canon: Vec<PathBuf> = paths
         .iter()
-        .map(|p| canonical(p))
+        .map(|p| {
+            if options.overlay.contains_key(p) {
+                Ok(p.clone())
+            } else {
+                canonical(p)
+            }
+        })
         .collect::<Result<_, _>>()?;
-    let root = if let Some(root) = source_root {
+    let root = if let Some(root) = &options.source_root {
         canonical(root)?
     } else {
         let roots: Vec<PathBuf> = canon.iter().map(|p| root_for(p)).collect();
@@ -391,7 +518,7 @@ pub fn resolve(
                 .help(COMPILE_PROGRAM_HELP),
             );
             continue;
-        } else if path.is_file()
+        } else if options.is_file(path)
             && path.extension().is_some_and(|e| e == "lf")
             && path.parent() == Some(root.as_path())
         {
@@ -421,13 +548,14 @@ pub fn resolve(
 ///
 /// # Errors
 /// A usage error: a path that does not exist, or paths that imply different roots.
-pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
-    let (root, requested, mut diagnostics) = resolve(paths, options.source_root.as_deref())?;
-    if let Ok(text) = std::fs::read_to_string(root.join("lingua.toml")) {
-        diagnostics.splice(0..0, check_toml(&text));
-    }
+pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Loaded, Error> {
+    let (root, requested, mut diagnostics) = resolve_with(paths, options)?;
+    let toml = std::fs::read_to_string(root.join("lingua.toml")).unwrap_or_default();
+    diagnostics.splice(0..0, check_toml(&toml));
     let requested: Vec<String> = requested.into_iter().map(|(_, key)| key).collect();
     let mut loader = Loader {
+        parse,
+        options,
         root: root.clone(),
         sources: Vec::new(),
         index: HashMap::new(),
@@ -450,9 +578,11 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
     Ok(Loaded {
         root,
         cache: options.cache,
+        toml,
         sources,
         requested,
         diagnostics,
+        live: AtomicBool::new(false),
     })
 }
 
@@ -464,14 +594,17 @@ pub fn load(paths: &[PathBuf], options: &Options) -> Result<Loaded, Error> {
 pub(super) fn load_compile_program(
     paths: &[PathBuf],
     options: &Options,
+    parse: Parse,
 ) -> Result<Option<Loaded>, Error> {
-    let (root, _, _) = resolve(paths, options.source_root.as_deref())?;
+    let (root, _, _) = resolve_with(paths, options)?;
     let names_root =
         paths.is_empty() || paths.iter().any(|p| canonical(p).is_ok_and(|p| p == root));
-    if !names_root || !root.join(format!("{COMPILE_PROGRAM}.lf")).is_file() {
+    if !names_root || !options.is_file(&root.join(format!("{COMPILE_PROGRAM}.lf"))) {
         return Ok(None);
     }
     let mut loader = Loader {
+        parse,
+        options,
         root: root.clone(),
         sources: Vec::new(),
         index: HashMap::new(),
@@ -491,9 +624,11 @@ pub(super) fn load_compile_program(
     Ok(Some(Loaded {
         root,
         cache: options.cache,
+        toml: String::new(),
         sources,
         requested: vec![COMPILE_PROGRAM.to_owned()],
         diagnostics,
+        live: AtomicBool::new(false),
     }))
 }
 
@@ -522,7 +657,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
                     .help("paste the other module into this file, or drop the import"),
                 );
             }
-            Some(module)
+            Some(Arc::new(module))
         }
         Err(errors) => {
             diagnostics.extend(
@@ -536,6 +671,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
     Loaded {
         root: PathBuf::from(MEMORY_ROOT),
         cache: Cache::Offline,
+        toml: String::new(),
         sources: vec![Source {
             key: key.to_owned(),
             path,
@@ -544,6 +680,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
         }],
         requested: vec![key.to_owned()],
         diagnostics,
+        live: AtomicBool::new(false),
     }
 }
 

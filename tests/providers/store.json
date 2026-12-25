@@ -1,0 +1,32 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Store", "version": "1.0.0" },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "Order": {
+        "type": "object",
+        "description": "One order",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "lines": { "type": "array", "items": { "$ref": "#/components/schemas/Line" } },
+          "paid": { "type": "boolean" }
+        },
+        "required": ["id", "status", "lines", "paid"]
+      },
+      "Line": {
+        "type": "object",
+        "properties": {
+          "sku": { "type": "string" },
+          "cents": { "type": "integer", "minimum": 0 },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "offset": { "type": "integer" }
+        },
+        "required": ["sku", "cents", "quantity", "offset"],
+        "additionalProperties": false
+      },
+      "Status": { "type": "string", "enum": ["Open", "Shipped"] }
+    }
+  }
+}

@@ -7,17 +7,17 @@
       (variant "Tails" "Coin" 1 nil))
     (functions
       (fn "flip"
-        (params (param "n#46" int))
+        (params (param "n#48" int))
         (nominal "Coin")
         pure
         (examples
           (example "even is heads" function
-            (inputs (input "n#46" (int 2 : int)))
+            (inputs (input "n#48" (int 2 : int)))
             (value (variant "Heads" : (nominal "Coin")))))
         (statements
           (if
             (cmp eq
-              (rem (local "n#46" : int) (int 2 : int) : (bound -1 1))
+              (rem (local "n#48" : int) (int 2 : int) : (bound -1 1))
               (int 0 : int)
               :
               bool)
@@ -63,14 +63,14 @@
                   (expr (log (text "tails" : text) : nothing))))
               :
               nothing))
-          (let "n#49"
+          (let "n#51"
             (variant "Ok"
               (int 42 : (bound 1 100))
               :
               (result (bound 1 100) (nominal "BoundsError"))))
           (expr
             (match
-              (local "n#49" : (result (bound 1 100) (nominal "BoundsError")))
+              (local "n#51" : (result (bound 1 100) (nominal "BoundsError")))
               (arms
                 (arm
                   (variant "Ok" (bind "v"))

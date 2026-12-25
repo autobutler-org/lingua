@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use super::cache::{Cache, Stats};
 use super::job::{Input, Job, Outcome};
 use crate::check;
 
@@ -17,6 +18,7 @@ use crate::check;
 pub struct Runner {
     jobs: Vec<Job>,
     workers: usize,
+    cache: Option<Cache>,
 }
 
 impl Default for Runner {
@@ -33,6 +35,7 @@ impl Runner {
         Self {
             jobs: Vec::new(),
             workers,
+            cache: None,
         }
     }
 
@@ -42,7 +45,26 @@ impl Runner {
         Self {
             jobs: Vec::new(),
             workers: workers.max(1),
+            cache: None,
         }
+    }
+
+    /// Keeps parsed modules, checks, and encoded functions in memory from one job to the next,
+    /// for a runner that outlives one build. Each is under a hash of its inputs, so a job's
+    /// result is the one it would have without a cache. A `--refresh` job reuses nothing and
+    /// replaces what it computes.
+    #[must_use]
+    pub fn cached(self) -> Self {
+        Self {
+            cache: Some(Cache::new()),
+            ..self
+        }
+    }
+
+    /// What the cache has reused and computed so far. All zero without [`Runner::cached`].
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.cache.as_ref().map_or_default(Cache::stats)
     }
 
     pub fn submit(&mut self, job: Job) {
@@ -54,11 +76,12 @@ impl Runner {
     #[must_use]
     pub fn run(&mut self) -> Vec<Outcome> {
         let jobs = std::mem::take(&mut self.jobs);
+        let cache = self.cache.as_ref();
         if jobs.len() <= 1 || self.workers == 1 {
-            return jobs.iter().map(Job::run).collect();
+            return jobs.iter().map(|job| job.run_with(cache)).collect();
         }
         let roots: Vec<Option<PathBuf>> = jobs.iter().map(root_of).collect();
-        schedule(self.workers, &roots, |index| jobs[index].run())
+        schedule(self.workers, &roots, |index| jobs[index].run_with(cache))
     }
 }
 

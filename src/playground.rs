@@ -12,7 +12,6 @@ use crate::parse::parse_source;
 
 /// The interpreter budget for `main`. The end-to-end runner uses the same number of steps.
 const RUN_FUEL: u64 = 50_000_000;
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// The six panels. A stage that did not run holds the diagnostic text instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +128,7 @@ pub fn encode(views: &Views) -> String {
         out.push('"');
         out.push_str(key);
         out.push_str("\":");
-        push_json_string(&mut out, value);
+        crate::report::push_json_string(&mut out, value);
     }
     out.push('}');
     out
@@ -157,27 +156,6 @@ fn build_text(err: build::Error) -> String {
         ),
         build::Error::Rendered(text) => text,
     }
-}
-
-fn push_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => {
-                let code = ch as u32;
-                out.push_str("\\u00");
-                out.push(char::from(HEX[((code >> 4) & 0xf) as usize]));
-                out.push(char::from(HEX[(code & 0xf) as usize]));
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
 }
 
 #[cfg(test)]

@@ -26,26 +26,25 @@ const NOWHERE: Span = Span {
     end: Location { line: 0, column: 0 },
 };
 
-// The binders a template introduces: every `let`, `var`, `const`, and `for` name, and every
-// bare pattern ident that is not a variant
-// ponytail: a binder's spelling marks every use of it in the quote, not only those in its
-// scope, so a use outside the scope is `L011` at the splice rather than at the macro; track
-// scopes if a macro needs a binder and a free name with one spelling.
-struct Binders<'c, 'a> {
-    checker: &'c Checker<'a>,
-    m: usize,
-    names: HashSet<String>,
+/// A macro call and the tree that replaced it, for `lingua expand`.
+#[derive(Debug)]
+pub(super) struct Splice {
+    pub module: usize,
+    pub call: Expr,
+    /// Any macro call inside it is spliced too.
+    pub body: QuoteBody,
+    /// What `module` must import for the names in `body` to mean there what they mean here;
+    /// `None` if one cannot be imported.
+    pub imports: Option<Vec<Import>>,
 }
 
-impl VisitMut for Binders<'_, '_> {
-    fn expr(&mut self, e: &mut Expr) -> bool {
-        matches!(e, Expr::Unquote(..) | Expr::Quote(..))
-    }
-    fn binder(&mut self, name: &mut String, _: Span, pattern: bool) {
-        if !(pattern && matches!(self.checker.lookup(self.m, name), Some(Binding::Variant(_)))) {
-            self.names.insert(name.clone());
-        }
-    }
+/// One name a [`Splice`] needs, the key of the module that declares it, and every name the
+/// import binds: a sum brings its constructors.
+#[derive(Debug)]
+pub(super) struct Import {
+    pub name: String,
+    pub from: String,
+    pub binds: Vec<String>,
 }
 
 // Marks the binders, resolves and qualifies the free names, numbers the `unquote` holes, and
@@ -53,57 +52,24 @@ impl VisitMut for Binders<'_, '_> {
 struct Prepare<'c, 'a> {
     checker: &'c mut Checker<'a>,
     cx: &'c FnCx,
-    binders: HashSet<String>,
+    // The binders in scope: per quote, outermost first, its scopes, outermost first. A quote
+    // in the template is one level deeper, and an `unquote` in that is back at this one.
+    quotes: Vec<Vec<HashSet<String>>>,
     holes: Vec<Expr>,
     ok: bool,
 }
 
-impl VisitMut for Prepare<'_, '_> {
-    fn expr(&mut self, e: &mut Expr) -> bool {
-        match e {
-            Expr::Unquote(span, inner) => {
-                let hole = Expr::Name(*span, format!("{HOLE}{}", self.holes.len()));
-                self.holes.push(std::mem::replace(inner.as_mut(), hole));
-                true
-            }
-            // ponytail: a quote inside a quote is kept as written, its holes and names
-            // unresolved; resolve it as its own template if a macro needs to build a macro.
-            Expr::Quote(..) => true,
-            _ => false,
-        }
-    }
-
-    fn span(&mut self, span: &mut Span) {
-        *span = NOWHERE;
-    }
-
-    fn stray_unquote(&mut self, span: Span) {
-        self.checker.stray_type_unquote(self.cx.m, span);
-        self.ok = false;
-    }
-
-    fn binder(&mut self, name: &mut String, span: Span, _: bool) {
-        if self.binders.contains(name.as_str()) {
-            name.push(BINDER);
-        } else {
-            self.name(name, span);
-        }
-    }
-
-    fn name(&mut self, name: &mut String, span: Span) {
-        if self.binders.contains(name.as_str()) {
-            name.push(BINDER);
-            return;
-        }
+impl Prepare<'_, '_> {
+    // A name no binder in the quote has, on the macro's scope stack
+    fn free(&mut self, name: &mut String, span: Span) {
         if name == "Ok" || name == "Err" {
             return;
         }
         let m = self.cx.m;
         match self.checker.resolve_name(self.cx, name) {
             Some(Binding::Local(_)) => {
-                // ponytail: lingua1.md puts the macro's locals on the quote's scope stack but
-                // does not say how a value becomes a tree; lift it (an `Int` to a literal) if
-                // a macro needs one. `unquote` covers an `Expr`.
+                // The name is the macro's local, a comptime value. lingua1.md gives a value no
+                // tree, and only `unquote` inserts one.
                 let what = format!(
                     "a quoted name for the macro's local `{name}` (write `unquote({name})` for an `Expr`)"
                 );
@@ -125,6 +91,79 @@ impl VisitMut for Prepare<'_, '_> {
     }
 }
 
+impl VisitMut for Prepare<'_, '_> {
+    fn expr(&mut self, e: &mut Expr) -> bool {
+        match e {
+            Expr::Unquote(span, inner) if self.quotes.len() == 1 => {
+                let hole = Expr::Name(*span, format!("{HOLE}{}", self.holes.len()));
+                self.holes.push(std::mem::replace(inner.as_mut(), hole));
+                true
+            }
+            Expr::Unquote(span, inner) => {
+                let quote = self.quotes.pop();
+                quote::expr_mut(self, inner);
+                self.quotes.extend(quote);
+                self.span(span);
+                true
+            }
+            Expr::Quote(span, body) => {
+                self.quotes.push(vec![HashSet::new()]);
+                quote::body_mut(self, body);
+                self.quotes.pop();
+                self.span(span);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn span(&mut self, span: &mut Span) {
+        *span = NOWHERE;
+    }
+
+    fn stray_unquote(&mut self, span: Span) {
+        self.checker.stray_type_unquote(self.cx.m, span);
+        self.ok = false;
+    }
+
+    fn enter(&mut self) {
+        if let Some(scopes) = self.quotes.last_mut() {
+            scopes.push(HashSet::new());
+        }
+    }
+
+    fn exit(&mut self) {
+        if let Some(scopes) = self.quotes.last_mut() {
+            scopes.pop();
+        }
+    }
+
+    fn binder(&mut self, name: &mut String, span: Span, pattern: bool) {
+        // A bare pattern ident that is a variant binds nothing
+        if pattern
+            && matches!(
+                self.checker.lookup(self.cx.m, name),
+                Some(Binding::Variant(_))
+            )
+        {
+            self.free(name, span);
+            return;
+        }
+        if let Some(scope) = self.quotes.last_mut().and_then(|s| s.last_mut()) {
+            scope.insert(name.clone());
+        }
+        name.push(BINDER);
+    }
+
+    fn name(&mut self, name: &mut String, span: Span) {
+        if self.quotes.iter().flatten().any(|s| s.contains(name)) {
+            name.push(BINDER);
+        } else {
+            self.free(name, span);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// `quote`, legal in a comptime context or an example: the template with each free name
     /// resolved now, on `cx`'s scope stack (`L011` if it is unknown), and the `unquote`
@@ -137,17 +176,10 @@ impl Checker<'_> {
             return None;
         }
         let mut template = body.clone();
-        let mut binders = Binders {
-            checker: self,
-            m: cx.m,
-            names: HashSet::new(),
-        };
-        quote::body_mut(&mut binders, &mut template);
-        let binders = binders.names;
         let mut prepare = Prepare {
             checker: self,
             cx,
-            binders,
+            quotes: vec![vec![HashSet::new()]],
             holes: Vec::new(),
             ok: true,
         };
@@ -319,13 +351,89 @@ impl Checker<'_> {
         let out = match self.eval_root(m, Root::Expr(&run), &format!("the macro `{name}`")) {
             Some(Value::Expr(ast)) => {
                 let mut body = ast.0.as_ref().clone();
-                quote::freshen(&mut body, self.spliced.len(), site);
-                self.spliced.push((m, site, body.clone()));
-                then(self, cx, body)
+                quote::freshen(&mut body, self.splices, site);
+                self.splices += 1;
+                let inner = self.spliced.len();
+                let out = then(self, cx, body.clone());
+                self.keep_splice(m, e, body, inner);
+                out
             }
             _ => None,
         };
         self.stack.pop();
         out
+    }
+
+    // Records the splice of `call`, taking in the ones made since `inner` that are calls in
+    // `body`. The rest are other bodies', checked on demand.
+    fn keep_splice(&mut self, m: usize, call: &Expr, mut body: QuoteBody, inner: usize) {
+        let (mut calls, mut rest) = (Vec::new(), Vec::new());
+        for s in self.spliced.drain(inner..) {
+            calls.push((s.module == m).then(|| (s.call.clone(), s.body.clone())));
+            rest.push(s);
+        }
+        let mine: Vec<bool> = calls.iter().map(Option::is_some).collect();
+        quote::nest(&mut body, &mut calls);
+        let taken = mine
+            .iter()
+            .zip(&calls)
+            .map(|(mine, c)| *mine && c.is_none());
+        self.spliced.extend(
+            rest.into_iter()
+                .zip(taken)
+                .filter(|(_, taken)| !taken)
+                .map(|(s, _)| s),
+        );
+        let imports = self.imports_of(m, &mut body);
+        self.spliced.push(Splice {
+            module: m,
+            call: call.clone(),
+            body,
+            imports,
+        });
+    }
+
+    // What module `m` must import to print the spliced `body`; see [`Splice::imports`]
+    fn imports_of(&self, m: usize, body: &mut QuoteBody) -> Option<Vec<Import>> {
+        struct Qualified(Vec<String>);
+        impl VisitMut for Qualified {
+            fn name(&mut self, name: &mut String, _: Span) {
+                if name.contains(QUALIFIED) && !self.0.contains(name) {
+                    self.0.push(name.clone());
+                }
+            }
+        }
+        let mut names = Qualified(Vec::new());
+        quote::body_mut(&mut names, body);
+        let mut out = Vec::new();
+        for qualified in names.0 {
+            let name = qualified.split(QUALIFIED).next().unwrap_or_default();
+            let binding = self.lookup(m, &qualified)?;
+            match self.mods[m].names.get(name) {
+                Some(here) if *here == binding => continue,
+                Some(_) => return None,
+                None => {}
+            }
+            let (Binding::Type(id)
+            | Binding::Variant(id)
+            | Binding::Function(id)
+            | Binding::Const(id)) = binding
+            else {
+                return None;
+            };
+            let variants = self.variants.get(&id).into_iter().flatten();
+            let binds = variants
+                .map(|v| (&self.symbols[*v as usize].name, Binding::Variant(*v)))
+                .filter(|(n, b)| self.mods[m].names.get(*n) != Some(b))
+                .map(|(n, _)| n.clone())
+                .chain([name.to_owned()])
+                .collect();
+            out.push(Import {
+                name: name.to_owned(),
+                from: self.symbols[id as usize].module.clone(),
+                binds,
+            });
+        }
+        Some(out)
     }
 }

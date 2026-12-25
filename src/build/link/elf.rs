@@ -1,4 +1,4 @@
-//! ELF64 writer for a linux/amd64 `ET_EXEC`, static or `--dynamic`.
+//! ELF64 writer for a linux/amd64 or linux/arm64 `ET_EXEC`, static or `--dynamic`.
 //!
 //! File layout: ELF header, program headers, code (the text segment, R+X, mapped from file
 //! offset 0 at the base), rodata on the next page (R), then `.shstrtab` and the section
@@ -8,27 +8,26 @@
 //! A dynamic image (one with imports) also has `.interp`, `.hash`, `.dynsym`, `.dynstr`, and
 //! `.rela.dyn` at the end of rodata, and `.dynamic` and `.got` on their own R+W page before
 //! `.bss`. That page is `PT_GNU_RELRO`, so it is read-only once `ld.so` has bound every slot.
-//! Every binding is an immediate `R_X86_64_GLOB_DAT`; there is no PLT.
+//! Every binding is an immediate `R_X86_64_GLOB_DAT` or `R_AARCH64_GLOB_DAT`; there is no PLT.
+//! Segments are aligned to 4 KiB on amd64 and 64 KiB on arm64, where 64 KiB-page kernels
+//! exist.
 
 use std::collections::HashMap;
 
-use super::slot;
-use crate::build::arch::{Encoded, Reloc};
+use super::{
+    BSS_WORD, FUNCTION_ALIGN, RODATA_ALIGN, align, define, len, pad, relocate, slot, words,
+};
+use crate::build::arch::{Arch, Encoded};
 use crate::build::lir::RoData;
 
 const BASE: u64 = 0x40_0000;
-const PAGE: u64 = 0x1000;
 const EHDR_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
 const SHDR_SIZE: u64 = 64;
 const PHNUM: u64 = 4;
 const PHNUM_DYNAMIC: u64 = 8;
-const FUNCTION_ALIGN: u64 = 16;
-const RODATA_ALIGN: u64 = 8;
-const INT3: u8 = 0xcc;
 
 const ET_EXEC: u16 = 2;
-const EM_X86_64: u16 = 62;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
@@ -47,16 +46,13 @@ const SHT_DYNSYM: u32 = 11;
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
-const BSS_WORD: u64 = 8;
 
-const INTERP: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
 const LIBC: &[u8] = b"libc.so.6";
 const SYM_SIZE: u64 = 24;
 const RELA_SIZE: u64 = 24;
 const DYN_SIZE: u64 = 16;
 const DYN_ENTRIES: u64 = 12;
 const STB_GLOBAL_STT_FUNC: u8 = 0x12;
-const R_X86_64_GLOB_DAT: u64 = 6;
 const DT_NEEDED: u64 = 1;
 const DT_HASH: u64 = 4;
 const DT_STRTAB: u64 = 5;
@@ -71,37 +67,40 @@ const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_BIND_NOW: u64 = 8;
 const DF_1_NOW: u64 = 1;
 
-fn align(value: u64, to: u64) -> u64 {
-    value.next_multiple_of(to)
+/// What differs between the ELF images of two architectures.
+#[derive(Clone, Copy)]
+struct Machine {
+    em: u16,
+    /// Segment alignment: the largest page size of the architecture's kernels.
+    page: u64,
+    interp: &'static [u8],
+    glob_dat: u64,
+    /// The padding between functions: `INT3` on amd64, and on arm64 zero, which is `UDF #0`.
+    fill: u8,
 }
 
-fn len(bytes: &[u8]) -> u64 {
-    bytes.len() as u64
-}
-
-fn pad(image: &mut Vec<u8>, to: u64, fill: u8) {
-    image.resize(usize::try_from(to).unwrap_or(usize::MAX), fill);
-}
-
-fn words(out: &mut Vec<u8>, words: &[u64]) {
-    for word in words {
-        out.extend(word.to_le_bytes());
-    }
-}
-
-fn define<'a>(
-    symbols: &mut HashMap<&'a str, u64>,
-    name: &'a str,
-    offset: u64,
-) -> Result<(), String> {
-    match symbols.insert(name, offset) {
-        None => Ok(()),
-        Some(_) => Err(format!("internal error: symbol `{name}` is defined twice")),
+fn machine(arch: Arch) -> Machine {
+    match arch {
+        Arch::Amd64 => Machine {
+            em: 62, // EM_X86_64
+            page: 0x1000,
+            interp: b"/lib64/ld-linux-x86-64.so.2\0",
+            glob_dat: 6, // R_X86_64_GLOB_DAT
+            fill: 0xcc,
+        },
+        Arch::Arm64 => Machine {
+            em: 183, // EM_AARCH64
+            page: 0x1_0000,
+            interp: b"/lib/ld-linux-aarch64.so.1\0",
+            glob_dat: 1025, // R_AARCH64_GLOB_DAT
+            fill: 0,
+        },
     }
 }
 
 /// A dynamic image's import tables. Offsets are file offsets; an address is `BASE` plus one.
 struct Imports {
+    machine: Machine,
     interp: u64,
     hash: Vec<u8>,
     hash_at: u64,
@@ -119,7 +118,7 @@ struct Imports {
 
 impl Imports {
     // Lays out the read-only tables from `at` (the end of the rodata blocks)
-    fn new(imports: &[&str], at: u64) -> Self {
+    fn new(machine: Machine, imports: &[&str], at: u64) -> Self {
         let mut dynstr = b"\0".to_vec();
         dynstr.extend(LIBC);
         dynstr.push(0);
@@ -139,13 +138,14 @@ impl Imports {
             hash.extend(u32::to_le_bytes(word));
         }
         let interp = align(at, RODATA_ALIGN);
-        let hash_at = align(interp + len(INTERP), RODATA_ALIGN);
+        let hash_at = align(interp + len(machine.interp), RODATA_ALIGN);
         let dynsym_at = align(hash_at + len(&hash), RODATA_ALIGN);
         let dynstr_at = dynsym_at + len(&dynsym);
         let rela_at = align(dynstr_at + len(&dynstr), RODATA_ALIGN);
-        let dynamic_at = align(rela_at + RELA_SIZE * imports.len() as u64, PAGE);
+        let dynamic_at = align(rela_at + RELA_SIZE * imports.len() as u64, machine.page);
         let got_at = dynamic_at + DYN_SIZE * DYN_ENTRIES;
         Self {
+            machine,
             interp,
             hash,
             hash_at,
@@ -174,7 +174,7 @@ impl Imports {
                 ".interp",
                 SHT_PROGBITS,
                 SHF_ALLOC,
-                (self.interp, len(INTERP)),
+                (self.interp, len(self.machine.interp)),
                 1,
                 0,
                 0,
@@ -241,7 +241,7 @@ impl Imports {
                 &mut out,
                 &[
                     BASE + self.got_at + 8 * i,
-                    ((i + 1) << 32) | R_X86_64_GLOB_DAT,
+                    ((i + 1) << 32) | self.machine.glob_dat,
                     0,
                 ],
             );
@@ -274,6 +274,7 @@ impl Imports {
 
 /// File offsets of each part; a loaded part's address is `BASE` plus its offset.
 struct Layout {
+    machine: Machine,
     entry: u64,
     text_start: u64,
     text_end: u64,
@@ -298,7 +299,7 @@ impl Layout {
         let mut out = b"\x7fELF\x02\x01\x01".to_vec(); // ELFCLASS64, ELFDATA2LSB, EV_CURRENT
         out.resize(16, 0);
         out.extend(ET_EXEC.to_le_bytes());
-        out.extend(EM_X86_64.to_le_bytes());
+        out.extend(self.machine.em.to_le_bytes());
         out.extend(1u32.to_le_bytes()); // e_version
         words(&mut out, &[BASE + self.entry, EHDR_SIZE, self.shoff]); // e_entry, e_phoff, e_shoff
         out.extend(0u32.to_le_bytes()); // e_flags
@@ -329,7 +330,8 @@ impl Layout {
 
     // (p_type, p_flags, p_offset, p_filesz, p_memsz, p_align); p_vaddr is BASE + p_offset
     fn segments(&self) -> Vec<(u32, u32, u64, u64, u64, u64)> {
-        let text = (PT_LOAD, PF_R | PF_X, 0, self.text_end, self.text_end, PAGE);
+        let page = self.machine.page;
+        let text = (PT_LOAD, PF_R | PF_X, 0, self.text_end, self.text_end, page);
         let rodata_size = self.file_end_of_rodata() - self.rodata_start;
         let rodata = (
             PT_LOAD,
@@ -337,23 +339,23 @@ impl Layout {
             self.rodata_start,
             rodata_size,
             rodata_size,
-            PAGE,
+            page,
         );
-        let bss = (PT_LOAD, PF_R | PF_W, self.bss_start, 0, self.bss_size, PAGE);
+        let bss = (PT_LOAD, PF_R | PF_W, self.bss_start, 0, self.bss_size, page);
         let stack = (PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
         let Some(d) = &self.dynamic else {
             return vec![text, rodata, bss, stack];
         };
-        let interp = len(INTERP);
+        let interp = len(self.machine.interp);
         let filesz = d.got_end - d.dynamic_at;
         // ld.so rounds the RELRO end down to a page, so it covers the whole page
-        let memsz = align(d.got_end, PAGE) - d.dynamic_at;
+        let memsz = align(d.got_end, page) - d.dynamic_at;
         let dyn_size = DYN_SIZE * DYN_ENTRIES;
         vec![
             (PT_INTERP, PF_R, d.interp, interp, interp, 1),
             text,
             rodata,
-            (PT_LOAD, PF_R | PF_W, d.dynamic_at, filesz, memsz, PAGE),
+            (PT_LOAD, PF_R | PF_W, d.dynamic_at, filesz, memsz, page),
             bss,
             (PT_DYNAMIC, PF_R | PF_W, d.dynamic_at, dyn_size, dyn_size, 8),
             (PT_GNU_RELRO, PF_R, d.dynamic_at, filesz, memsz, 1),
@@ -452,47 +454,22 @@ fn section_headers(sections: &[Section], names: &[u32], shstrtab_size: u64) -> V
     out
 }
 
-// Patches each relocation in a copy of `function`'s bytes placed at file offset `at`
-fn relocate(function: &Encoded, at: u64, symbols: &HashMap<&str, u64>) -> Result<Vec<u8>, String> {
-    let mut bytes = function.bytes.clone();
-    for Reloc::Pcrel32 {
-        at: field,
-        sym,
-        off,
-    } in &function.relocs
-    {
-        let target = symbols.get(sym.as_str()).ok_or_else(|| {
-            format!(
-                "internal error: `{}` refers to undefined symbol `{sym}`",
-                function.name
-            )
-        })?;
-        let end = at + len(&bytes[..*field]) + 4;
-        let disp = i128::from(*target) + i128::from(*off) - i128::from(end);
-        let disp = i32::try_from(disp).map_err(|_| {
-            format!(
-                "internal error: `{}` is out of 32-bit range of `{sym}`",
-                function.name
-            )
-        })?;
-        bytes[*field..*field + 4].copy_from_slice(&disp.to_le_bytes());
-    }
-    Ok(bytes)
-}
-
 /// Lays out `functions` (the first is rt0, the entry), `rodata`, and the zeroed 8-byte `bss`
-/// words, resolves every relocation, and returns the file image. Each of `imports` (a
+/// words for `arch`, resolves every relocation, and returns the file image. Each of `imports` (a
 /// `libc.so.6` function) gets an import slot named by [`slot`]; no imports is a static image.
 ///
 /// # Errors
 /// An internal error for no functions, an undefined or duplicate symbol, or a displacement
 /// that does not fit its field.
 pub fn link(
+    arch: Arch,
     functions: &[Encoded],
     rodata: &[RoData],
     bss: &[String],
     imports: &[&str],
 ) -> Result<Vec<u8>, String> {
+    let machine = machine(arch);
+    let page = machine.page;
     let slots: Vec<String> = imports.iter().map(|name| slot(name)).collect();
     let mut symbols: HashMap<&str, u64> = HashMap::new();
     let phnum = if imports.is_empty() {
@@ -510,7 +487,7 @@ pub fn link(
         at += len(&function.bytes);
     }
     let text_end = at;
-    let rodata_start = align(text_end, PAGE);
+    let rodata_start = align(text_end, page);
     let mut rodata_offsets = Vec::new();
     at = rodata_start;
     for block in rodata {
@@ -520,18 +497,19 @@ pub fn link(
         at += len(&block.bytes);
     }
     let rodata_end = at;
-    let dynamic = (!imports.is_empty()).then(|| Imports::new(imports, rodata_end));
+    let dynamic = (!imports.is_empty()).then(|| Imports::new(machine, imports, rodata_end));
     if let Some(d) = &dynamic {
         for (i, name) in slots.iter().enumerate() {
             define(&mut symbols, name, d.got_at + 8 * i as u64)?;
         }
     }
     let file_end = dynamic.as_ref().map_or(rodata_end, |d| d.got_end);
-    let bss_start = align(file_end, PAGE);
+    let bss_start = align(file_end, page);
     for (i, name) in bss.iter().enumerate() {
         define(&mut symbols, name, bss_start + BSS_WORD * i as u64)?;
     }
     let mut layout = Layout {
+        machine,
         entry: *function_offsets
             .first()
             .ok_or("internal error: nothing to link; rt0 must come first")?,
@@ -554,7 +532,11 @@ pub fn link(
         pad(
             &mut image,
             offset,
-            if offset == text_start { 0 } else { INT3 },
+            if offset == text_start {
+                0
+            } else {
+                machine.fill
+            },
         );
         image.extend(relocate(function, offset, &symbols)?);
     }
@@ -565,7 +547,7 @@ pub fn link(
     pad(&mut image, layout.rodata_end, 0);
     if let Some(d) = &layout.dynamic {
         for (offset, bytes) in [
-            (d.interp, INTERP.to_vec()),
+            (d.interp, machine.interp.to_vec()),
             (d.hash_at, d.hash.clone()),
             (d.dynsym_at, d.dynsym.clone()),
             (d.dynstr_at, d.dynstr.clone()),
@@ -601,6 +583,7 @@ pub fn write_executable(path: &std::path::Path, image: &[u8]) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::arch::Reloc;
 
     fn function(name: &str, sym: &str) -> Encoded {
         Encoded {
@@ -617,7 +600,7 @@ mod tests {
     #[test]
     fn an_undefined_symbol_is_an_internal_error() {
         assert_eq!(
-            link(&[function("rt0", "missing")], &[], &[], &[]),
+            link(Arch::Amd64, &[function("rt0", "missing")], &[], &[], &[]),
             Err("internal error: `rt0` refers to undefined symbol `missing`".to_owned())
         );
     }
@@ -629,14 +612,14 @@ mod tests {
             bytes: vec![1],
         };
         assert_eq!(
-            link(&[function("rt0", "rt0")], &[block], &[], &[]),
+            link(Arch::Amd64, &[function("rt0", "rt0")], &[block], &[], &[]),
             Err("internal error: symbol `rt0` is defined twice".to_owned())
         );
     }
 
     #[test]
     fn a_pcrel32_is_measured_from_the_end_of_its_field() {
-        let image = link(&[function("rt0", "rt0")], &[], &[], &[]).unwrap();
+        let image = link(Arch::Amd64, &[function("rt0", "rt0")], &[], &[], &[]).unwrap();
         // rt0 refers to its own start: -(3 + 4)
         let at = usize::try_from(align(EHDR_SIZE + PHNUM * PHDR_SIZE, FUNCTION_ALIGN)).unwrap() + 3;
         assert_eq!(image[at..at + 4], (-7i32).to_le_bytes());
@@ -649,6 +632,7 @@ mod tests {
             bytes: vec![1; 8],
         };
         let image = link(
+            Arch::Amd64,
             &[function("rt0", "w1")],
             &[block],
             &["w0".to_owned(), "w1".to_owned()],
@@ -665,6 +649,7 @@ mod tests {
     #[test]
     fn an_import_slot_is_a_got_word_on_the_page_after_rodata() {
         let image = link(
+            Arch::Amd64,
             &[function("rt0", "got.write")],
             &[],
             &[],

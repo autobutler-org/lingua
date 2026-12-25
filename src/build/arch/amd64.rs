@@ -78,6 +78,8 @@ enum Class {
     Mem,
     Sym,
     Label,
+    /// An arm64-only form, which no amd64 row takes.
+    Arm64,
 }
 
 fn class(addr: &Addr) -> Class {
@@ -89,6 +91,7 @@ fn class(addr: &Addr) -> Class {
         Addr::Mem { .. } => Class::Mem,
         Addr::Sym { .. } => Class::Sym,
         Addr::Label(_) => Class::Label,
+        Addr::MemPre { .. } | Addr::MemPost { .. } | Addr::Shifted { .. } => Class::Arm64,
     }
 }
 

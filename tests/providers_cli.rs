@@ -182,6 +182,73 @@ fn type_from_text_resolves_where_the_type_is_generated() {
     );
 }
 
+#[test]
+fn the_openapi_fixtures_expand_and_are_cached() {
+    for (name, spec) in [("customer", "openapi.json"), ("store", "store.json")] {
+        let source = format!("{name}.lf");
+        let expanded = fixture(&format!("{name}.expanded"));
+        let dir = workdir(name, &[&source, spec]);
+        let output = lingua(&dir, &["expand", &source]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expanded);
+        assert_eq!(cache(&dir, name).as_ref(), Some(&expanded));
+        let output = lingua(&dir, &["expand", "--offline", &source]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expanded);
+    }
+}
+
+#[test]
+fn a_module_type_as_a_declaration_is_l073() {
+    let dir = workdir("module_type", &["customer.lf", "openapi.json"]);
+    let source = fixture("customer.lf").replace(
+        "schema(types_from_openapi(spec), \"Customer\")",
+        "types_from_openapi(spec)",
+    );
+    std::fs::write(dir.join("customer.lf"), source).unwrap();
+    let output = lingua(&dir, &["check", "customer.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "L073: `Customer` is a module `Type` from `types_from_openapi`, where one record or sum is required\n  --> customer.lf:1:6\n   |\n 1 | type Customer\n   |      ^^^^^^^^\n   |\n   = help: take one of its types with `schema(module_type, name)`; legal alternatives: Customer\n"
+    );
+    assert_eq!(cache(&dir, "customer"), None);
+}
+
+#[test]
+fn a_document_outside_the_openapi_subset_is_l058_and_says_where() {
+    let dir = workdir("bad_openapi", &["customer.lf", "openapi.json"]);
+    let spec = fixture("openapi.json");
+    for (spec, message) in [
+        (
+            spec.replace("\"string\"", "\"number\""),
+            "unsupported schema at Customer.id: a field is a `string`, `integer`, `boolean`, `array`, or `$ref`",
+        ),
+        (
+            spec.replace("[\"id\", \"name\"]", "[\"id\"]"),
+            "optional property Customer.name",
+        ),
+        (spec.replace("Customer", "Client"), "unknown schema"),
+        (
+            spec.replacen('{', "", 1),
+            "invalid JSON at 2:15: expected the end of the document",
+        ),
+    ] {
+        std::fs::write(dir.join("openapi.json"), spec).unwrap();
+        let output = lingua(&dir, &["check", "customer.lf"]);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        let expected = format!(
+            "L058: exception \"{message}\" aborted the comptime evaluation of `type Customer` at customer.lf:5:"
+        );
+        assert!(
+            stderr(&output).starts_with(&expected),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(cache(&dir, "customer"), None);
+    }
+}
+
 // What a cache hit stands for: the body's result, here a different record than the body
 // builds, so a hit is visible
 const EDITED: &str = "type OrderRow\n  id: Int\n  note: Text\nend type OrderRow\n";
@@ -210,6 +277,103 @@ fn check_writes_the_cache_and_reuses_it_without_running_the_body() {
         assert_eq!(stdout(&output), EDITED, "{args:?}");
     }
     assert_eq!(cache(&dir, "orders").as_deref(), Some(EDITED));
+}
+
+#[test]
+fn a_bound_broken_over_lines_round_trips_through_the_cache() {
+    let dir = workdir("multiline", &["orders.lf"]);
+    let broken = "type OrderRow\n  id: Int at least max(\n    a: 1,\n    b: 2,\n  )\n  lines: List<Int in 1 through max(\n    a: 3,\n    b: 4,\n  )>\nend type OrderRow\n";
+    std::fs::create_dir_all(dir.join("provided")).unwrap();
+    std::fs::write(dir.join("provided/orders.lf"), broken).unwrap();
+    for args in [
+        &["expand", "orders.lf"][..],
+        &["expand", "--offline", "orders.lf"],
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), broken, "{args:?}");
+        assert_eq!(cache(&dir, "orders").as_deref(), Some(broken));
+    }
+}
+
+#[test]
+fn a_cache_file_that_does_not_parse_is_reported_and_kept() {
+    for (name, corrupt, start) in [
+        (
+            "corrupt",
+            "type OrderRow\n  id: \nend type OrderRow\n",
+            "L001: ",
+        ),
+        (
+            "corrupt_kind",
+            "type OrderRow = Int\n",
+            "L001: provided/orders.lf holds a declaration that is not a record or a sum\n  --> provided/orders.lf:1:1\n",
+        ),
+        (
+            "corrupt_field",
+            "type OrderRow\n  id: Int\n  id: Int\nend type OrderRow\n",
+            "L001: duplicate field in `type OrderRow`\n  --> provided/orders.lf:1:1\n",
+        ),
+    ] {
+        let dir = workdir(name, &["orders.lf"]);
+        std::fs::create_dir_all(dir.join("provided")).unwrap();
+        std::fs::write(dir.join("provided/orders.lf"), corrupt).unwrap();
+        // Neither a miss that reruns the effect over the edit, nor an `L071`
+        for args in [
+            &["check", "orders.lf"][..],
+            &["check", "--offline", "orders.lf"],
+        ] {
+            let output = lingua(&dir, args);
+            let err = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
+            assert!(err.starts_with(start), "{args:?}: {err}");
+            assert_eq!(err.matches("-->").count(), 1, "{args:?}: {err}");
+            assert!(err.contains("--> provided/orders.lf:"), "{args:?}: {err}");
+            assert!(
+                err.contains("= help: ") && err.contains("--refresh"),
+                "{err}"
+            );
+            assert_eq!(cache(&dir, "orders").as_deref(), Some(corrupt));
+        }
+        // An importer's pack header says so too
+        std::fs::write(
+            dir.join("use.lf"),
+            "import OrderRow from \"orders\"\n\nconst n = 1\n",
+        )
+        .unwrap();
+        let output = lingua(&dir, &["pack", "use.lf"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).contains("# L001: "), "{}", stdout(&output));
+        let output = lingua(&dir, &["check", "--refresh", "orders.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            cache(&dir, "orders").as_deref(),
+            Some(&*fixture("orders.expanded"))
+        );
+    }
+}
+
+#[test]
+fn a_block_builds_only_the_names_the_cache_lacks() {
+    let dir = workdir("partial", &["shapes.lf"]);
+    let expanded = fixture("shapes.expanded");
+    let (_, second) = expanded.split_at(expanded.find("\ntype ").unwrap() + 1);
+    let edited = "type Point\n  edited: Text\nend type Point\n";
+    std::fs::create_dir_all(dir.join("provided")).unwrap();
+    std::fs::write(dir.join("provided/shapes.lf"), edited).unwrap();
+    // Offline, only the missing name is `L071`
+    let output = lingua(&dir, &["check", "--offline", "shapes.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output).matches("L071").count(), 1);
+    // The cached one is kept as it is and the other is built beside it
+    let output = lingua(&dir, &["check", "shapes.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(cache(&dir, "shapes"), Some(format!("{edited}\n{second}")));
 }
 
 #[test]
@@ -311,6 +475,146 @@ fn expand_prints_the_residue_as_source() {
         assert!(cache(&dir, name).is_none());
         assert_fixed_point(&format!("{name}_residue"), &[(name.to_owned(), golden)]);
     }
+}
+
+// Expands `user.lf` beside `lib.lf`, and checks that the two residues are a fixed point
+fn expand_user(name: &str, lib: &str, user: &str) -> String {
+    let dir = workdir(name, &[]);
+    std::fs::write(dir.join("lib.lf"), lib).unwrap();
+    std::fs::write(dir.join("user.lf"), user).unwrap();
+    let output = lingua(&dir, &["check"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let residues = ["lib", "user"].map(|m| {
+        let output = lingua(&dir, &["expand", &format!("{m}.lf")]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        (m.to_owned(), stdout(&output))
+    });
+    assert_fixed_point(&format!("{name}_residue"), &residues);
+    residues[1].1.clone()
+}
+
+const MACROS: &str = "fn helper(n: Int) -> Int
+  pure
+  example \"adds\"
+    n: 1
+    -> 2
+  end
+
+  return n + 1
+end fn helper
+
+fn helped(value: Expr) -> Expr
+  pure
+  example \"calls\"
+    value: quote(1)
+    -> quote(helper(1))
+  end
+
+  return quote(helper(unquote(value)))
+end fn helped
+
+fn twice(value: Expr) -> Expr
+  pure
+  example \"nests\"
+    value: quote(1)
+    -> quote(comptime helped(1) + comptime helped(1 + 1))
+  end
+
+  return quote(comptime helped(unquote(value)) + comptime helped(unquote(value) + 1))
+end fn twice
+
+fn shout(value: Expr) -> Expr
+  pure
+  example \"loops\"
+    value: quote(1)
+    -> quote(
+      for t in 0 until 1
+        log(\"{t}\")
+      end
+    )
+  end
+
+  return quote(
+    for t in 0 until unquote(value)
+      log(\"{t}\")
+    end
+  )
+end fn shout
+
+fn shout_twice(value: Expr) -> Expr
+  pure
+  example \"nests\"
+    value: quote(1)
+    -> quote(
+      if true
+        comptime shout(1)
+        comptime shout(1)
+      end
+    )
+  end
+
+  return quote(
+    if true
+      comptime shout(unquote(value))
+      comptime shout(unquote(value))
+    end
+  )
+end fn shout_twice
+";
+
+fn user_main(imports: &str, body: &str) -> String {
+    format!(
+        "import {imports} from \"lib\"\n\nfn main() -> Nothing\n  pure\n\n{body}  return nothing\nend fn main\n"
+    )
+}
+
+// A spliced name the caller does not import gets its import in the residue
+#[test]
+fn expand_imports_what_a_splice_names() {
+    let user = user_main("helped", "  let n = comptime helped(3)\n  log(\"{n}\")\n");
+    assert_eq!(
+        expand_user("splice_import", MACROS, &user),
+        user.replace("\n\nfn main", "\nimport helper from \"lib\"\n\nfn main")
+            .replace("comptime helped(3)", "helper(3)")
+    );
+    // One the caller already imports needs nothing
+    let user = user_main(
+        "helped, helper",
+        "  let n = comptime helped(3)\n  log(\"{n}\")\n",
+    );
+    assert_eq!(
+        expand_user("splice_imported", MACROS, &user),
+        user.replace("comptime helped(3)", "helper(3)")
+    );
+    // A caller's own `helper` would clash with that import, so the call stays as written
+    let user = user_main(
+        "helped",
+        "  let helper = 3\n  let n = comptime helped(helper)\n  log(\"{n}\")\n",
+    );
+    assert_eq!(expand_user("splice_clash", MACROS, &user), user);
+}
+
+// A macro call inside a splice prints as its own splice, not as the call
+#[test]
+fn expand_prints_nested_splices() {
+    let user = user_main("twice", "  let n = comptime twice(3)\n  log(\"{n}\")\n");
+    assert_eq!(
+        expand_user("splice_nested", MACROS, &user),
+        user.replace("\n\nfn main", "\nimport helper from \"lib\"\n\nfn main")
+            .replace("comptime twice(3)", "helper(3) + helper(3 + 1)")
+    );
+    // Each nested splice keeps its own fresh binder, clear of the caller's spelling
+    let user = user_main(
+        "shout_twice",
+        "  let t_1 = 2\n  comptime shout_twice(t_1)\n",
+    );
+    assert_eq!(
+        expand_user("splice_nested_stmt", MACROS, &user),
+        user.replace(
+            "  comptime shout_twice(t_1)\n",
+            "  if true\n    for t_1_ in 0 until t_1\n      log(\"{t_1_}\")\n    end\n    for t_2 in 0 until t_1\n      log(\"{t_2}\")\n    end\n  end\n",
+        )
+    );
 }
 
 // Every end-to-end program, one file or a source root of several: each module's residue

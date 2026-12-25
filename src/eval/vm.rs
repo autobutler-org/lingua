@@ -21,7 +21,7 @@ struct Frame {
 pub(super) struct Machine<'a> {
     pub symbols: &'a [Symbol],
     /// The source root `fs.read` resolves against; `None` outside a comptime root.
-    pub root: Option<&'a std::path::Path>,
+    pub root: Option<&'a crate::check::Loaded>,
     pub files: Vec<File<'a>>,
     code: Code<'a>,
     fuel: u64,
@@ -600,7 +600,7 @@ impl<'a> Machine<'a> {
         let root = self
             .root
             .ok_or_else(|| internal("`fs.read` outside a comptime root"))?;
-        let error = match crate::provider::fs_read(root, path) {
+        let error = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;
                 return self.variant(span, prelude::OK, Some(text));
@@ -664,10 +664,19 @@ impl<'a> Machine<'a> {
                 crate::provider::sum_from_variants(&variants)
             }
         };
+        self.built(span, built)
+    }
+
+    // A built `Type`, or the prelude's `fail` at `span`
+    fn built<E: Into<String>>(
+        &self,
+        span: Span,
+        built: Result<crate::provider::Generated<Type>, E>,
+    ) -> Eval<Value> {
         built
-            .map(|r| Value::Type(Rc::new(r)))
+            .map(|g| Value::Type(Rc::new(g)))
             .map_err(|message| Stop::Exception {
-                message: message.to_owned(),
+                message: message.into(),
                 at: self.at(span),
             })
     }
@@ -726,6 +735,19 @@ impl<'a> Machine<'a> {
                 self.alloc(span, text.len())?;
                 Ok(Value::TypeExpr(Rc::new(Type::Pending(text))))
             }
+            prelude::TYPES_FROM_OPENAPI => {
+                let spec = text(arg(0)?)?;
+                // The tree and the module are proportional to the document
+                self.alloc(span, 8 * spec.len())?;
+                self.built(span, crate::provider::types_from_openapi(&spec))
+            }
+            prelude::SCHEMA => match arg(0)? {
+                Value::Type(module) => {
+                    let name = text(arg(1)?)?;
+                    self.built(span, crate::provider::schema(module, &name))
+                }
+                v => Err(expected("a `Type`", v)),
+            },
             _ => Err(internal(
                 "a call of a prelude symbol that is not a function",
             )),

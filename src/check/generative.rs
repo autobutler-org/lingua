@@ -3,6 +3,8 @@
 //! interpreter, or reuses `provided/<module>.lf` under the cache policy, and the result is an
 //! ordinary product or sum declaration the rest of the checker resolves like a written one.
 
+use std::collections::HashMap;
+
 use super::Cache;
 use super::body::FnCx;
 use super::decl::{Binding, Checker, find_word, word_at};
@@ -72,29 +74,53 @@ impl Checker<'_> {
         false
     }
 
-    // The cached expansion of `name` in module `m`, unless the policy is `--refresh`
-    fn cached(&mut self, m: usize, name: &str) -> Option<Generated> {
-        if self.loaded.cache == Cache::Refresh {
-            return None;
+    // The declarations in module `m`'s cache file, empty under `--refresh`. `None` when the
+    // file is corrupt, reported the first time: a hand edit is neither a miss to write over nor
+    // a hit.
+    fn cache_file(&mut self, m: usize) -> Option<&HashMap<String, Generated>> {
+        if !self.caches.contains_key(&m) {
+            let read = if self.loaded.cache == Cache::Refresh {
+                Some(HashMap::new())
+            } else {
+                match provider::read_cache(&self.loaded.root, self.key(m)) {
+                    Ok(decls) => Some(decls),
+                    Err(corrupt) => {
+                        self.corrupt_cache(m, &corrupt);
+                        None
+                    }
+                }
+            };
+            self.caches.insert(m, read);
         }
-        let key = self.key(m);
-        let root = &self.loaded.root;
-        self.caches
-            .entry(m)
-            .or_insert_with(|| provider::read_cache(root, key))
-            .get(name)
-            .cloned()
+        self.caches[&m].as_ref()
     }
 
-    // `L071` for `name`, which `--offline` cannot generate
-    fn offline(&mut self, m: usize, name: &str, span: Span) {
-        let path = format!("provided/{}.lf", self.key(m));
+    fn corrupt_cache(&mut self, m: usize, corrupt: &provider::Corrupt) {
+        let path = provider::cache_name(self.key(m));
+        for error in &corrupt.errors {
+            let d = super::Diagnostic::from_parse(error, &path, &corrupt.text);
+            let refresh = "fix the cache file, or run with `--refresh` to replace it";
+            let help = match &d.help {
+                Some(help) => format!("{help}; {refresh}"),
+                None => refresh.to_owned(),
+            };
+            self.diags.push(d.help(help));
+        }
+    }
+
+    // `L071` for `name`, which `by` (see [`Cache::refuses`]) does not generate
+    fn refused(&mut self, m: usize, name: &str, span: Span, by: &str) {
+        let path = provider::cache_name(self.key(m));
         self.report_help(
             m,
             "L071",
             span,
-            format!("`--offline` and `{name}` has no entry in {path}"),
-            "run without `--offline` once to expand it and write the cache".into(),
+            format!("`{by}` and `{name}` has no entry in {path}"),
+            if by == "--offline" {
+                "run without `--offline` once to expand it and write the cache".into()
+            } else {
+                "run `lingua check` once to expand it and write the cache".into()
+            },
         );
     }
 
@@ -116,15 +142,20 @@ impl Checker<'_> {
         let generated = if !self.provider_effect(m, span, effect) {
             None
         } else if let Some(stmts) = self.generative_body(m, name, name_span, effect, body) {
-            if let Some(r) = self.cached(m, name) {
-                Some(r)
-            } else if self.loaded.cache == Cache::Offline {
-                self.offline(m, name, name_span);
-                None
-            } else {
-                match self.eval_root(m, Root::Body(&stmts, name_span), &format!("`type {name}`")) {
-                    Some(Value::Type(generated)) => self.spell(m, name, name_span, &generated),
-                    _ => None,
+            match self.cache_file(m).map(|decls| decls.get(name).cloned()) {
+                None => None,
+                Some(Some(hit)) => Some(hit),
+                Some(None) => {
+                    if let Some(by) = self.loaded.cache.refuses(effect) {
+                        self.refused(m, name, name_span, by);
+                        return self.adopt(m, id, name, name_span, None);
+                    }
+                    self.loaded.set_live();
+                    let what = format!("`type {name}`");
+                    match self.eval_root(m, Root::Body(&stmts, name_span), &what) {
+                        Some(Value::Type(generated)) => self.spell(m, name, name_span, &generated),
+                        _ => None,
+                    }
                 }
             }
         } else {
@@ -158,7 +189,8 @@ impl Checker<'_> {
     }
 
     // A built `Type` as the declaration `name` in module `m` prints it: each type under `m`'s
-    // spellings, or `L079` at `span` for each named type `m` cannot see under its name
+    // spellings, or `L079` at `span` for each named type `m` cannot see under its name. A
+    // module is `L073`: only `schema` makes one of its types a declaration.
     fn spell(
         &mut self,
         m: usize,
@@ -177,6 +209,18 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+        if let Generated::Module(types) = generated {
+            let summary = format!(
+                "`{name}` is a module `Type` from `types_from_openapi`, where one record or sum is required"
+            );
+            let names: Vec<&str> = types.iter().map(|(n, _)| n.as_str()).collect();
+            let help = format!(
+                "take one of its types with `schema(module_type, name)`; {}",
+                super::decl::alternatives(&names)
+            );
+            self.report_help(m, "L073", span, summary, help);
+            return None;
+        }
         let mut ids = Vec::new();
         for ty in generated.types() {
             named(ty, &mut ids);
@@ -194,9 +238,20 @@ impl Checker<'_> {
                 self.path(m)
             );
             let help = format!("import {tname} from \"{key}\"");
-            self.report_help(m, "L079", span, summary, help);
+            let top = crate::lex::Location { line: 1, column: 1 };
+            let edit = super::Edit {
+                path: self.path(m).to_owned(),
+                span: Span {
+                    start: top,
+                    end: top,
+                },
+                replacement: format!("{help}\n"),
+                title: help.clone(),
+            };
+            let d = self.diag(m, "L079", span, summary).help(help).edit(edit);
+            self.diags.push(d);
         }
-        seen.then(|| generated.map(|t| super::types::show(&self.symbols, t)))
+        seen.then(|| generated.map(&|t| super::types::show(&self.symbols, t)))
     }
 
     // The expansion of `name` becomes a product or sum declaration that resolves like a
@@ -216,7 +271,7 @@ impl Checker<'_> {
         };
         let decl = provider::decl(name, &generated, span);
         let kind = match &generated {
-            Generated::Record(_) => TypeKind::Product,
+            Generated::Record(_) | Generated::Module(_) => TypeKind::Product,
             Generated::Sum(variants) => {
                 // A written sum's constructors, as `collect` declares them
                 let ids = (0..)
@@ -246,8 +301,11 @@ impl Checker<'_> {
     /// A package `comptime` block: its statements run in order under its effect, and each
     /// `provide` names one generated type. It runs once, on the first use of any name it
     /// provides, and not at all when the cache has every one.
-    // ponytail: the block is all or nothing against the cache: one missing name reruns the
-    // whole block; a block that provides nothing has no cache entry and reruns every check.
+    ///
+    /// When the cache lacks only some, the block's statements all run again, with their
+    /// effects, but only a missing name's `provide` does: a cached declaration is what it was,
+    /// even if the effect would now give another. `--refresh` rebuilds them together. A block
+    /// that provides nothing has no cache entry, so it runs at every check.
     pub(super) fn comptime_block(&mut self, m: usize, span: Span, effect: &Effect, body: &[Stmt]) {
         if !self
             .blocks_done
@@ -268,34 +326,43 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        let cached: Vec<Option<Generated>> = provides
-            .iter()
-            .map(|(name, ..)| self.cached(m, name))
-            .collect();
-        let all_cached = !provides.is_empty() && cached.iter().all(Option::is_some);
         let steps = if self.provider_effect(m, span, effect) {
             self.block_steps(m, effect, body)
         } else {
             None
         };
-        let expansions: Vec<Option<Generated>> = match steps {
-            None => vec![None; provides.len()],
-            Some(_) if all_cached => cached,
-            Some(_) if self.loaded.cache == Cache::Offline => {
-                for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
-                    if hit.is_none() {
-                        self.offline(m, name, *name_span);
-                    }
-                }
-                cached
-            }
-            Some(steps) => {
-                let built = self.run_block(m, span, &steps, provides.len());
+        let cached: Option<Vec<Option<Generated>>> = if provides.is_empty() {
+            Some(Vec::new())
+        } else {
+            self.cache_file(m).map(|decls| {
                 provides
                     .iter()
-                    .zip(built)
-                    .map(|((name, name_span, _), g)| self.spell(m, name, *name_span, &g?))
+                    .map(|(name, ..)| decls.get(name).cloned())
                     .collect()
+            })
+        };
+        let expansions: Vec<Option<Generated>> = match steps.zip(cached) {
+            None => vec![None; provides.len()],
+            Some((_, cached)) if !cached.is_empty() && cached.iter().all(Option::is_some) => cached,
+            Some((steps, cached)) => {
+                if let Some(by) = self.loaded.cache.refuses(effect) {
+                    for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
+                        if hit.is_none() {
+                            self.refused(m, name, *name_span, by);
+                        }
+                    }
+                    cached
+                } else {
+                    self.loaded.set_live();
+                    let built = self.run_block(m, span, &steps, &cached);
+                    provides
+                        .iter()
+                        .zip(cached.into_iter().zip(built))
+                        .map(|((name, name_span, _), (hit, g))| {
+                            hit.or_else(|| self.spell(m, name, *name_span, &g?))
+                        })
+                        .collect()
+                }
             }
         };
         for ((name, name_span, id), generated) in provides.into_iter().zip(expansions) {
@@ -327,14 +394,14 @@ impl Checker<'_> {
         clean.then_some(steps)
     }
 
-    // Runs the checked steps in order; the built `Type` of each `provide` in source order,
-    // `None` for all of them after a failure
+    // Runs the checked steps in order, but for a `provide` that `cached` has; the built `Type`
+    // of each `provide` in source order, `None` for a cached one and for all after a failure
     fn run_block(
         &mut self,
         m: usize,
         span: Span,
         steps: &[Step],
-        n: usize,
+        cached: &[Option<Generated>],
     ) -> Vec<Option<Generated<Type>>> {
         let what = "the package `comptime` block";
         let mut out = Vec::new();
@@ -344,12 +411,15 @@ impl Checker<'_> {
                 Step::Run(stmts) => {
                     let at = word_at(span, "comptime".len());
                     if self.eval_root(m, Root::Body(stmts, at), what).is_none() {
-                        return vec![None; n];
+                        return vec![None; cached.len()];
                     }
+                }
+                Step::Provide(_) if cached.get(out.len()).is_some_and(Option::is_some) => {
+                    out.push(None);
                 }
                 Step::Provide(e) => match self.eval_root(m, Root::Expr(e), what) {
                     Some(Value::Type(generated)) => out.push(Some(generated.as_ref().clone())),
-                    _ => return vec![None; n],
+                    _ => return vec![None; cached.len()],
                 },
             }
         }
@@ -357,7 +427,7 @@ impl Checker<'_> {
     }
 
     /// Writes each module's cache file, its expanded declarations in source order, unless
-    /// `--offline` or one of its providers failed.
+    /// the policy writes none or one of its providers failed.
     pub(super) fn write_caches(&mut self) {
         let mut generated = self.generated.clone();
         generated.sort_by_key(|(m, span, ..)| (*m, span.start.line, span.start.column));
@@ -367,9 +437,7 @@ impl Checker<'_> {
                 .filter(|(gm, ..)| *gm == m)
                 .map(|(.., name, g)| (name.as_str(), g))
                 .collect();
-            if decls.is_empty()
-                || self.loaded.cache == Cache::Offline
-                || self.provider_failed.contains(&m)
+            if decls.is_empty() || !self.loaded.cache.writes() || self.provider_failed.contains(&m)
             {
                 continue;
             }
@@ -378,7 +446,8 @@ impl Checker<'_> {
                 provider::write_cache(&self.loaded.root, key, &provider::print_all(&decls))
             {
                 let summary = format!(
-                    "cannot write provided/{key}.lf: {err}; check that the source root is writable"
+                    "cannot write {}: {err}; check that the source root is writable",
+                    provider::cache_name(key)
                 );
                 let d = super::Diagnostic::new(super::NOT_YET, summary, self.path(m));
                 self.diags.push(d);

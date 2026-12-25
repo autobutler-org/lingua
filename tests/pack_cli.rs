@@ -176,6 +176,29 @@ type Batch = Int in 1 through comptime next_pow2(100)
     );
 }
 
+// A bound broken over lines stays broken, inside the comment for a signature
+#[test]
+fn a_bound_broken_over_lines_keeps_its_layout() {
+    let bound = "Int at least max(\n  a: 1,\n  b: 2,\n)";
+    let lib = format!(
+        "type Cap = {bound}\n\nfn cap(n: {bound}) -> Int\n  pure\n  example \"e\"\n    n: 2\n    -> 2\n  end\n\n  return n\nend fn cap\n"
+    );
+    let source = "import cap, Cap from \"lib\"\n\nconst x = 1\n";
+    let dir = workdir(
+        "broken_bound",
+        &[("lib.lf", lib), ("use.lf", source.to_owned())],
+    );
+    let output = lingua(&dir, &["pack", "use.lf"]);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains(&format!("type Cap = {bound}\n")), "{out}");
+    let commented = bound.replace('\n', "\n# ");
+    assert!(
+        out.contains(&format!("# cap(n: {commented}) -> Int\n#   pure\n")),
+        "{out}"
+    );
+}
+
 #[test]
 fn imported_generative_types_print_expanded_and_share_the_cache_policy() {
     let source = "import Offer, PercentOff from \"promo\"\n\nconst p = PercentOff(5)\n";
@@ -229,6 +252,25 @@ fn imported_generative_types_print_expanded_and_share_the_cache_policy() {
         assert_eq!(output.status.code(), Some(0), "{flag}: {}", stderr(&output));
         assert_eq!(stdout(&output), out, "{flag}");
     }
+}
+
+#[test]
+fn an_imported_openapi_schema_prints_expanded() {
+    let source =
+        "import Customer from \"customer\"\n\nconst c = Customer(id: \"1\", name: \"a\")\n";
+    let files = [
+        ("customer.lf", read("tests/providers", "customer.lf")),
+        ("openapi.json", read("tests/providers", "openapi.json")),
+        ("use.lf", source.to_owned()),
+    ];
+    let dir = workdir("openapi", &files);
+    let output = lingua(&dir, &["pack", "use.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = format!(
+        "# defined in customer.lf\n# expanded\n{}",
+        read("tests/providers", "customer.expanded")
+    );
+    assert!(stdout(&output).contains(&expected), "{}", stdout(&output));
 }
 
 #[test]

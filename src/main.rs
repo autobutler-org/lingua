@@ -12,7 +12,10 @@ const USAGE: &str = "usage: lingua <command> [args]
 commands:
   lex <file.lf>       print the tokens in a source file, one per line
   parse <file.lf>     print the untyped AST of a source file as an S-expression
-  check [PATH ...]    typecheck modules and their imports; silent when clean
+  check [--format text|json] [PATH ...]
+                      typecheck modules and their imports; silent when clean. `--format json`
+                      prints the diagnostics as a JSON array on stdout (`[]` when clean), with
+                      machine-applicable `edits` for L031, L032, and L079
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -24,13 +27,20 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  lsp [--stdio] [--live]
+                      serve an editor over stdin and stdout (Language Server Protocol 3.17):
+                      diagnostics, hover, definition, quick fixes, and formatting, from the
+                      unsaved buffers. It writes nothing; `--live` runs provider effects and
+                      writes `provided/`, as `check` does
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
                       ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
-  lir PATH            print the LIR that `build` lowers PATH to
-  asm PATH            print the amd64 instructions that `build` selects for PATH
+  lir [--profile debug|release] PATH
+                      print the LIR that `build` lowers PATH to; the default profile is debug
+  asm [--profile debug|release] PATH
+                      print the amd64 instructions that `build` selects for PATH
 
 PATH is a `.lf` file directly in the source root, or the source root itself (every module
 in it); it defaults to `.`. The source root is the nearest directory upward with a
@@ -70,10 +80,12 @@ interpreter. A generative type (`type Name` whose body starts with an effect) an
 `provided/<module>.lf` under the source root and reused on later runs. `record_from_columns`
 builds a record type from a `List<Column>`; `record_from_fields` and `sum_from_variants` build
 a record or a sum whose field and payload types are type text, such as \"Int in 1 through 100\".
+`types_from_openapi` turns an OpenAPI 3 JSON document into a module of types, and
+`schema(module, \"Customer\")` takes one of them.
 A macro is a function that returns `Expr`, built with `quote` and `unquote`; `comptime f(...)`
 splices its tree into the caller before the caller is checked. `fs.read` reads under the
-source root in a `reads fs` provider or const. `http_get`, `catalog.columns`, `schema`, and
-`types_from_openapi` are reported as not supported yet.";
+source root in a `reads fs` provider or const. `http_get` and `catalog.columns`
+are reported as not supported yet.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -103,11 +115,16 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => {
-            with_flags("check", rest, false, |paths, options, _profiles, _link| {
-                run_stopped(paths, options, Stage::Check)
-            })
-        }
+        ["check", rest @ ..] => match json_flag(rest) {
+            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _, _| {
+                if json {
+                    check_json(&paths, &options)
+                } else {
+                    run_stopped(paths, options, Stage::Check)
+                }
+            }),
+            Err(code) => code,
+        },
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
         ["expand", rest @ ..] => with_flags(
             "expand",
@@ -156,6 +173,7 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => {
             with_flags("build", rest, true, |paths, options, profiles, link| {
                 build_paths(&paths, &options, &profiles, link)
@@ -164,12 +182,20 @@ fn main() -> ExitCode {
         ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
-        ["lir", path] => view(path, Stage::Lir),
-        ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", path] => view(path, Stage::Asm),
-        ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
+        ["lir", rest @ ..] => backend_view("lir", rest, Stage::Lir),
+        ["asm", rest @ ..] => backend_view("asm", rest, Stage::Asm),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
+    }
+}
+
+fn lsp(args: &[&str]) -> ExitCode {
+    let known = |arg: &&&str| matches!(**arg, "--stdio" | "--live");
+    match args.iter().find(|arg| !known(arg)) {
+        Some(other) => usage_error(&format!(
+            "lsp takes only `--stdio` and `--live`, not `{other}`; the editor opens the files"
+        )),
+        None => lingua::lsp::run(args.contains(&"--live")),
     }
 }
 
@@ -270,6 +296,40 @@ fn with_flags(
         return stop_command(&paths, &options, &profiles);
     }
     run(paths, options, profiles, link)
+}
+
+// Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
+fn json_flag<'a>(args: &[&'a str]) -> Result<(bool, Vec<&'a str>), ExitCode> {
+    let Some(i) = args.iter().position(|arg| *arg == "--format") else {
+        return Ok((false, args.to_vec()));
+    };
+    let json = match args.get(i + 1) {
+        Some(&"text") => false,
+        Some(&"json") => true,
+        Some(other) => {
+            return Err(usage_error(&format!(
+                "`--format {other}` is not a format; use `text` or `json`"
+            )));
+        }
+        None => return Err(usage_error("`--format` needs `text` or `json`")),
+    };
+    let rest = args[..i].iter().chain(&args[i + 2..]).copied().collect();
+    Ok((json, rest))
+}
+
+// `lingua check --format json`: every diagnostic as one JSON array on stdout, `[]` when clean
+fn check_json(paths: &[PathBuf], options: &Options) -> ExitCode {
+    match check::check(paths, options) {
+        Ok(_) => {
+            println!("[]");
+            ExitCode::SUCCESS
+        }
+        Err(check::Error::Diagnostics(diagnostics)) => {
+            println!("{}", check::json(&diagnostics));
+            ExitCode::FAILURE
+        }
+        Err(check::Error::Usage(message)) => usage_error(&message),
+    }
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {
@@ -417,7 +477,7 @@ fn serve_command(paths: &[PathBuf], options: &Options, profiles: &[build::Profil
         listener.path().display()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let mut runner = build::Runner::new();
+    let mut runner = build::Runner::new().cached();
     match listener.run(&mut runner) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => serve_exit(err),
@@ -569,6 +629,51 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
 // Checks `path` as a build would, with the default options, and prints its view at `stage`
 fn view(path: &str, stage: Stage) -> ExitCode {
     run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
+}
+
+// `lingua lir` and `lingua asm`: one path and an optional `--profile`, before or after it
+fn backend_view(command: &str, args: &[&str], stage: Stage) -> ExitCode {
+    let mut path = None;
+    let mut profile = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "--profile" => match args.next().map(|name| (name, build::Profile::parse(name))) {
+                _ if profile.is_some() => {
+                    return usage_error("`--profile` was given twice; name one profile");
+                }
+                Some((_, Some(parsed))) => profile = Some(parsed),
+                Some((name, None)) => {
+                    return usage_error(&format!(
+                        "`--profile {name}` is not a profile; use `debug` or `release`"
+                    ));
+                }
+                None => return usage_error("`--profile` needs `debug` or `release`"),
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!("unknown flag `{flag}` for {command}"));
+            }
+            _ if path.is_some() => {
+                return usage_error(&format!("{command} takes one path"));
+            }
+            given => path = Some(PathBuf::from(given)),
+        }
+    }
+    let Some(path) = path else {
+        return usage_error(&format!(
+            "{command} needs a path, e.g. `lingua {command} tests/e2e/hello.lf`"
+        ));
+    };
+    let job = build::Job {
+        stop: stage,
+        ..build::Job::new(
+            vec![path],
+            Options::default(),
+            profile.unwrap_or(build::Profile::Debug),
+            PathBuf::new(),
+        )
+    };
+    report_outcomes(&[PathBuf::new()], vec![job.run()])
 }
 
 // Runs one job in this process that stops at `stage` and writes no artifact
