@@ -1,0 +1,545 @@
+fn unboxed.pick params=2 vregs=54 stack=site.0
+b0:
+  v2 = call rt.list_index(v0, v1)
+  v3 = load v2, 0
+  v4 = const 0
+  v5 = eq v3, v4
+  branch v5, b3, b2
+b1:
+  v53 = const 0
+  ret v53
+b2:
+  v14 = load v2, 0
+  v15 = const 1
+  v16 = eq v14, v15
+  branch v16, b7, b6
+b3:
+  v6 = load v2, 8
+  v7 = load v6, 0
+  v8 = const 1
+  v9 = eq v7, v8
+  branch v9, b4, b2
+b4:
+  v10 = load v6, 8
+  v11 = const 4
+  v12 = eq v10, v11
+  branch v12, b5, b2
+b5:
+  v13 = addr str.0
+  ret v13
+b6:
+  v22 = load v2, 0
+  v23 = const 0
+  v24 = eq v22, v23
+  branch v24, b10, b9
+b7:
+  v17 = load v2, 8
+  v18 = load v17, 0
+  v19 = const 0
+  v20 = eq v18, v19
+  branch v20, b8, b6
+b8:
+  v21 = addr str.1
+  ret v21
+b9:
+  v37 = load v2, 0
+  v38 = const 1
+  v39 = eq v37, v38
+  branch v39, b13, b12
+b10:
+  v25 = load v2, 8
+  v26 = load v25, 0
+  v27 = const 1
+  v28 = eq v26, v27
+  branch v28, b11, b9
+b11:
+  v29 = load v25, 8
+  v30 = move v29
+  v31 = addr str.2
+  v32 = call rt.int_to_text(v30)
+  v33 = const 24
+  v34 = call rt.alloc(v33)
+  v35 = const 2
+  store v34, 0, v35
+  store v34, 8, v31
+  store v34, 16, v32
+  v36 = call rt.text_concat(v34)
+  ret v36
+b12:
+  v45 = load v2, 0
+  v46 = const 0
+  v47 = eq v45, v46
+  branch v47, b16, b15
+b13:
+  v40 = load v2, 8
+  v41 = load v40, 0
+  v42 = const 1
+  v43 = eq v41, v42
+  branch v43, b14, b12
+b14:
+  v44 = addr str.3
+  ret v44
+b15:
+  raise site.1
+b16:
+  v48 = load v2, 8
+  v49 = load v48, 0
+  v50 = const 0
+  v51 = eq v49, v50
+  branch v51, b17, b15
+b17:
+  v52 = addr str.4
+  ret v52
+
+fn unboxed.cell_at params=3 vregs=38 stack=site.2
+b0:
+  v4 = call rt.list_index(v0, v1)
+  v5 = load v4, 0
+  v6 = const 0
+  v7 = eq v5, v6
+  branch v7, b3, b2
+b1:
+  v18 = move v3
+  v20 = call rt.list_index(v18, v2)
+  v21 = load v20, 0
+  v22 = const 0
+  v23 = eq v21, v22
+  branch v23, b8, b7
+b2:
+  v10 = load v4, 0
+  v11 = const 1
+  v12 = eq v10, v11
+  branch v12, b5, b4
+b3:
+  v8 = load v4, 8
+  v9 = move v8
+  v3 = move v9
+  jump b1
+b4:
+  raise site.3
+b5:
+  v13 = load v4, 8
+  v14 = move v13
+  v15 = const 1
+  v16 = const 16
+  v17 = call rt.alloc(v16)
+  store v17, 0, v15
+  store v17, 8, v14
+  ret v17
+b6:
+  v34 = move v19
+  v35 = const 0
+  v36 = const 16
+  v37 = call rt.alloc(v36)
+  store v37, 0, v35
+  store v37, 8, v34
+  ret v37
+b7:
+  v26 = load v20, 0
+  v27 = const 1
+  v28 = eq v26, v27
+  branch v28, b10, b9
+b8:
+  v24 = load v20, 8
+  v25 = move v24
+  v19 = move v25
+  jump b6
+b9:
+  raise site.4
+b10:
+  v29 = load v20, 8
+  v30 = move v29
+  v31 = const 1
+  v32 = const 16
+  v33 = call rt.alloc(v32)
+  store v33, 0, v31
+  store v33, 8, v30
+  ret v33
+
+fn unboxed.show params=1 vregs=40 stack=site.5
+b0:
+  v1 = load v0, 0
+  v2 = const 0
+  v3 = eq v1, v2
+  branch v3, b3, b2
+b1:
+  v39 = const 0
+  ret v39
+b2:
+  v12 = load v0, 0
+  v13 = const 1
+  v14 = eq v12, v13
+  branch v14, b5, b4
+b3:
+  v4 = load v0, 8
+  v5 = move v4
+  v6 = addr str.5
+  v7 = call rt.int_to_text(v5)
+  v8 = const 24
+  v9 = call rt.alloc(v8)
+  v10 = const 2
+  store v9, 0, v10
+  store v9, 8, v6
+  store v9, 16, v7
+  v11 = call rt.text_concat(v9)
+  ret v11
+b4:
+  v27 = load v0, 0
+  v28 = const 1
+  v29 = eq v27, v28
+  branch v29, b8, b7
+b5:
+  v15 = load v0, 8
+  v16 = load v15, 0
+  v17 = const 1
+  v18 = eq v16, v17
+  branch v18, b6, b4
+b6:
+  v19 = load v15, 8
+  v20 = move v19
+  v21 = addr str.2
+  v22 = call rt.int_to_text(v20)
+  v23 = const 24
+  v24 = call rt.alloc(v23)
+  v25 = const 2
+  store v24, 0, v25
+  store v24, 8, v21
+  store v24, 16, v22
+  v26 = call rt.text_concat(v24)
+  ret v26
+b7:
+  v35 = load v0, 0
+  v36 = const 2
+  v37 = eq v35, v36
+  branch v37, b11, b10
+b8:
+  v30 = load v0, 8
+  v31 = load v30, 0
+  v32 = const 0
+  v33 = eq v31, v32
+  branch v33, b9, b7
+b9:
+  v34 = addr str.4
+  ret v34
+b10:
+  raise site.6
+b11:
+  v38 = addr str.6
+  ret v38
+
+fn unboxed.main params=0 vregs=172 stack=site.7
+b0:
+  v0 = addr var.unboxed.Shape.Dot
+  v1 = const 4
+  v2 = const 1
+  v3 = const 16
+  v4 = call rt.alloc(v3)
+  store v4, 0, v2
+  store v4, 8, v1
+  v5 = const 9
+  v6 = const 1
+  v7 = const 16
+  v8 = call rt.alloc(v7)
+  store v8, 0, v6
+  store v8, 8, v5
+  v9 = const 32
+  v10 = call rt.alloc(v9)
+  v11 = const 3
+  store v10, 0, v11
+  store v10, 8, v0
+  store v10, 16, v4
+  store v10, 24, v8
+  v12 = move v10
+  v13 = const -1
+  v14 = const 4
+  v15 = move v14
+  v16 = move v13
+  jump b1
+b1:
+  v17 = lt v16, v15
+  branch v17, b2, b3
+b2:
+  v18 = move v16
+  v19 = call unboxed.pick(v12, v18)
+  v20 = call rt.log(v19)
+  v21 = const 1
+  v16 = add v16, v21
+  jump b1
+b3:
+  v22 = const 1
+  v23 = const 2
+  v24 = const 24
+  v25 = call rt.alloc(v24)
+  v26 = const 2
+  store v25, 0, v26
+  store v25, 8, v22
+  store v25, 16, v23
+  v27 = const 3
+  v28 = const 16
+  v29 = call rt.alloc(v28)
+  v30 = const 1
+  store v29, 0, v30
+  store v29, 8, v27
+  v31 = const 24
+  v32 = call rt.alloc(v31)
+  v33 = const 2
+  store v32, 0, v33
+  store v32, 8, v25
+  store v32, 16, v29
+  v34 = move v32
+  v35 = const -1
+  v36 = const 3
+  v37 = move v36
+  v38 = move v35
+  jump b4
+b4:
+  v39 = lt v38, v37
+  branch v39, b5, b6
+b5:
+  v40 = move v38
+  v42 = const 1
+  v43 = call unboxed.cell_at(v34, v40, v42)
+  v44 = load v43, 0
+  v45 = const 0
+  v46 = eq v44, v45
+  branch v46, b9, b8
+b6:
+  v69 = const 3
+  v70 = const 0
+  v71 = const 16
+  v72 = call rt.alloc(v71)
+  store v72, 0, v70
+  store v72, 8, v69
+  v73 = move v72
+  jump b12
+b7:
+  v68 = const 1
+  v38 = add v38, v68
+  jump b4
+b8:
+  v57 = load v43, 0
+  v58 = const 1
+  v59 = eq v57, v58
+  branch v59, b11, b10
+b9:
+  v47 = load v43, 8
+  v48 = move v47
+  v49 = call rt.int_to_text(v40)
+  v50 = addr str.7
+  v51 = call rt.int_to_text(v48)
+  v52 = const 32
+  v53 = call rt.alloc(v52)
+  v54 = const 3
+  store v53, 0, v54
+  store v53, 8, v49
+  store v53, 16, v50
+  store v53, 24, v51
+  v55 = call rt.text_concat(v53)
+  v56 = call rt.log(v55)
+  v41 = move v56
+  jump b7
+b10:
+  raise site.8
+b11:
+  v60 = load v43, 8
+  v61 = call rt.int_to_text(v40)
+  v62 = addr str.8
+  v63 = const 24
+  v64 = call rt.alloc(v63)
+  v65 = const 2
+  store v64, 0, v65
+  store v64, 8, v61
+  store v64, 16, v62
+  v66 = call rt.text_concat(v64)
+  v67 = call rt.log(v66)
+  v41 = move v67
+  jump b7
+b12:
+  v74 = load v73, 0
+  v75 = const 0
+  v76 = eq v74, v75
+  branch v76, b13, b14
+b13:
+  v77 = load v73, 8
+  v78 = move v77
+  v79 = const 0
+  v80 = eq v78, v79
+  branch v80, b15, b16
+b14:
+  v94 = load v73, 0
+  v95 = const 1
+  v96 = eq v94, v95
+  branch v96, b20, b19
+b15:
+  v81 = const 7
+  v82 = const 1
+  v83 = const 16
+  v84 = call rt.alloc(v83)
+  store v84, 0, v82
+  store v84, 8, v81
+  v85 = const 1
+  v86 = const 16
+  v87 = call rt.alloc(v86)
+  store v87, 0, v85
+  store v87, 8, v84
+  v73 = move v87
+  jump b17
+b16:
+  v88 = const 1
+  v89 = sub.chk v78, v88 @site.9
+  v90 = const 0
+  v91 = const 16
+  v92 = call rt.alloc(v91)
+  store v92, 0, v90
+  store v92, 8, v89
+  v73 = move v92
+  jump b17
+b17:
+  jump b12
+b18:
+  v130 = const 1
+  v131 = const 0
+  v132 = const 16
+  v133 = call rt.alloc(v132)
+  store v133, 0, v131
+  store v133, 8, v130
+  v134 = move v133
+  jump b29
+b19:
+  v110 = load v73, 0
+  v111 = const 1
+  v112 = eq v110, v111
+  branch v112, b23, b22
+b20:
+  v97 = load v73, 8
+  v98 = load v97, 0
+  v99 = const 1
+  v100 = eq v98, v99
+  branch v100, b21, b19
+b21:
+  v101 = load v97, 8
+  v102 = move v101
+  v103 = addr str.9
+  v104 = call rt.int_to_text(v102)
+  v105 = const 24
+  v106 = call rt.alloc(v105)
+  v107 = const 2
+  store v106, 0, v107
+  store v106, 8, v103
+  store v106, 16, v104
+  v108 = call rt.text_concat(v106)
+  v109 = call rt.log(v108)
+  v93 = move v109
+  jump b18
+b22:
+  v119 = load v73, 0
+  v120 = const 0
+  v121 = eq v119, v120
+  branch v121, b26, b25
+b23:
+  v113 = load v73, 8
+  v114 = load v113, 0
+  v115 = const 0
+  v116 = eq v114, v115
+  branch v116, b24, b22
+b24:
+  v117 = addr str.10
+  v118 = call rt.log(v117)
+  v93 = move v118
+  jump b18
+b25:
+  v125 = load v73, 0
+  v126 = const 2
+  v127 = eq v125, v126
+  branch v127, b28, b27
+b26:
+  v122 = load v73, 8
+  v123 = addr str.11
+  v124 = call rt.log(v123)
+  v93 = move v124
+  jump b18
+b27:
+  raise site.10
+b28:
+  v128 = addr str.12
+  v129 = call rt.log(v128)
+  v93 = move v129
+  jump b18
+b29:
+  v135 = load v134, 0
+  v136 = const 0
+  v137 = eq v135, v136
+  branch v137, b30, b31
+b30:
+  v138 = load v134, 8
+  v139 = move v138
+  v140 = call unboxed.show(v134)
+  v141 = call rt.log(v140)
+  v142 = const 2
+  v143 = gt v139, v142
+  branch v143, b32, b33
+b31:
+  v150 = call unboxed.show(v134)
+  v151 = call rt.log(v150)
+  v152 = addr str.13
+  v153 = move v152
+  v154 = addr str.14
+  v155 = const 24
+  v156 = call rt.alloc(v155)
+  v157 = const 2
+  store v156, 0, v157
+  store v156, 8, v153
+  store v156, 16, v154
+  v158 = call rt.text_concat(v156)
+  v159 = call rt.log(v158)
+  v160 = addr str.15
+  v161 = const 32
+  v162 = call rt.alloc(v161)
+  v163 = const 3
+  store v162, 0, v163
+  store v162, 8, v153
+  store v162, 16, v160
+  store v162, 24, v153
+  v164 = call rt.text_concat(v162)
+  v165 = call rt.log(v164)
+  v166 = const 40
+  v167 = call rt.alloc(v166)
+  v168 = const 4
+  store v167, 0, v168
+  store v167, 8, v153
+  store v167, 16, v153
+  store v167, 24, v153
+  store v167, 32, v153
+  v169 = call rt.text_concat(v167)
+  v170 = call rt.log(v169)
+  v171 = const 0
+  ret v171
+b32:
+  v144 = addr var.unboxed.Walk.Stop
+  v134 = move v144
+  jump b34
+b33:
+  v145 = const 1
+  v146 = add.chk v139, v145 @site.11
+  v147 = const 0
+  v148 = const 16
+  v149 = call rt.alloc(v148)
+  store v149, 0, v147
+  store v149, 8, v146
+  v134 = move v149
+  jump b34
+b34:
+  jump b29
+
+site.0 fault L077 unboxed.lf:12:1
+site.1 internal unboxed.lf:25:9
+site.2 fault L077 unboxed.lf:34:1
+site.3 internal unboxed.lf:43:15
+site.4 internal unboxed.lf:44:14
+site.5 fault L077 unboxed.lf:48:1
+site.6 internal unboxed.lf:55:9
+site.7 fault L077 unboxed.lf:63:1
+site.8 internal unboxed.lf:72:5
+site.9 fault L040 unboxed.lf:83:22
+site.10 internal unboxed.lf:86:3
+site.11 fault L040 unboxed.lf:99:21

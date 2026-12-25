@@ -32,6 +32,8 @@ pub struct Machine<'a> {
     pub short_writes: Option<usize>,
     writes: usize,
     pub mmap_fails: bool,
+    /// Calls of `rt.alloc` so far.
+    pub allocs: usize,
     /// Calls deeper than this fail the callee's stack check, if it has one.
     pub max_depth: usize,
     depth: usize,
@@ -51,6 +53,7 @@ impl<'a> Machine<'a> {
             short_writes: None,
             writes: 0,
             mmap_fails: false,
+            allocs: 0,
             max_depth: 1000,
             depth: 0,
         };
@@ -201,6 +204,7 @@ impl<'a> Machine<'a> {
     pub fn call(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         // A tail call replaces the frame: the callee runs at the same depth, after its check
         let (mut name, mut args) = (name, args.to_vec());
+        self.allocs += usize::from(name == "rt.alloc");
         loop {
             let Some(&function) = self.functions.get(name) else {
                 return self.shim(name, &args);

@@ -9,8 +9,8 @@ use crate::build::lir::{
     BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site, Term,
     dump, site_symbol, text_block,
 };
-use crate::build::lir_eval::run_full;
-use crate::build::{Profile, check, lower_with};
+use crate::build::lir_eval::{Machine, run_full};
+use crate::build::{Profile, check, lower_with, runtime};
 use crate::check::Options;
 
 // Deep enough for `deep_recursion`'s `depth(1000)`; its `depth(100000000)` still overflows
@@ -171,7 +171,7 @@ fn release_binaries_behave_as_debug_binaries() {
 
 // The dump of `function` after `simplify`
 fn simplified(mut function: LirFn) -> String {
-    super::simplify(&mut function);
+    super::simplify(&mut function, &super::sroa::words(&[]));
     dump(&[function], &[])
 }
 
@@ -554,7 +554,10 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
         calls("m.tailer", "m.tail"),
     ];
     assert!(super::inline::run(&mut functions));
-    functions.iter_mut().for_each(super::simplify);
+    let words = super::sroa::words(&[]);
+    for function in &mut functions {
+        super::simplify(function, &words);
+    }
     let user = dump(&functions[1..2], &[]);
     assert!(!user.contains("call"), "{user}");
     assert!(user.contains("div.chk v0, v0 @site.5"), "{user}");
@@ -601,4 +604,58 @@ fn cleanup_shrinks_instructions_blocks_and_registers() {
             );
         }
     }
+}
+
+// What `name` returns for the arguments `setup` places, and how often it calls `rt.alloc`
+fn allocs(
+    source: &str,
+    profile: Profile,
+    name: &str,
+    setup: impl FnOnce(&mut Machine) -> Vec<u64>,
+) -> (u64, usize) {
+    let program = check(&[root().join(source)], &Options::default()).unwrap();
+    let lowered = lower_with(&program, profile).unwrap();
+    let functions: Vec<LirFn> = lowered
+        .functions
+        .iter()
+        .cloned()
+        .chain(runtime::functions())
+        .collect();
+    let mut machine = Machine::new(&functions, &lowered.rodata);
+    let args = setup(&mut machine);
+    let before = machine.allocs;
+    let result = machine.call(name, &args).unwrap();
+    (result, machine.allocs - before)
+}
+
+#[test]
+fn the_collatz_loop_does_not_allocate() {
+    let run = |profile| {
+        let source = "tests/e2e/while_collatz.lf";
+        allocs(source, profile, "while_collatz.main", |_| Vec::new()).1
+    };
+    assert!(run(Profile::Debug) > 100);
+    // The two logs after the loop each make one `int_to_text` and one `text_concat2`
+    assert_eq!(run(Profile::Release), 4);
+}
+
+#[test]
+fn problem008_does_not_allocate() {
+    let source = std::fs::read_to_string(root().join("euler/problem008.lf")).unwrap();
+    let digits: Vec<u64> = source
+        .split_once("= [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .unwrap()
+        .0
+        .split(',')
+        .filter_map(|digit| digit.trim().parse().ok())
+        .collect();
+    assert_eq!(digits.len(), 1000);
+    let run = |profile| {
+        allocs("euler/euler.lf", profile, "problem008.problem008", |m| {
+            vec![m.list(&digits), 13]
+        })
+    };
+    assert_eq!(run(Profile::Debug), (23_514_624_000, 988 * 13));
+    assert_eq!(run(Profile::Release), (23_514_624_000, 0));
 }

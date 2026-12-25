@@ -76,7 +76,7 @@ pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
 }
 
 /// Lowers a checked program to LIR for `profile`: [`Profile::Release`] puts compound literals
-/// of immediates in rodata and runs [`opt::optimize`].
+/// of immediates in rodata, picks lowerings that allocate less, and runs [`opt::optimize`].
 ///
 /// # Errors
 /// An internal lowering error.

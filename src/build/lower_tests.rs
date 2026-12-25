@@ -333,3 +333,109 @@ fn debug_puts_no_compound_in_rodata() {
     let lowered = lower(&compounds(), Profile::Debug).unwrap();
     assert_eq!(consts(&lowered), []);
 }
+
+// `main` logs, for each index, what `match xs[i]` picks from arms that split both payloads
+fn index_program(indices: &[i64]) -> TirProgram {
+    let mut p = Program::default();
+    p.module("m", "");
+    let shape = p.sum("Shape", &[("Dot", None), ("Side", Some(Type::Int))]);
+    let shape_ty = p.symbols[shape[0] as usize].ty.clone();
+    let main = p.declare("main", Type::Nothing);
+    let xs = p.local("xs", Type::List(Box::new(shape_ty.clone())));
+    let mut body = vec![let_(
+        xs,
+        list(
+            shape_ty.clone(),
+            vec![
+                variant(shape[0], None, shape_ty.clone()),
+                variant(shape[1], Some(int(4)), shape_ty.clone()),
+                variant(shape[1], Some(int(9)), shape_ty.clone()),
+            ],
+        ),
+    )];
+    for i in indices {
+        let n = p.local("n", Type::Int);
+        let (ok, err) = (prelude::OK, prelude::ERR);
+        let side = |inner| pvariant(ok, Some(pvariant(shape[1], Some(inner))));
+        body.push(log(match_(
+            index(
+                local(xs, Type::List(Box::new(shape_ty.clone()))),
+                int(*i),
+                true,
+                bounds_result(shape_ty.clone()),
+            ),
+            vec![
+                arm(
+                    pvariant(err, Some(pvariant(prelude::NOT_AN_INTEGER, None))),
+                    text("no"),
+                ),
+                arm(side(TirPat::LitInt(4)), text("four")),
+                arm(pvariant(err, Some(TirPat::Wild)), text("out")),
+                arm(
+                    side(TirPat::Bind(n)),
+                    concat(vec![local(n, Type::Int), text("!")]),
+                ),
+                arm(pvariant(ok, Some(TirPat::Wild)), text("dot")),
+            ],
+            Type::Text,
+        )));
+    }
+    p.define(main, 1, vec![], stmts(body));
+    p.finish(main)
+}
+
+#[test]
+fn a_matched_checked_index_is_fused_in_release_only() {
+    let program = index_program(&[0, 1, 2, 3, -1, i64::MIN, i64::MAX]);
+    for (profile, fused) in [(Profile::Debug, false), (Profile::Release, true)] {
+        let lowered = lower(&program, profile).unwrap();
+        let text = dump(&lowered.functions, &lowered.sites);
+        assert_eq!(text.contains("rt.list_index"), !fused, "{text}");
+        assert_eq!(text.contains(" = ult "), fused, "{text}");
+        assert_eq!(text.contains("rt.text_concat2("), fused, "{text}");
+        let (exit, stderr) = run_program(&lowered, &[b"./lingua-out"]);
+        assert_eq!(
+            (exit, stderr.as_str()),
+            (0, "dot\nfour\n9!\nout\nout\nout\nout\n")
+        );
+    }
+}
+
+// `_` or a binding of the whole `Result` needs the value, so it is still built
+#[test]
+fn an_index_matched_by_a_catch_all_is_not_fused() {
+    for pat in [TirPat::Wild, TirPat::Bind(0)] {
+        let program = main_program(
+            "",
+            vec![TirStmt::Match(
+                index(
+                    list(Type::Int, vec![]),
+                    int(0),
+                    true,
+                    bounds_result(Type::Int),
+                ),
+                vec![stmt_arm(pat, vec![log(text("any"))])],
+            )],
+        );
+        let lowered = lower(&program, Profile::Release).unwrap();
+        assert!(dump(&lowered.functions, &[]).contains("rt.list_index"));
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, "any\n");
+    }
+}
+
+#[test]
+fn only_two_and_three_part_texts_skip_the_list() {
+    for (parts, routine) in [
+        (1, "rt.text_concat("),
+        (2, "rt.text_concat2("),
+        (3, "rt.text_concat3("),
+        (4, "rt.text_concat("),
+    ] {
+        let body = vec![log(concat(vec![text("ab"); parts]))];
+        let lowered = lower(&main_program("", body), Profile::Release).unwrap();
+        let text = dump(&lowered.functions, &[]);
+        assert!(text.contains(routine), "{text}");
+        let want = format!("{}\n", "ab".repeat(parts));
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, want);
+    }
+}
