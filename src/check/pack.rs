@@ -16,7 +16,7 @@ use crate::ast::{Decl, Module, Span, Stmt, TypeExpr, print, quote};
 use crate::lex::{TokenKind, lex_source};
 use crate::parse::parse_source;
 use crate::provider::{self, Generated};
-use crate::tir::{SymbolKind, TirExpr, TirKind, Type};
+use crate::tir::{Symbol, SymbolId, SymbolKind, TirExpr, TirKind, Type};
 
 /// `lingua pack FILE`: the header and the file's bytes, and whether the header is free of
 /// diagnostics (an import that does not resolve). With `focus` (`--fn NAME`) the header has
@@ -658,21 +658,25 @@ fn visible(checked: &Checked, module: &Module, e: &TirExpr) -> bool {
             _ => true,
         }
     }
-    let sees = |id: u32| {
-        let s = &checked.symbols[id as usize];
-        let imported = |name: &str| {
-            module
-                .imports
-                .iter()
-                .any(|i| i.path == s.module && i.names.iter().any(|n| n == name))
-        };
-        s.module == module.key
-            || s.module == "prelude"
-            || imported(&s.name)
-            || matches!(s.kind, SymbolKind::Variant { parent, .. }
-                if imported(&checked.symbols[parent as usize].name))
-    };
+    let sees = |id: u32| sees(&checked.symbols, module, id);
     typed(&e.ty, &sees) && valued(e, &sees)
+}
+
+/// Whether the type or constructor `id` resolves in `module`: its own, the prelude's, or
+/// imported (a constructor also through its type).
+pub(crate) fn sees(symbols: &[Symbol], module: &Module, id: SymbolId) -> bool {
+    let s = &symbols[id as usize];
+    let imported = |name: &str| {
+        module
+            .imports
+            .iter()
+            .any(|i| i.path == s.module && i.names.iter().any(|n| n == name))
+    };
+    s.module == module.key
+        || s.module == "prelude"
+        || imported(&s.name)
+        || matches!(s.kind, SymbolKind::Variant { parent, .. }
+            if imported(&symbols[parent as usize].name))
 }
 
 // The source text `span` covers, across lines
