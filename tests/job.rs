@@ -146,7 +146,7 @@ fn two_jobs_of_one_package_both_write() {
 }
 
 #[test]
-fn debug_and_release_of_one_package_write_their_own_images() {
+fn release_of_one_package_writes_a_smaller_image_than_debug() {
     let dir = workdir("profiles");
     let source = hello(&dir);
     let debug_out = dir.join(Profile::Debug.output_name());
@@ -172,11 +172,8 @@ fn debug_and_release_of_one_package_write_their_own_images() {
             Outcome::Wrote(release_out.clone())
         ]
     );
-    let (debug, release) = (
-        std::fs::read(debug_out).unwrap(),
-        std::fs::read(release_out).unwrap(),
-    );
-    assert!(debug.starts_with(b"\x7fELF") && release.starts_with(b"\x7fELF"));
+    let [debug, release] = [debug_out, release_out].map(|out| std::fs::read(out).unwrap().len());
+    assert!(release < debug, "release {release}, debug {debug}");
 }
 
 #[test]
@@ -334,7 +331,8 @@ fn a_cached_runner_shares_one_check_between_profiles_and_repeats() {
     assert_eq!(third.function_misses, second.function_misses);
     let cold = cold(&dir).unwrap();
     assert!(debug == cold && again == cold);
-    assert!(release == cold_as(&dir, Profile::Release).unwrap());
+    let cold = cold_as(&dir, Profile::Release).unwrap();
+    assert!(release == cold && release != debug);
 }
 
 #[test]

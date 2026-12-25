@@ -34,8 +34,9 @@ pub enum Stage {
 
 /// `debug` or `release`. Check does not read this.
 ///
-/// Release runs the LIR optimizer ([`super::opt`]), so its image
-/// differs from debug's but behaves the same.
+/// Release puts compound literals of immediates in read-only data, runs the LIR optimizer
+/// ([`super::opt`]), and links only what the entry reaches, so its image differs from debug's
+/// but behaves the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.

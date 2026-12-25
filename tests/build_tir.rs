@@ -1,11 +1,13 @@
 //! The backend end to end from hand-built TIR (`tests/support/cases.rs`): every case builds
-//! into an executable for every target on every host, and on a host that is one of those targets
+//! into an executable for every target and profile on every host, and on a host that is one of those targets
 //! each one runs and is compared on stdout, stderr, and exit code. The same cases run through
 //! the LIR evaluator in `src/build/lower_tests.rs`.
 
 mod support;
 
 use lingua::build;
+
+const PROFILES: [build::Profile; 2] = [build::Profile::Debug, build::Profile::Release];
 
 #[test]
 fn every_case_builds() {
@@ -15,14 +17,14 @@ fn every_case_builds() {
             (build::Target::LinuxArm64, b"\x7fELF"),
             (build::Target::DarwinArm64, b"\xcf\xfa\xed\xfe"),
         ] {
-            let image = build::build_target(
-                &case.program,
-                target,
-                build::Link::Static,
-                build::Profile::Debug,
-            )
-            .unwrap_or_else(|err| panic!("{} {target:?}: {err:?}", case.name));
-            assert_eq!(&image[..4], magic, "{}", case.name);
+            for profile in PROFILES {
+                let image =
+                    build::build_target(&case.program, target, build::Link::Static, profile)
+                        .unwrap_or_else(|err| {
+                            panic!("{} {target:?} {profile:?}: {err:?}", case.name)
+                        });
+                assert_eq!(&image[..4], magic, "{}", case.name);
+            }
         }
     }
 }
@@ -40,7 +42,11 @@ fn every_case_runs_natively() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("build_tir");
     std::fs::create_dir_all(&root).unwrap();
     let mut failures = Vec::new();
-    for case in support::cases::all() {
+    let cases = support::cases::all();
+    for (case, profile) in cases
+        .iter()
+        .flat_map(|case| PROFILES.map(|profile| (case, profile)))
+    {
         let target = if cfg!(target_os = "macos") {
             build::Target::DarwinArm64
         } else if cfg!(target_arch = "aarch64") {
@@ -48,14 +54,9 @@ fn every_case_runs_natively() {
         } else {
             build::Target::LinuxAmd64
         };
-        let image = build::build_target(
-            &case.program,
-            target,
-            build::Link::Static,
-            build::Profile::Debug,
-        )
-        .unwrap();
-        let dir = root.join(case.name);
+        let image =
+            build::build_target(&case.program, target, build::Link::Static, profile).unwrap();
+        let dir = root.join(format!("{profile:?}")).join(case.name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = build::write_output(&dir, &image).unwrap();
@@ -75,7 +76,7 @@ fn every_case_runs_natively() {
             .replace("linux", std::env::consts::OS);
         if got != (Some(case.exit), stderr.clone(), true) {
             failures.push(format!(
-                "{}: expected exit {} and {stderr:?}\n  got {got:?}",
+                "{} ({profile:?}): expected exit {} and {stderr:?}\n  got {got:?}",
                 case.name, case.exit
             ));
         }

@@ -127,6 +127,37 @@ fn for_each(b: &mut FnBuilder, n: VReg, body: impl FnOnce(&mut FnBuilder, VReg))
     );
 }
 
+// for i in 0 until n, in two loops: `word` sees each `i` that starts 8 whole bytes, then `byte`
+// each of the `n % 8` left, so neither reaches past `n`. The addresses `i` indexes need no
+// alignment: every target loads and stores unaligned words.
+fn for_each_word(
+    b: &mut FnBuilder,
+    n: VReg,
+    word: impl FnOnce(&mut FnBuilder, VReg),
+    byte: impl FnOnce(&mut FnBuilder, VReg),
+) {
+    let mask = b.konst(-8);
+    let words = b.bin(BinOp::And, n, mask);
+    let zero = b.konst(0);
+    let i = var(b, zero);
+    for (end, step, body) in [
+        (
+            words,
+            8,
+            Box::new(word) as Box<dyn FnOnce(&mut FnBuilder, VReg)>,
+        ),
+        (n, 1, Box::new(byte)),
+    ] {
+        b.while_(
+            |b| b.cmp(CmpOp::Lt, i, end),
+            |b| {
+                body(b, i);
+                b.add_imm(i, step);
+            },
+        );
+    }
+}
+
 // rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks. A block is not always zeroed:
 // a release build reuses heap (`opt::arena`)
 fn alloc() -> LirFn {
@@ -238,20 +269,26 @@ fn clock_now() -> LirFn {
     b.finish()
 }
 
-// rt.bytes_eq(p, q, n) -> 0/1
+// rt.bytes_eq(p, q, n) -> 0/1, a word at a time
 fn bytes_eq() -> LirFn {
     let mut b = FnBuilder::new("rt.bytes_eq", 3, None);
-    for_each(&mut b, 2, |b, i| {
+    let compare = |b: &mut FnBuilder, i, load: fn(&mut FnBuilder, VReg, i32) -> VReg| {
         let x = add(b, 0, i);
         let y = add(b, 1, i);
-        let x = b.load8(x, 0);
-        let y = b.load8(y, 0);
+        let x = load(b, x, 0);
+        let y = load(b, y, 0);
         let differ = b.cmp(CmpOp::Ne, x, y);
         b.if_(differ, |b| {
             let zero = b.konst(0);
             b.ret(Some(zero));
         });
-    });
+    };
+    for_each_word(
+        &mut b,
+        2,
+        |b, i| compare(b, i, FnBuilder::load),
+        |b, i| compare(b, i, FnBuilder::load8),
+    );
     let one = b.konst(1);
     b.ret(Some(one));
     b.finish()
@@ -274,15 +311,25 @@ fn text_eq() -> LirFn {
     b.finish()
 }
 
-// rt.copy(dst, src, n) -> 0: n bytes
+// rt.copy(dst, src, n) -> 0: n bytes, a word at a time; the two runs do not overlap
 fn copy() -> LirFn {
     let mut b = FnBuilder::new("rt.copy", 3, None);
-    for_each(&mut b, 2, |b, i| {
-        let from = add(b, 1, i);
-        let byte = b.load8(from, 0);
-        let to = add(b, 0, i);
-        b.store8(to, 0, byte);
-    });
+    for_each_word(
+        &mut b,
+        2,
+        |b, i| {
+            let from = add(b, 1, i);
+            let word = b.load(from, 0);
+            let to = add(b, 0, i);
+            b.store(to, 0, word);
+        },
+        |b, i| {
+            let from = add(b, 1, i);
+            let byte = b.load8(from, 0);
+            let to = add(b, 0, i);
+            b.store8(to, 0, byte);
+        },
+    );
     let zero = b.konst(0);
     b.ret(Some(zero));
     b.finish()

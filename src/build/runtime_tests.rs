@@ -361,3 +361,87 @@ fn process_with_no_argv_has_an_empty_program_and_no_args() {
 fn every_runtime_function_is_nosplit() {
     assert!(functions().iter().all(|f| f.stack_site.is_none()));
 }
+
+// `n` distinct nonzero bytes at `offset` past an 8-byte boundary, ending exactly at the end of
+// memory, so a read past them is a bad access. Returns their address.
+fn at_the_end(m: &mut Machine, offset: usize, bytes: &[u8]) -> u64 {
+    m.text(&[vec![0xee; offset], bytes.to_vec()].concat()) + 8 + offset as u64
+}
+
+fn pattern(n: usize) -> Vec<u8> {
+    (1..=u8::try_from(n).unwrap()).collect()
+}
+
+#[test]
+fn copy_writes_exactly_n_bytes_at_every_length_and_offset() {
+    for n in 0..=33usize {
+        for (to, from) in (0..8).flat_map(|to| (0..8).map(move |from| (to, from))) {
+            with_machine(|m| {
+                let guarded = m.text(&vec![0xaa; to + n + 16]);
+                let src = at_the_end(m, from, &pattern(n));
+                let dst = guarded + 8 + to as u64;
+                assert_eq!(call(m, "rt.copy", &[dst, src, n as u64]), 0);
+                let want = [vec![0xaa; to], pattern(n), vec![0xaa; 16]].concat();
+                assert_eq!(m.read_text(guarded), want, "n {n}, dst +{to}, src +{from}");
+            });
+        }
+    }
+}
+
+#[test]
+fn copy_reaches_the_end_of_memory_and_no_further() {
+    for n in 0..=33usize {
+        with_machine(|m| {
+            let src = at_the_end(m, 0, &pattern(n));
+            let dst = at_the_end(m, 0, &vec![0; n]);
+            call(m, "rt.copy", &[dst, src, n as u64]);
+            assert_eq!(m.read_text(dst - 8), pattern(n), "n {n}");
+        });
+    }
+}
+
+#[test]
+fn bytes_eq_sees_every_mismatch_and_nothing_outside_n() {
+    for n in 0..=33usize {
+        for (p, q) in (0..8).flat_map(|p| (0..8).map(move |q| (p, q))) {
+            with_machine(|m| {
+                let len = n as u64;
+                // The bytes around the two runs differ
+                let around = |offset: usize, fill: u8, bytes: Vec<u8>| {
+                    [vec![fill; offset], bytes, vec![fill; 9]].concat()
+                };
+                let left = m.text(&around(p, 0x55, pattern(n))) + 8 + p as u64;
+                let same = m.text(&around(q, 0xaa, pattern(n))) + 8 + q as u64;
+                assert_eq!(call(m, "rt.bytes_eq", &[left, same, len]), 1);
+                for wrong in 0..n {
+                    let mut bytes = pattern(n);
+                    bytes[wrong] ^= 0x80;
+                    let other = m.text(&around(q, 0xaa, bytes)) + 8 + q as u64;
+                    assert_eq!(
+                        call(m, "rt.bytes_eq", &[left, other, len]),
+                        0,
+                        "n {n}, +{p}, +{q}, byte {wrong}"
+                    );
+                }
+                // Each side in turn ends at the end of memory
+                let last = at_the_end(m, q, &pattern(n));
+                assert_eq!(call(m, "rt.bytes_eq", &[left, last, len]), 1);
+                assert_eq!(call(m, "rt.bytes_eq", &[last, left, len]), 1);
+            });
+        }
+    }
+}
+
+#[test]
+fn copy_and_bytes_eq_work_in_words() {
+    use crate::build::lir::Inst;
+    let has = |function: &LirFn, wanted: fn(&Inst) -> bool| {
+        function
+            .blocks
+            .iter()
+            .any(|block| block.insts.iter().any(wanted))
+    };
+    assert!(has(&copy(), |i| matches!(i, Inst::Load(..))));
+    assert!(has(&copy(), |i| matches!(i, Inst::Store(..))));
+    assert!(has(&bytes_eq(), |i| matches!(i, Inst::Load(..))));
+}
