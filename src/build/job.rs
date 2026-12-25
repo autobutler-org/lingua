@@ -5,9 +5,11 @@
 //! per `--profile`, or the jobs the source root's `build.lf` submits ([`compile_jobs`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::{Error, check, view, write_image};
-use crate::check::{self as checker, Diagnostic, Options};
+use super::cache::Cache;
+use super::{Error, view, write_image};
+use crate::check::{self as checker, Diagnostic, Options, Package, Verdict};
 use crate::eval::Value;
 use crate::tir::{Symbol, SymbolId, TirProgram};
 
@@ -33,7 +35,7 @@ pub enum Stage {
 ///
 /// Both profiles emit the same image until a later change makes release differ. The field is
 /// on the job so that change has a place to look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.
     Debug,
@@ -133,28 +135,37 @@ impl Job {
     /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
     #[must_use]
     pub fn run(&self) -> Outcome {
-        if self.stop == Stage::Check {
-            let checked = match &self.input {
-                Input::Paths(paths) => checker::check(paths, &self.options),
-                Input::Memory { module, source } => checker::check_source(module, source),
-            };
-            return match checked {
-                Ok(_) => Outcome::Stopped(String::new()),
-                Err(err) => Outcome::Failed(err.into()),
-            };
-        }
-        let linked = match &self.input {
-            Input::Paths(paths) => check(paths, &self.options),
-            Input::Memory { module, source } => {
-                checker::link_source(module, source).map_err(Error::from)
+        self.run_with(None)
+    }
+
+    /// [`Job::run`], reusing and filling `cache`.
+    pub(super) fn run_with(&self, cache: Option<&Cache>) -> Outcome {
+        let refresh = self.options.cache == checker::Cache::Refresh;
+        let verdict = match (&self.input, cache) {
+            (Input::Memory { module, source }, _) => Ok(Verdict::of_source(module, source)),
+            (Input::Paths(paths), None) => {
+                Package::load(paths, &self.options, &checker::parse_module).map(|p| p.verdict())
+            }
+            (Input::Paths(paths), Some(cache)) => {
+                Package::load(paths, &self.options, &|bytes, key| {
+                    cache.parse(refresh, bytes, key)
+                })
+                .map(|package| cache.check(refresh, &package))
             }
         };
-        let program = match linked {
-            Ok(program) => program,
-            Err(err) => return Outcome::Failed(err),
+        let program = match verdict {
+            Err(err) => return Outcome::Failed(err.into()),
+            Ok(Verdict::Unchecked(diagnostics)) => {
+                return Outcome::Failed(Error::Diagnostics(diagnostics));
+            }
+            Ok(_) if self.stop == Stage::Check => return Outcome::Stopped(String::new()),
+            Ok(Verdict::Unlinked(diagnostics)) => {
+                return Outcome::Failed(Error::Diagnostics(diagnostics));
+            }
+            Ok(Verdict::Linked(program)) => program,
         };
         if self.stop == Stage::Program {
-            return Outcome::Program(Box::new(program));
+            return Outcome::Program(program);
         }
         if self.stop != Stage::Write {
             return match view(self.stop, &program) {
@@ -162,7 +173,13 @@ impl Job {
                 Err(err) => Outcome::Failed(err),
             };
         }
-        let image = match super::build_tir(&program, self.link) {
+        let built = match cache {
+            None => super::build_tir(&program, self.link),
+            Some(cache) => super::build_with(&program, self.link, |function| {
+                cache.encode(refresh, function, self.profile)
+            }),
+        };
+        let image = match built {
             Ok(image) => image,
             Err(err) => return Outcome::Failed(err),
         };
@@ -298,7 +315,7 @@ pub enum Outcome {
     /// The job stopped before [`Stage::Write`]. This is that stage's view; nothing was written.
     Stopped(String),
     /// The job stopped at [`Stage::Program`]. Nothing was written.
-    Program(Box<TirProgram>),
+    Program(Arc<TirProgram>),
     /// Check or link failed. The output path was not written.
     Failed(Error),
     /// The image was built and the write failed. No partial file was left at `path`.

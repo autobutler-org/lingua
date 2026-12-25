@@ -23,6 +23,9 @@ use crate::tir::{
     TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirStmt, Type, prelude,
 };
 
+/// Each product's field names and types, in declaration order.
+pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
+
 /// Steps per example: one per expression evaluated, statement entered, or loop back-edge.
 const FUEL: u64 = 100_000;
 /// Bytes per example, counted as the native heap would allocate them (docs/build.md, Value
@@ -128,7 +131,7 @@ pub(crate) type Functions<'a> = HashMap<SymbolId, (usize, &'a TirFn)>;
 struct Machine<'a> {
     symbols: &'a [Symbol],
     /// The source root `fs.read` resolves against; `None` outside a comptime root.
-    root: Option<&'a std::path::Path>,
+    root: Option<&'a crate::check::Loaded>,
     files: Vec<File<'a>>,
     functions: Functions<'a>,
     fuel: u64,
@@ -143,6 +146,10 @@ struct Machine<'a> {
     module: usize,
     /// The last expression entered, which a statement or back-edge out of fuel points at.
     last: Span,
+    /// `clock.now` reads the host clock instead of popping the script (`lingua run`).
+    live_clock: bool,
+    /// `log` writes stderr as it runs instead of only buffering in `logs` (`lingua run`).
+    stream_logs: bool,
 }
 
 fn internal(what: &str) -> Stop {
@@ -182,6 +189,8 @@ impl<'a> Machine<'a> {
             sink: None,
             module: 0,
             last: NOWHERE,
+            live_clock: false,
+            stream_logs: false,
         }
     }
 
@@ -388,6 +397,7 @@ impl<'a> Machine<'a> {
             }
             TirKind::IntIn(source, lo, hi) => self.int_in(e.span, source, *lo, *hi, env),
             TirKind::IntAtLeast(source, lo) => self.int_in(e.span, source, *lo, i64::MAX, env),
+            TirKind::ClockNow if self.live_clock => Ok(Value::Int(unix_seconds())),
             TirKind::ClockNow => self.pop(e.span, "clock"),
             TirKind::ResourceCall(op, args) => {
                 let values = args
@@ -407,7 +417,12 @@ impl<'a> Machine<'a> {
             }
             TirKind::Log(message) => {
                 let message = self.texts(message, env)?;
-                self.logs.push(message.to_string());
+                if self.stream_logs {
+                    // `eprintln!` takes the lock per line, and stderr is unbuffered
+                    eprintln!("{message}");
+                } else {
+                    self.logs.push(message.to_string());
+                }
                 Ok(Value::Nothing)
             }
             TirKind::Let(binds, body) => {
@@ -489,7 +504,7 @@ impl<'a> Machine<'a> {
         let root = self
             .root
             .ok_or_else(|| internal("`fs.read` outside a comptime root"))?;
-        let error = match crate::provider::fs_read(root, path) {
+        let error = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;
                 return self.variant(span, prelude::OK, Some(text));
@@ -825,40 +840,123 @@ impl<'a> Machine<'a> {
     }
 
     fn render(&self, v: &Value) -> String {
-        let name = |id: SymbolId| self.symbols[id as usize].name.as_str();
-        let all = |items: &[Value]| {
-            items
-                .iter()
-                .map(|v| self.render(v))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        match v {
-            Value::Int(n) => n.to_string(),
-            Value::Text(t) => quote(t),
-            Value::Bool(b) => b.to_string(),
-            Value::Nothing => "nothing".to_owned(),
-            Value::List(items) => format!("[{}]", all(items)),
-            Value::Record(id, fields) => format!("{}({})", name(*id), all(fields)),
-            Value::Variant(id, None) => name(*id).to_owned(),
-            Value::Variant(id, Some(p)) => format!("{}({})", name(*id), self.render(p)),
-            Value::Type(generated) => match generated.as_ref() {
-                crate::provider::Generated::Record(fields) => {
-                    format!("type with {} fields", fields.len())
-                }
-                crate::provider::Generated::Sum(variants) => {
-                    format!("type with {} variants", variants.len())
-                }
-                crate::provider::Generated::Module(types) => {
-                    format!("module with {} types", types.len())
-                }
-            },
-            Value::TypeExpr(ty) => crate::check::types::show(self.symbols, ty),
-            Value::Expr(ast) => crate::ast::quote::clean(&format!(
-                "quote({})",
-                crate::ast::print::quote_body(&ast.0)
-            )),
+        render(self.symbols, v)
+    }
+}
+
+// A value as an example report prints it
+fn render(symbols: &[Symbol], v: &Value) -> String {
+    let name = |id: SymbolId| symbols[id as usize].name.as_str();
+    let all = |items: &[Value]| {
+        items
+            .iter()
+            .map(|v| render(symbols, v))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match v {
+        Value::Int(n) => n.to_string(),
+        Value::Text(t) => quote(t),
+        Value::Bool(b) => b.to_string(),
+        Value::Nothing => "nothing".to_owned(),
+        Value::List(items) => format!("[{}]", all(items)),
+        Value::Record(id, fields) => format!("{}({})", name(*id), all(fields)),
+        Value::Variant(id, None) => name(*id).to_owned(),
+        Value::Variant(id, Some(p)) => format!("{}({})", name(*id), render(symbols, p)),
+        Value::Type(generated) => match generated.as_ref() {
+            crate::provider::Generated::Record(fields) => {
+                format!("type with {} fields", fields.len())
+            }
+            crate::provider::Generated::Sum(variants) => {
+                format!("type with {} variants", variants.len())
+            }
+            crate::provider::Generated::Module(types) => {
+                format!("module with {} types", types.len())
+            }
+        },
+        Value::TypeExpr(ty) => crate::check::types::show(symbols, ty),
+        Value::Expr(ast) => {
+            crate::ast::quote::clean(&format!("quote({})", crate::ast::print::quote_body(&ast.0)))
         }
+    }
+}
+
+/// Where two values of one type first differ, walking matching records (`at .field`), lists
+/// (`at [i]`, or `length` when they differ in length), and the payloads of matching variants
+/// (`at Variant`): `at PATH: expected X, got Y`. `None` when they are equal or differ at the
+/// top, where the summary already shows both.
+/// `fields` names each product's fields in declaration order.
+pub(crate) fn diff_values(
+    symbols: &[Symbol],
+    fields: &Fields,
+    expected: &Value,
+    got: &Value,
+) -> Option<String> {
+    diff_at(symbols, fields, "", expected, got)
+}
+
+fn diff_at(
+    symbols: &[Symbol],
+    fields: &Fields,
+    path: &str,
+    expected: &Value,
+    got: &Value,
+) -> Option<String> {
+    let first = |mut pairs: Vec<(String, (&Value, &Value))>| {
+        let i = pairs.iter().position(|(_, (x, y))| x != y)?;
+        let (at, (x, y)) = pairs.swap_remove(i);
+        diff_at(symbols, fields, &at, x, y)
+    };
+    match (expected, got) {
+        (Value::Record(a, xs), Value::Record(b, ys)) if a == b => {
+            let field = |i: usize| {
+                fields
+                    .get(a)
+                    .and_then(|list| list.get(i))
+                    .map_or_else(|| i.to_string(), |(name, _)| name.clone())
+            };
+            first(
+                xs.iter()
+                    .zip(ys.iter())
+                    .enumerate()
+                    .map(|(i, pair)| (format!("{path}.{}", field(i)), pair))
+                    .collect(),
+            )
+        }
+        (Value::List(xs), Value::List(ys)) if xs.len() != ys.len() => {
+            let at = if path.is_empty() {
+                String::new()
+            } else {
+                format!("at {path} ")
+            };
+            Some(format!(
+                "{at}length: expected {}, got {}",
+                xs.len(),
+                ys.len()
+            ))
+        }
+        (Value::List(xs), Value::List(ys)) => first(
+            xs.iter()
+                .zip(ys.iter())
+                .enumerate()
+                .map(|(i, pair)| (format!("{path}[{i}]"), pair))
+                .collect(),
+        ),
+        (Value::Variant(a, Some(x)), Value::Variant(b, Some(y))) if a == b => {
+            let name = &symbols[*a as usize].name;
+            let at = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            diff_at(symbols, fields, &at, x, y)
+        }
+        _ if path.is_empty() || expected == got => None,
+        _ => Some(format!(
+            "at {path}: expected {}, got {}",
+            render(symbols, expected),
+            render(symbols, got)
+        )),
     }
 }
 
@@ -996,7 +1094,13 @@ impl Machine<'_> {
     }
 
     // Runs one function example in module `m`; `None` when it passes
-    fn example(&mut self, m: usize, f: &TirFn, ex: &TirExample) -> Option<Diagnostic> {
+    fn example(
+        &mut self,
+        m: usize,
+        f: &TirFn,
+        ex: &TirExample,
+        fields: &Fields,
+    ) -> Option<Diagnostic> {
         self.reset(m, FUEL);
         let mut env = Env::new();
         let result = self.run(f, ex, &mut env);
@@ -1010,14 +1114,18 @@ impl Machine<'_> {
                 self.module = m;
                 match self.eval(e, &mut env) {
                     Ok(want) if want == got => return None,
-                    Ok(want) => (
-                        "L043",
-                        format!(
+                    Ok(want) => {
+                        let summary = format!(
                             "example \"{label}\" expected {} got {}",
                             self.render(&want),
                             self.render(&got)
-                        ),
-                    ),
+                        );
+                        let d = self.diagnostic("L043", arrow, summary);
+                        return Some(Diagnostic {
+                            help: diff_values(self.symbols, fields, &want, &got),
+                            ..d
+                        });
+                    }
                     Err(stop) => return Some(self.stopped(label, arrow, stop)),
                 }
             }
@@ -1218,6 +1326,7 @@ pub(crate) fn run_examples(
     symbols: &[Symbol],
     modules: &[TirModule],
     skip: &HashSet<SymbolId>,
+    fields: &Fields,
     runnable: &dyn Fn(&TirModule) -> bool,
 ) -> Vec<Diagnostic> {
     let mut machine = Machine::new(symbols, modules, skip);
@@ -1231,7 +1340,7 @@ pub(crate) fn run_examples(
         for f in module.functions.iter().filter(|f| !skip.contains(&f.id)) {
             for ex in &f.examples {
                 if ex.kind == ExampleKind::Function {
-                    out.extend(machine.example(m, f, ex));
+                    out.extend(machine.example(m, f, ex, fields));
                 }
             }
         }
@@ -1261,7 +1370,7 @@ pub(crate) enum Root<'t> {
 
 /// Evaluates the comptime root `root` in module `m` with fuel `100_000`: a `const` initializer,
 /// a bound, a `comptime` expression, or a provider body, which `what` names for `L058`.
-/// `fs.read` resolves against `source_root`. Call it from [`on_big_stack`].
+/// `fs.read` resolves against the source root of `loaded`. Call it from [`on_big_stack`].
 ///
 /// # Errors
 /// A missing function, or the root's fault (`L040`, `L042`, `L076`, `L046`), exception
@@ -1270,13 +1379,13 @@ pub(crate) fn fold(
     symbols: &[Symbol],
     files: Vec<File<'_>>,
     functions: Functions<'_>,
-    source_root: &std::path::Path,
+    loaded: &crate::check::Loaded,
     m: usize,
     root: Root<'_>,
     what: &str,
 ) -> Result<Value, Unfolded> {
     let mut machine = Machine::with(symbols, files, functions);
-    machine.root = Some(source_root);
+    machine.root = Some(loaded);
     machine.reset(m, FUEL);
     let (ran, span) = match root {
         Root::Expr(e) => (machine.eval(e, &mut Env::new()), e.span),
@@ -1358,7 +1467,77 @@ pub(crate) fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// Runs `main` with no arguments on the interpreter with `fuel` steps, and returns what the
 /// native binary would write to stderr; `None` when `main` takes parameters.
 pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
-    on_big_stack(|| interpret_main(program, fuel))
+    let main = program
+        .modules
+        .iter()
+        .flat_map(|m| &m.functions)
+        .find(|f| f.id == program.main)?;
+    if !main.params.is_empty() {
+        return None;
+    }
+    let config = RunConfig {
+        argv: Vec::new(),
+        program_name: String::new(),
+        fuel: Some(fuel),
+        live_clock: false,
+        stream_logs: false,
+    };
+    let help = "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap";
+    Some(on_big_stack(|| interpret_main(program, &config, help)).0)
+}
+
+/// How `lingua run` runs `main`.
+#[derive(Debug, Clone)]
+pub struct RunConfig {
+    /// `Process.args`: the arguments after `--`.
+    pub argv: Vec<String>,
+    /// `Process.program`: the path or module name given to `lingua run`.
+    pub program_name: String,
+    /// The step cap; `None` is unlimited, like the native binary.
+    pub fuel: Option<u64>,
+    /// `clock.now` reads the host's Unix seconds.
+    pub live_clock: bool,
+    /// `log` writes each line to stderr as it runs.
+    pub stream_logs: bool,
+}
+
+/// Runs a linked program's `main` on the interpreter as `config` says, passing a `Process`
+/// built from the host when `main` takes one. Returns the stderr text not already streamed
+/// (the buffered logs, then the exception or fault report) and the exit status: 0 when
+/// `main` returns, 1 on an exception or fault.
+#[must_use]
+pub fn run(program: &crate::tir::TirProgram, config: &RunConfig) -> (String, u8) {
+    let help = "`--fuel` stops `main` after this many steps; omit it to run without a cap, like a built binary";
+    on_big_stack(|| interpret_main(program, config, help))
+}
+
+// Unix seconds now, clamped to `Int`; 0 before 1970
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+// The `Process` the native runtime would fill for `config`
+fn process(config: &RunConfig) -> Value {
+    let text = |t: &str| Value::Text(t.into());
+    let args = config.argv.iter().map(|a| text(a)).collect();
+    let parallelism = std::thread::available_parallelism()
+        .map_or(1, |n| i64::try_from(n.get()).unwrap_or(i64::MAX));
+    let thread = Value::Record(prelude::THREAD, [Value::Int(1), text("main")].into());
+    Value::Record(
+        prelude::PROCESS,
+        [
+            text(&config.program_name),
+            Value::List(args),
+            text(std::env::consts::OS),
+            text(std::env::consts::ARCH),
+            Value::Int(i64::from(std::process::id())),
+            thread,
+            Value::Int(parallelism),
+        ]
+        .into(),
+    )
 }
 
 /// `50_000_000`, matching the `100_000` spelling in the `L042` catalog line.
@@ -1374,14 +1553,26 @@ fn fuel_digits(fuel: u64) -> String {
     out
 }
 
-fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
+fn interpret_main(
+    program: &crate::tir::TirProgram,
+    config: &RunConfig,
+    fuel_help: &str,
+) -> (String, u8) {
     let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
-    let &(m, f) = machine.functions.get(&program.main)?;
-    if !f.params.is_empty() {
-        return None;
-    }
+    machine.live_clock = config.live_clock;
+    machine.stream_logs = config.stream_logs;
+    let Some(&(m, f)) = machine.functions.get(&program.main) else {
+        return ("internal error: the program has no `main`\n".to_owned(), 1);
+    };
+    let args = if f.params.is_empty() {
+        Vec::new()
+    } else {
+        vec![process(config)]
+    };
+    let fuel = config.fuel.unwrap_or(u64::MAX);
     machine.reset(m, fuel);
-    let result = machine.call_fn(f.span, f.id, Vec::new());
+    let result = machine.call_fn(f.span, f.id, args);
+    let exit = u8::from(result.is_err());
     let module = |at: At| &program.modules[at.module];
     let tail = match result {
         Ok(_) => String::new(),
@@ -1398,9 +1589,7 @@ fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String>
                     &header,
                     &file.path,
                     Some((at.span, crate::report::line_of(&file.source, at.span))),
-                    Some(
-                        "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap",
-                    ),
+                    Some(fuel_help),
                 )
             } else {
                 crate::report::fault(code, &file.path, &file.source, Some(at.span))
@@ -1409,5 +1598,5 @@ fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String>
         Err(stop) => format!("{stop:?}\n"),
     };
     let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
-    Some(logs + &tail)
+    (logs + &tail, exit)
 }

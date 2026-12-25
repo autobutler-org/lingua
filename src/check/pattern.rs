@@ -226,14 +226,16 @@ impl Checker<'_> {
     }
 
     /// `L032` for `_` on a closed scrutinee, `L031` for what the arms miss, and `L033` for
-    /// an arm an earlier arm already covers.
+    /// an arm an earlier arm already covers. `span` is the whole `match`; each arm is its
+    /// pattern's span, its own span, and the pattern.
     pub(super) fn exhaustive(
         &mut self,
         m: usize,
-        keyword: Span,
+        span: Span,
         ty: &Type,
-        arms: &[(Span, TirPat)],
+        arms: &[(Span, Span, TirPat)],
     ) {
+        let keyword = super::decl::word_at(span, "match".len());
         let product = matches!(ty, Type::Nominal(id) if matches!(self.symbols[*id as usize].kind, SymbolKind::Type(crate::tir::TypeKind::Product)));
         if *ty == Type::Bool || product {
             let shown = self.show(ty);
@@ -245,8 +247,8 @@ impl Checker<'_> {
             );
             return;
         }
-        for (i, (span, p)) in arms.iter().enumerate() {
-            if arms[..i].iter().any(|(_, q)| subsumes(q, p)) {
+        for (i, (span, _, p)) in arms.iter().enumerate() {
+            if arms[..i].iter().any(|(_, _, q)| subsumes(q, p)) {
                 self.report(
                     m,
                     "L033",
@@ -258,23 +260,53 @@ impl Checker<'_> {
         let shown = self.show(ty);
         if let Some(variants) = self.sum_variants(ty) {
             let names: Vec<String> = variants.iter().map(|(v, _)| self.name_of(*v)).collect();
-            if let Some((span, _)) = arms
+            if let Some((span, arm, p)) = arms
                 .iter()
-                .find(|(_, p)| matches!(p, TirPat::Wild | TirPat::Bind(_)))
+                .find(|(_, _, p)| matches!(p, TirPat::Wild | TirPat::Bind(_)))
             {
                 let summary = format!("`_` on the closed type `{shown}`; name every variant");
-                self.report_help(m, "L032", *span, summary, alternatives(&names));
+                let d = self
+                    .diag(m, "L032", *span, summary)
+                    .help(alternatives(&names));
+                // `_` names nothing its body could use, so each missing variant takes a copy
+                let d = if *p == TirPat::Wild {
+                    let edit = self.wildcard_edit(m, *span, *arm, ty, &variants, arms);
+                    d.edit(edit)
+                } else {
+                    d
+                };
+                self.diags.push(d);
                 return;
             }
         }
-        let pats: Vec<&TirPat> = arms.iter().map(|(_, p)| p).collect();
+        let pats: Vec<&TirPat> = arms.iter().map(|(_, _, p)| p).collect();
         let missing = self.missing(&pats, ty);
         if missing.is_empty() {
             return;
         }
-        if self.sum_variants(ty).is_some() {
+        if let Some(variants) = self.sum_variants(ty) {
             let summary = format!("match on {shown} is missing a variant");
-            self.report_help(m, "L031", keyword, summary, alternatives(&missing));
+            let indent = " ".repeat(arms.first().map_or(2, |(s, _, _)| s.start.column - 1));
+            let at = crate::lex::Location {
+                line: span.end.line,
+                column: 1,
+            };
+            let edit = super::Edit {
+                path: self.path(m).to_owned(),
+                span: Span { start: at, end: at },
+                replacement: self
+                    .arm_patterns(&missing, &variants)
+                    .iter()
+                    .map(|p| format!("{indent}{p} -> ...\n"))
+                    .collect::<Vec<_>>()
+                    .concat(),
+                title: "add the missing arms".to_owned(),
+            };
+            let d = self
+                .diag(m, "L031", keyword, summary)
+                .help(alternatives(&missing))
+                .edit(edit);
+            self.diags.push(d);
         } else {
             let help = if matches!(ty, Type::List(_)) {
                 "add a wildcard arm; list patterns are not exhaustive"
@@ -284,5 +316,89 @@ impl Checker<'_> {
             let summary = format!("match on {shown} is not exhaustive");
             self.report_help(m, "L031", keyword, summary, help.into());
         }
+    }
+
+    // The `L032` fix: the `_` arm at `arm` (its pattern at `span`) becomes one copy per
+    // variant the other arms miss
+    fn wildcard_edit(
+        &self,
+        m: usize,
+        span: Span,
+        arm: Span,
+        ty: &Type,
+        variants: &[(SymbolId, Option<Type>)],
+        arms: &[(Span, Span, TirPat)],
+    ) -> super::Edit {
+        let others: Vec<&TirPat> = arms
+            .iter()
+            .filter(|(_, _, q)| !matches!(q, TirPat::Wild | TirPat::Bind(_)))
+            .map(|(_, _, q)| q)
+            .collect();
+        let missing = self.arm_patterns(&self.missing(&others, ty), variants);
+        let source = self.source(m);
+        let text = crate::report::slice(source, arm).trim_end();
+        let body = &text
+            [crate::report::offset(source, span.end) - crate::report::offset(source, arm.start)..];
+        let indent = format!("\n{}", " ".repeat(arm.start.column - 1));
+        let replacement = missing
+            .iter()
+            .map(|p| format!("{p}{body}"))
+            .collect::<Vec<_>>()
+            .join(&indent);
+        let end = end_of(arm.start, text);
+        // Nothing missing: the arm goes, its lines with it
+        let span = if missing.is_empty() {
+            let line = |line| crate::lex::Location { line, column: 1 };
+            Span {
+                start: line(arm.start.line),
+                end: line(end.line + 1),
+            }
+        } else {
+            Span {
+                start: arm.start,
+                end,
+            }
+        };
+        super::Edit {
+            path: self.path(m).to_owned(),
+            span,
+            replacement,
+            title: "replace `_` with the missing variants".to_owned(),
+        }
+    }
+
+    // `missing` as patterns to write: a bare variant that has a payload takes `(_)`
+    fn arm_patterns(
+        &self,
+        missing: &[String],
+        variants: &[(SymbolId, Option<Type>)],
+    ) -> Vec<String> {
+        missing
+            .iter()
+            .map(|p| {
+                let payload = variants
+                    .iter()
+                    .any(|(v, t)| t.is_some() && self.name_of(*v) == *p);
+                if payload {
+                    format!("{p}(_)")
+                } else {
+                    p.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+// Where `text`, starting at `start`, ends
+fn end_of(start: crate::lex::Location, text: &str) -> crate::lex::Location {
+    match text.rsplit_once('\n') {
+        Some((before, last)) => crate::lex::Location {
+            line: start.line + before.matches('\n').count() + 1,
+            column: last.chars().count() + 1,
+        },
+        None => crate::lex::Location {
+            line: start.line,
+            column: start.column + text.chars().count(),
+        },
     }
 }

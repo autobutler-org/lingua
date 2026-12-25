@@ -1024,7 +1024,7 @@ impl Checker<'_> {
             }
             match pat {
                 Some(pat) => {
-                    pats.push((super::pattern::span_of(&arm.pattern), pat.clone()));
+                    pats.push((super::pattern::span_of(&arm.pattern), arm.span, pat.clone()));
                     out.push(TirArm {
                         span: arm.span,
                         pat,
@@ -1038,7 +1038,7 @@ impl Checker<'_> {
             return (None, all_diverge);
         };
         if ok {
-            self.exhaustive(cx.m, word_at(span, "match".len()), &s.ty, &pats);
+            self.exhaustive(cx.m, span, &s.ty, &pats);
         }
         (ok.then_some(TirStmt::Match(s, out)), all_diverge)
     }
@@ -1061,7 +1061,7 @@ impl Checker<'_> {
                 .as_ref()
                 .and_then(|s| self.pattern(cx, &arm.pattern, &s.ty.clone()));
             if let Some(p) = &pat {
-                pats.push((super::pattern::span_of(&arm.pattern), p.clone()));
+                pats.push((super::pattern::span_of(&arm.pattern), arm.span, p.clone()));
             } else {
                 ok = false;
             }
@@ -1138,7 +1138,7 @@ impl Checker<'_> {
         }
         let s = s?;
         if ok {
-            self.exhaustive(cx.m, word_at(span, "match".len()), &s.ty, &pats);
+            self.exhaustive(cx.m, span, &s.ty, &pats);
         }
         ok.then(|| tx(t, span, TirKind::Match(bx(s), arms_out)))
     }

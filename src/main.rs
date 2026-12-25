@@ -12,7 +12,10 @@ const USAGE: &str = "usage: lingua <command> [args]
 commands:
   lex <file.lf>       print the tokens in a source file, one per line
   parse <file.lf>     print the untyped AST of a source file as an S-expression
-  check [PATH ...]    typecheck modules and their imports; silent when clean
+  check [--format text|json] [PATH ...]
+                      typecheck modules and their imports; silent when clean. `--format json`
+                      prints the diagnostics as a JSON array on stdout (`[]` when clean), with
+                      machine-applicable `edits` for L031, L032, and L079
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -25,6 +28,9 @@ commands:
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
+  run [PATH] [-- ARGS...]
+                      check like build, then run `main` on the interpreter on this host;
+                      ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
   asm PATH            print the amd64 instructions that `build` selects for PATH
@@ -33,10 +39,15 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, pack, and build:
+flags for check, expand, pack, build, and run:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
+
+flags for run:
+  --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
+                      like a built binary. `log` writes stderr as it runs, `clock.now` reads
+                      the host clock, and an exception or fault is exit 1
 
 flags for build:
   --dynamic           link the system C library (libc.so.6 through /lib64/ld-linux-x86-64.so.2)
@@ -97,11 +108,16 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => {
-            with_flags("check", rest, false, |paths, options, _profiles, _link| {
-                run_stopped(paths, options, Stage::Check)
-            })
-        }
+        ["check", rest @ ..] => match json_flag(rest) {
+            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _, _| {
+                if json {
+                    check_json(&paths, &options)
+                } else {
+                    run_stopped(paths, options, Stage::Check)
+                }
+            }),
+            Err(code) => code,
+        },
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
         ["expand", rest @ ..] => with_flags(
             "expand",
@@ -155,6 +171,7 @@ fn main() -> ExitCode {
                 build_paths(&paths, &options, &profiles, link)
             })
         }
+        ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
         ["lir", path] => view(path, Stage::Lir),
@@ -263,6 +280,40 @@ fn with_flags(
         return stop_command(&paths, &options, &profiles);
     }
     run(paths, options, profiles, link)
+}
+
+// Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
+fn json_flag<'a>(args: &[&'a str]) -> Result<(bool, Vec<&'a str>), ExitCode> {
+    let Some(i) = args.iter().position(|arg| *arg == "--format") else {
+        return Ok((false, args.to_vec()));
+    };
+    let json = match args.get(i + 1) {
+        Some(&"text") => false,
+        Some(&"json") => true,
+        Some(other) => {
+            return Err(usage_error(&format!(
+                "`--format {other}` is not a format; use `text` or `json`"
+            )));
+        }
+        None => return Err(usage_error("`--format` needs `text` or `json`")),
+    };
+    let rest = args[..i].iter().chain(&args[i + 2..]).copied().collect();
+    Ok((json, rest))
+}
+
+// `lingua check --format json`: every diagnostic as one JSON array on stdout, `[]` when clean
+fn check_json(paths: &[PathBuf], options: &Options) -> ExitCode {
+    match check::check(paths, options) {
+        Ok(_) => {
+            println!("[]");
+            ExitCode::SUCCESS
+        }
+        Err(check::Error::Diagnostics(diagnostics)) => {
+            println!("{}", check::json(&diagnostics));
+            ExitCode::FAILURE
+        }
+        Err(check::Error::Usage(message)) => usage_error(&message),
+    }
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {
@@ -410,7 +461,7 @@ fn serve_command(paths: &[PathBuf], options: &Options, profiles: &[build::Profil
         listener.path().display()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let mut runner = build::Runner::new();
+    let mut runner = build::Runner::new().cached();
     match listener.run(&mut runner) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => serve_exit(err),
@@ -571,4 +622,69 @@ fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode 
         ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
     };
     report_outcomes(&[PathBuf::new()], vec![job.run()])
+}
+
+// `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]`
+fn run(args: &[&str]) -> ExitCode {
+    let (flags, forwarded) = match args.iter().position(|&arg| arg == "--") {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &[][..]),
+    };
+    let mut options = Options::default();
+    let mut path = None;
+    let mut fuel = None;
+    let (mut refresh, mut offline) = (false, false);
+    let mut flags = flags.iter();
+    while let Some(&arg) = flags.next() {
+        match arg {
+            "--source-root" => match flags.next() {
+                Some(root) => options.source_root = Some(PathBuf::from(root)),
+                None => return usage_error("--source-root needs a directory"),
+            },
+            "--refresh" => refresh = true,
+            "--offline" => offline = true,
+            "--fuel" => match flags.next().map(|n| n.parse::<u64>()) {
+                Some(Ok(n)) if n > 0 => fuel = Some(n),
+                _ => {
+                    return usage_error(
+                        "`--fuel` needs a positive number of steps, e.g. `lingua run --fuel 1000000 main.lf`",
+                    );
+                }
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!(
+                    "unknown flag `{flag}` for run; put program arguments after `--`"
+                ));
+            }
+            name if path.is_none() => path = Some(name),
+            name => {
+                return usage_error(&format!(
+                    "run takes one path, and `{name}` is a second; put program arguments after `--`"
+                ));
+            }
+        }
+    }
+    options.cache = match (refresh, offline) {
+        (true, true) => {
+            return usage_error("--refresh and --offline cannot be used together; pick one");
+        }
+        (true, false) => Cache::Refresh,
+        (false, true) => Cache::Offline,
+        (false, false) => Cache::Default,
+    };
+    let paths: Vec<PathBuf> = path.map(PathBuf::from).into_iter().collect();
+    let program = match build::check(&paths, &options) {
+        Ok(program) => program,
+        Err(err) => return build_error(err),
+    };
+    let config = lingua::eval::RunConfig {
+        argv: forwarded.iter().map(|&arg| arg.to_owned()).collect(),
+        program_name: path.unwrap_or(".").to_owned(),
+        fuel,
+        live_clock: true,
+        stream_logs: true,
+    };
+    let (tail, exit) = lingua::eval::run(&program, &config);
+    eprint!("{tail}");
+    ExitCode::from(exit)
 }

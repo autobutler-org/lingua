@@ -124,6 +124,47 @@ fn structural_equality_walks_records_lists_and_variants() {
     );
 }
 
+fn helps(source: &str) -> Vec<Option<String>> {
+    diagnostics(source).into_iter().map(|d| d.help).collect()
+}
+
+#[test]
+fn a_compound_mismatch_names_the_first_differing_path_in_help() {
+    let with = |expected: &str| SHAPES.replace("EXPECTED", expected);
+    assert_eq!(
+        helps(&with("Ok(Pair(\"b\", [Dot, Box(1)]))")),
+        [Some(
+            "at Ok.name: expected \"b\", got \"a\\\"{{\"".to_owned()
+        )]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot]))")),
+        [Some("at Ok.shapes length: expected 1, got 2".to_owned())]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot, Dot]))")),
+        [Some("at Ok.shapes[1]: expected Dot, got Box(1)".to_owned())]
+    );
+    assert_eq!(
+        helps(&with("Ok(Pair(\"a\\\"{{\", [Dot, Box(2)]))")),
+        [Some("at Ok.shapes[1].Box: expected 2, got 1".to_owned())]
+    );
+    // Different variants at the top have no path to name
+    assert_eq!(helps(&with("Err(Box(1))")), [None]);
+    // A top-level list
+    let list = "fn two(n: Int) -> List<Int>\n  pure\n  example \"two\"\n    n: 1\n    -> EXPECTED\n  end\n\n  return [n, n + 1]\nend fn two\n";
+    assert_eq!(
+        helps(&list.replace("EXPECTED", "[1]")),
+        [Some("length: expected 1, got 2".to_owned())]
+    );
+    assert_eq!(
+        helps(&list.replace("EXPECTED", "[1, 3]")),
+        [Some("at [1]: expected 3, got 2".to_owned())]
+    );
+    // A scalar mismatch stays byte-identical: no help line
+    assert_eq!(helps(CUPS), [None]);
+}
+
 #[test]
 fn exception_arrows_match_the_message_exactly() {
     let source = "fn half(n: Int) -> Int
@@ -686,4 +727,83 @@ fn a_compile_program_exception_is_its_diagnostic() {
         format!("{}: {}", failed.code, failed.summary),
         "L058: exception \"boom\" aborted the comptime evaluation of `build` at build.lf:15:5"
     );
+}
+
+fn run_config(argv: &[&str]) -> super::RunConfig {
+    super::RunConfig {
+        argv: argv.iter().map(|&a| a.to_owned()).collect(),
+        program_name: "prog.lf".to_owned(),
+        fuel: None,
+        live_clock: true,
+        stream_logs: false,
+    }
+}
+
+#[test]
+fn run_passes_a_process_built_from_the_config() {
+    let source = "fn main(process: Process) -> Nothing
+  pure
+
+  log(\"{process.program} {length(process.args)} {process.os} {process.arch}\")
+  for arg in process.args
+    log(arg)
+  end
+  log(\"{process.thread.id} {process.thread.name}\")
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("prog", source).expect("prog checks");
+    // `run_main` still runs only a parameterless `main`
+    assert_eq!(super::run_main(&program, 1_000), None);
+    let (text, exit) = super::run(&program, &run_config(&["-x", "y"]));
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    assert_eq!(text, format!("prog.lf 2 {os} {arch}\n-x\ny\n1 main\n"));
+    assert_eq!(exit, 0);
+}
+
+#[test]
+fn run_reads_the_live_clock_and_exits_one_on_a_fault() {
+    let source = "fn main() -> Nothing
+  reads clock
+
+  let now = clock.now()
+  log(\"{now / now}\")
+  log(\"{now - now - now - now - 9223372036854775807}\")
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("clocked", source).expect("clocked checks");
+    let (text, exit) = super::run(&program, &run_config(&[]));
+    assert!(text.starts_with("1\nfault L040: "), "{text}");
+    assert_eq!(exit, 1);
+}
+
+#[test]
+fn run_fuel_names_its_flag() {
+    let source = "type Loop
+  Go
+end type Loop
+
+fn main() -> Nothing
+  pure
+
+  var state: Loop = Go
+  while state is Go
+    set state = Go
+  end
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("spin", source).expect("spin checks");
+    let config = super::RunConfig {
+        fuel: Some(10),
+        ..run_config(&[])
+    };
+    let (text, exit) = super::run(&program, &config);
+    assert!(
+        text.starts_with("fault L042: fuel exceeded (10 steps)\n"),
+        "{text}"
+    );
+    assert!(text.contains("`--fuel`"), "{text}");
+    assert_eq!(exit, 1);
 }

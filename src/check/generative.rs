@@ -122,6 +122,7 @@ impl Checker<'_> {
                 self.offline(m, name, name_span);
                 None
             } else {
+                self.loaded.set_live();
                 match self.eval_root(m, Root::Body(&stmts, name_span), &format!("`type {name}`")) {
                     Some(Value::Type(generated)) => self.spell(m, name, name_span, &generated),
                     _ => None,
@@ -207,7 +208,18 @@ impl Checker<'_> {
                 self.path(m)
             );
             let help = format!("import {tname} from \"{key}\"");
-            self.report_help(m, "L079", span, summary, help);
+            let top = crate::lex::Location { line: 1, column: 1 };
+            let edit = super::Edit {
+                path: self.path(m).to_owned(),
+                span: Span {
+                    start: top,
+                    end: top,
+                },
+                replacement: format!("{help}\n"),
+                title: help.clone(),
+            };
+            let d = self.diag(m, "L079", span, summary).help(help).edit(edit);
+            self.diags.push(d);
         }
         seen.then(|| generated.map(&|t| super::types::show(&self.symbols, t)))
     }
@@ -303,6 +315,7 @@ impl Checker<'_> {
                 cached
             }
             Some(steps) => {
+                self.loaded.set_live();
                 let built = self.run_block(m, span, &steps, provides.len());
                 provides
                     .iter()

@@ -1373,7 +1373,7 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
     // A tainted body is dropped from the program, which is only sound after a diagnostic says
     // why; poison alone reports nothing
     debug_assert!(
-        tainted.is_empty() || !diags.is_empty(),
+        tainted.is_empty() || !diags.is_empty() || !loaded.diagnostics.is_empty(),
         "bodies were dropped without a diagnostic: {tainted:?}"
     );
     (
