@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::build::lir::{Block, BlockId, Inst, LirFn, Term};
-use crate::build::runtime;
+use crate::build::{Profile, runtime};
 
 const MAX_INSTS: usize = 25;
 const MAX_BLOCKS: usize = 4;
@@ -13,7 +13,7 @@ const MAX_BLOCKS: usize = 4;
 const MAX_CALLER_INSTS: usize = 2000;
 /// The runtime functions worth a copy at each call. The rest are nosplit loops or wrappers of
 /// the system-call shims and stay calls.
-const RUNTIME: [&str; 2] = ["rt.ok", "rt.err"];
+const RUNTIME: [&str; 3] = ["rt.ok", "rt.err", "rt.inc"];
 
 type Callees = HashMap<String, LirFn>;
 
@@ -40,7 +40,7 @@ fn candidates(functions: &[LirFn]) -> Vec<LirFn> {
         .filter(|function| is_small(function) && !is_recursive(&function.name, &calls))
         .cloned()
         .chain(
-            runtime::functions()
+            runtime::functions(Profile::Release)
                 .into_iter()
                 .filter(|function| RUNTIME.contains(&function.name.as_str())),
         )

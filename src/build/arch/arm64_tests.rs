@@ -654,7 +654,7 @@ fn selection_never_names_x18() {
             term: Term::Ret(Some(3)),
         }],
         stack_site: Some(1),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -678,7 +678,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
             term: Term::Ret(Some(3)),
         }],
         stack_site: Some(0),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -750,7 +750,7 @@ fn checked_division_tests_zero_and_int_min_over_minus_one_before_sdiv() {
             term: Term::Ret(Some(2)),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -860,7 +860,7 @@ fn every_lir_form_selects_to_encodable_progs() {
             },
         ],
         stack_site: Some(1),
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -898,7 +898,7 @@ fn a_tail_call_restores_the_frame_and_branches_to_the_callee() {
             term: Term::TailCall("m.g".to_owned()),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -923,7 +923,7 @@ fn a_frame_with_many_slots_reaches_them_through_x17() {
             term: Term::Ret(Some(40)),
         }],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };

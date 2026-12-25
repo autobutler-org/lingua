@@ -124,6 +124,12 @@ pub fn common_shims(prefix: &str, map_flags: i64) -> Vec<Vec<Prog>> {
             &[Addr::Imm(CLOCK_REALTIME), sp(0)],
             vec![ret()],
         ),
+        c_shim(
+            "rt.sys_munmap",
+            &symbol("munmap"),
+            &[sp(0), sp(8)],
+            vec![ret()],
+        ),
         c_shim("rt.sys_getpid", &symbol("getpid"), &[], int_result(0)),
     ]
 }

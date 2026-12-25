@@ -65,14 +65,20 @@ fn eval(source: &Path) -> Result<(Run, Run), String> {
         lower_with(&program, profile).map_err(|err| format!("{profile:?} lower: {err:?}"))
     });
     let (debug, release) = (debug?, release?);
-    Ok(std::thread::scope(|scope| {
-        let [debug, release] = [&debug, &release].map(|lowered| {
-            spawn(scope, move || {
-                run_full(lowered, &[b"./lingua-out"], MAX_DEPTH)
-            })
-        });
-        (debug.join().unwrap(), release.join().unwrap())
-    }))
+    std::thread::scope(|scope| {
+        let [debug, release] =
+            [(&debug, Profile::Debug), (&release, Profile::Release)].map(|(lowered, profile)| {
+                spawn(scope, move || {
+                    run_full(lowered, profile, &[b"./lingua-out"], MAX_DEPTH)
+                })
+            });
+        let (debug, release) = (debug.join().unwrap(), release.join().unwrap());
+        // Only a fault or an exception leaves references behind
+        if release.output.2 == 0 && release.live > 0 {
+            return Err(format!("release leaks {} blocks", release.live));
+        }
+        Ok((debug.output, release.output))
+    })
 }
 
 fn show((stdout, stderr, exit): &Run) -> String {
@@ -194,7 +200,7 @@ fn cfg_threads_merges_and_prunes_but_keeps_loops() {
             block(vec![], Term::Ret(None)),
         ],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
         param_ranges: vec![],
         lines: crate::build::lir::Lines::default(),
     };
@@ -436,11 +442,13 @@ fn folding_agrees_with_the_evaluator() {
                     .into(),
                 operands: vec![],
             }],
+            shapes: vec![],
         };
         let before = dump(std::slice::from_ref(&program.entry), &[]);
-        let want = run_full(&program, &[], 10);
+        let want = run_full(&program, Profile::Debug, &[], 10).output;
         super::optimize(&mut program);
-        assert_eq!(run_full(&program, &[], 10), want, "{before}");
+        let got = run_full(&program, Profile::Release, &[], 10).output;
+        assert_eq!(got, want, "{before}");
         assert!(
             !program
                 .entry
@@ -578,8 +586,8 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
     assert!(!super::inline::run(&mut functions));
 }
 
-// Instructions, blocks, and registers of the user functions, without heap watermarks: those
-// add instructions to save memory, and here only the cleanup passes are measured
+// Instructions, blocks, and registers of the user functions, without reference counting: that
+// adds instructions to save memory, and here only the cleanup passes are measured
 fn counts(source: &str, profile: Profile) -> [usize; 3] {
     let program = check(
         &[root().join("tests/e2e").join(source)],
@@ -588,9 +596,6 @@ fn counts(source: &str, profile: Profile) -> [usize; 3] {
     .unwrap();
     let mut lowered = lower_with(&program, Profile::Debug).unwrap();
     if profile == Profile::Release {
-        for function in &mut lowered.functions {
-            function.returns_scalar = false;
-        }
         super::optimize(&mut lowered);
     }
     let functions = lowered.functions;
@@ -630,9 +635,9 @@ fn allocs(
         .functions
         .iter()
         .cloned()
-        .chain(runtime::functions())
+        .chain(runtime::functions(profile))
         .collect();
-    let mut machine = Machine::new(&functions, &lowered.rodata);
+    let mut machine = Machine::new(&functions, &lowered.rodata, profile);
     let args = setup(&mut machine);
     let before = machine.allocs;
     let result = machine.call(name, &args).unwrap();

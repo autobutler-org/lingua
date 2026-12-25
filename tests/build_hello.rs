@@ -238,6 +238,7 @@ fn a_dynamic_build_loads_libc_through_the_got() {
             "getpid",
             "gettid",
             "mmap",
+            "munmap",
             "sched_getaffinity",
             "write"
         ]

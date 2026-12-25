@@ -83,9 +83,9 @@
             (log
               (concat
                 (text "pair " : text)
-                (field (local "p" : (nominal "Pair")) 0 : int)
+                (field (local "p" : (nominal "Pair")) "first" : int)
                 (text " " : text)
-                (field (local "p" : (nominal "Pair")) 1 : int)
+                (field (local "p" : (nominal "Pair")) "second" : int)
                 :
                 text)
               :

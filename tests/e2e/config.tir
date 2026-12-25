@@ -261,13 +261,13 @@
                     (concat
                       (field
                         (local "endpoint" : (nominal "Endpoint"))
-                        0
+                        "host"
                         :
                         (nominal "Host"))
                       (text " port " : text)
                       (field
                         (local "endpoint" : (nominal "Endpoint"))
-                        1
+                        "port"
                         :
                         (nominal "Port"))
                       :

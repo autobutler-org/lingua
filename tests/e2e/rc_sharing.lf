@@ -1,0 +1,197 @@
+type Row
+  name: Text
+  cells: List<Text>
+end type Row
+
+type Chain
+  Link(Node)
+  End
+end type Chain
+
+type Node
+  label: Text
+  next: Chain
+end type Node
+
+type Tree
+  Leaf(Text)
+  Fork(List<Tree>)
+end type Tree
+
+type Mark
+  Seen
+  Unseen
+end type Mark
+
+fn grow(xs: List<Text>, left: Int, unused: Text) -> List<Text>
+  pure
+  example "none left"
+    xs: ["a"]
+    left: 0
+    unused: "u"
+    -> ["a"]
+  end
+
+  if left == 0
+    return xs
+  end
+  return grow(xs: join(left: xs, right: ["{left}"]), left: left - 1, unused: "u{left}")
+end fn grow
+
+fn even(xs: List<Text>, n: Int) -> Text
+  pure
+  example "zero"
+    xs: ["a"]
+    n: 0
+    -> "even 1"
+  end
+
+  if n == 0
+    return "even {length(xs)}"
+  end
+  return odd(n: n - 1, note: "n{n}", xs: xs)
+end fn even
+
+fn odd(n: Int, note: Text, xs: List<Text>) -> Text
+  pure
+  example "zero"
+    n: 0
+    note: "a"
+    xs: []
+    -> "odd a"
+  end
+
+  if n == 0
+    return "odd {note}"
+  end
+  return even(xs: join(left: xs, right: [note, note]), n: n - 1)
+end fn odd
+
+fn first(xs: List<Text>) -> Text
+  pure
+  example "one"
+    xs: ["a"]
+    -> "a"
+  end
+
+  match xs[0]
+    Ok(x) -> return x
+    Err(_) -> return "none"
+  end
+end fn first
+
+fn twice(x: Text) -> List<Text>
+  pure
+  example "a"
+    x: "a"
+    -> ["a", "a"]
+  end
+
+  return [x, x]
+end fn twice
+
+fn leaves(t: Tree) -> Int
+  pure
+  example "leaf"
+    t: Leaf("a")
+    -> 1
+  end
+
+  match t
+    Leaf(_) -> return 1
+    Fork(kids) ->
+      var total: Int = 0
+      for kid in kids
+        set total += leaves(kid)
+      end
+      return total
+  end
+end fn leaves
+
+fn show(xs: List<Text>) -> Text
+  pure
+  example "two"
+    xs: ["a", "b"]
+    -> "a.b."
+  end
+
+  var out: Text = ""
+  for x in xs
+    set out = "{out}{x}."
+  end
+  return out
+end fn show
+
+fn main() -> Nothing
+  pure
+
+  var xs: List<Text> = ["{1}", "{2}"]
+  let before = xs
+  set xs = join(left: xs, right: ["{3}"])
+  set xs = join(left: xs, right: ["{4}"])
+  log("{show(before)} {show(xs)}")
+  set xs = join(left: xs, right: xs)
+  log(show(xs))
+  let same = xs
+  set xs = join(left: same, right: same)
+  log("{length(same)} {length(xs)}")
+  for x in before
+    set xs = join(left: xs, right: [x])
+    set xs = xs
+  end
+  log("{length(before)} {length(xs)} {first(xs)} {first([])}")
+  var nums: List<Int> = [1, 2, 3]
+  for i in 0 until 3
+    let more = join(left: [1, 2, 3], right: [i])
+    set nums = join(left: nums, right: more)
+  end
+  log("{length(nums)}")
+  var long: List<Int> = []
+  for i in 0 until 1500
+    set long = join(left: long, right: [i])
+  end
+  set long = join(left: long, right: long)
+  set long = join(left: long, right: [4])
+  var sum: Int = 0
+  for n in long
+    set sum += n
+  end
+  log("{length(long)} {sum}")
+  let cells = twice("{length(nums)}")
+  let rows = [Row(name: "{1}", cells: cells), Row(name: "{2}", cells: join(left: cells, right: cells))]
+  for row in rows
+    log("{row.name} {show(row.cells)}")
+  end
+  log(show(grow(xs: before, left: 5, unused: "x")))
+  log(even(xs: before, n: 6))
+  log(even(xs: before, n: 7))
+  var chain: Chain = End
+  var tree: Tree = Leaf("{0}")
+  for i in 0 until 50
+    set chain = Link(Node(label: "{i}", next: chain))
+    if i < 6
+      set tree = Fork([tree, Leaf("{i}"), tree])
+    end
+  end
+  let whole = chain
+  var count: Int = 0
+  var last: Text = ""
+  while chain is Link(node)
+    set count += 1
+    set last = node.label
+    set chain = node.next
+  end
+  match whole
+    Link(node) -> log("{node.label} {count} {last} {leaves(tree)}")
+    End -> log("empty")
+  end
+  var marks: List<Mark> = [Seen]
+  set marks = join(left: marks, right: [Unseen])
+  for mark in marks
+    match mark
+      Seen -> log("seen")
+      Unseen -> log("unseen")
+    end
+  end
+  return nothing
+end fn main

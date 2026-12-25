@@ -206,7 +206,7 @@ fn a_dynamic_arm64_build_binds_libc_through_glob_dat_slots() {
         })
         .collect();
     slots.sort_unstable();
-    assert_eq!(slots.len(), 7);
+    assert_eq!(slots.len(), 8);
     let relro = one(PT_GNU_RELRO);
     assert_eq!(
         (relro.vaddr + relro.memsz) % PAGE,
@@ -392,10 +392,11 @@ const LC_CODE_SIGNATURE: u32 = 0x1d;
 const LC_BUILD_VERSION: u32 = 0x32;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
 const LC_MAIN: u32 = 0x8000_0028;
-const DARWIN_IMPORTS: [&str; 7] = [
+const DARWIN_IMPORTS: [&str; 8] = [
     "_write",
     "__exit",
     "_mmap",
+    "_munmap",
     "_clock_gettime",
     "_getpid",
     "_pthread_threadid_np",
@@ -663,12 +664,12 @@ fn a_darwin_build_binds_libsystem_through_got_slots() {
     // LC_DYSYMTAB: every symbol is undefined, and __got's indirect entries name them in order
     let dysymtab = command(&image, LC_DYSYMTAB);
     let fields: Vec<u32> = (2..20).map(|i| u32_at(&image, dysymtab + 4 * i)).collect();
-    assert_eq!(fields[..6], [0, 0, 0, 0, 0, 7]);
-    assert_eq!(fields[13], 7, "nindirectsyms");
-    let indirect: Vec<u32> = (0..7)
+    assert_eq!(fields[..6], [0, 0, 0, 0, 0, 8]);
+    assert_eq!(fields[13], 8, "nindirectsyms");
+    let indirect: Vec<u32> = (0..8)
         .map(|i| u32_at(&image, size(fields[12] + 4 * (first_indirect + i))))
         .collect();
-    assert_eq!(indirect, [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(indirect, [0, 1, 2, 3, 4, 5, 6, 7]);
 
     // Every C shim loads its slot with ADRP + LDR and calls it with BLR X16
     let load = Phdr {

@@ -90,7 +90,7 @@ pub enum TypeKind {
     Newtype { base: Type, range: Option<Range> },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Text,

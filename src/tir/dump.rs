@@ -49,7 +49,9 @@ impl Names<'_> {
     fn new(symbols: &[Symbol]) -> Names<'_> {
         let mut seen = HashSet::new();
         let mut duplicated = HashSet::new();
-        for symbol in symbols {
+        // A field only ever prints beside its record
+        let is_field = |symbol: &&Symbol| matches!(symbol.kind, SymbolKind::Field { .. });
+        for symbol in symbols.iter().filter(|symbol| !is_field(symbol)) {
             if !seen.insert(symbol.name.clone()) {
                 duplicated.insert(symbol.name.clone());
             }
@@ -430,14 +432,11 @@ impl Names<'_> {
         };
         self.symbols
             .iter()
-            .enumerate()
-            .find_map(|(id, symbol)| match symbol.kind {
+            .find_map(|symbol| match symbol.kind {
                 SymbolKind::Field {
                     parent: field_parent,
                     index: field_index,
-                } if field_parent == parent && field_index == index => SymbolId::try_from(id)
-                    .ok()
-                    .map(|id| string(&self.label(id))),
+                } if field_parent == parent && field_index == index => Some(string(&symbol.name)),
                 _ => None,
             })
             .unwrap_or_else(|| atom(&index.to_string()))
