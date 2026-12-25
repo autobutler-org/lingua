@@ -2,12 +2,12 @@
 //! runtime residue, plus `rt.entry`, the interned Text blocks, variant singletons, and fault
 //! and exception sites with their reports rendered by `crate::report`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::Profile;
 use super::lir::{
-    BinOp, BlockId, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind, RoData, Site,
-    SiteId, VReg, singleton_block, text_block,
+    BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind,
+    RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
 use crate::ast::Span;
 use crate::report;
@@ -42,6 +42,10 @@ struct Lowerer<'a> {
     widths: HashMap<SymbolId, u32>,
     /// `(caller, callee)` for each tail call of another user function.
     tails: Vec<(SymbolId, SymbolId)>,
+    /// The heap types met so far, `Release` only, and the shape of each; `None` for a type
+    /// whose values are never on the heap.
+    shapes: Vec<Shape>,
+    shape_ids: HashMap<Type, Option<ShapeId>>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -165,12 +169,97 @@ impl<'a> Lowerer<'a> {
         *self.base(ty) == Type::Text
     }
 
-    // The value is the word itself, not a pointer to a block
-    fn is_scalar(&self, ty: &'a Type) -> bool {
-        matches!(
-            self.base(ty),
-            Type::Int | Type::Bool | Type::Nothing | Type::Bound { .. }
-        )
+    // The shape of `ty`'s heap blocks. `None` when its values are immediate words, or are all
+    // singletons in rodata.
+    fn shape(&mut self, ty: &Type) -> Option<ShapeId> {
+        if self.profile == Profile::Debug {
+            return None;
+        }
+        if let Some(id) = self.shape_ids.get(ty) {
+            return *id;
+        }
+        let tir = self.tir;
+        let nominal = match ty {
+            Type::Text | Type::List(_) | Type::Result(..) => None,
+            Type::Nominal(id) => {
+                let symbol = tir.symbols.get(*id as usize)?;
+                let SymbolKind::Type(kind) = &symbol.kind else {
+                    return None;
+                };
+                let id = *id;
+                let has_payload = |s: &Symbol| matches!(&s.kind, SymbolKind::Variant { parent, payload: Some(_), .. } if *parent == id);
+                match kind {
+                    TypeKind::Newtype { base, .. } => return self.shape(base),
+                    TypeKind::Sum if !tir.symbols.iter().any(has_payload) => {
+                        self.shape_ids.insert(ty.clone(), None);
+                        return None;
+                    }
+                    TypeKind::Sum | TypeKind::Product => Some((id, kind)),
+                }
+            }
+            _ => return None,
+        };
+        // Before its children, which may lead back here: a type can be recursive
+        let id = ShapeId::try_from(self.shapes.len()).unwrap_or(ShapeId::MAX);
+        self.shapes.push(Shape {
+            name: self.type_name(ty),
+            children: Children::Fields(Vec::new()),
+        });
+        self.shape_ids.insert(ty.clone(), Some(id));
+        let children = match (ty, nominal) {
+            (Type::List(elem), _) => match self.shape(elem) {
+                Some(elem) => Children::Elems(elem),
+                None => Children::Fields(Vec::new()),
+            },
+            (Type::Result(ok, err), _) => Children::Payload(
+                [(0, self.shape(ok)), (1, self.shape(err))]
+                    .into_iter()
+                    .filter_map(|(tag, shape)| Some((tag, shape?)))
+                    .collect(),
+            ),
+            (_, Some((of, TypeKind::Sum))) => Children::Payload(
+                tir.symbols
+                    .iter()
+                    .filter_map(|symbol| match &symbol.kind {
+                        SymbolKind::Variant {
+                            parent,
+                            tag,
+                            payload: Some(payload),
+                        } if *parent == of => Some((*tag, self.shape(payload)?)),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            (_, Some((of, _))) => Children::Fields(
+                tir.symbols
+                    .iter()
+                    .filter_map(|symbol| match symbol.kind {
+                        SymbolKind::Field { parent, index } if parent == of => {
+                            Some((bytes_offset(index as usize).ok()?, self.shape(&symbol.ty)?))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => Children::Fields(Vec::new()),
+        };
+        self.shapes[id as usize].children = children;
+        Some(id)
+    }
+
+    fn type_name(&self, ty: &Type) -> String {
+        match ty {
+            Type::Nominal(id) => self.tir.symbols.get(*id as usize).map_or_else(
+                || format!("type.{id}"),
+                |symbol| format!("{}.{}", symbol.module, symbol.name),
+            ),
+            Type::List(elem) => format!("List<{}>", self.type_name(elem)),
+            Type::Result(ok, err) => {
+                format!("Result<{}, {}>", self.type_name(ok), self.type_name(err))
+            }
+            Type::Bound { lo, hi } => format!("Int[{lo}..{hi}]"),
+            ty => format!("{ty:?}"),
+        }
     }
 
     fn width(&self, id: SymbolId) -> Lowered<u32> {
@@ -189,6 +278,8 @@ struct FnLowerer<'a, 'p> {
     locals: HashMap<SymbolId, VReg>,
     /// The function being lowered, for tail calls.
     id: SymbolId,
+    /// `LirFn.heap`.
+    heap: BTreeMap<VReg, ShapeId>,
 }
 
 fn bytes_offset(i: usize) -> Lowered<i32> {
@@ -204,9 +295,56 @@ impl<'a> FnLowerer<'a, '_> {
     }
 
     fn bind(&mut self, id: SymbolId, value: VReg) {
+        let v = self.copy(value);
+        self.locals.insert(id, v);
+    }
+
+    // A new register holding `value`
+    fn copy(&mut self, value: VReg) -> VReg {
         let v = self.b.fresh();
         self.b.mov(v, value);
-        self.locals.insert(id, v);
+        self.track_shape(v, self.heap.get(&value).copied());
+        v
+    }
+
+    fn track(&mut self, v: VReg, ty: &Type) {
+        let shape = self.program.shape(ty);
+        self.track_shape(v, shape);
+    }
+
+    fn track_shape(&mut self, v: VReg, shape: Option<ShapeId>) {
+        if let Some(shape) = shape {
+            self.heap.insert(v, shape);
+        }
+    }
+
+    fn children(&self, v: VReg) -> Option<&Children> {
+        let shape = self.heap.get(&v)?;
+        Some(&self.program.shapes[*shape as usize].children)
+    }
+
+    // The payload of the variant `tag` in `value`
+    fn payload(&mut self, value: VReg, tag: i64) -> VReg {
+        let shape = match self.children(value) {
+            Some(Children::Payload(variants)) => variants
+                .iter()
+                .find_map(|&(of, shape)| (i64::from(of) == tag).then_some(shape)),
+            _ => None,
+        };
+        let payload = self.b.load(value, 8);
+        self.track_shape(payload, shape);
+        payload
+    }
+
+    // The element at `off(at)`, which is in `list`
+    fn item(&mut self, list: VReg, at: VReg, off: i32) -> VReg {
+        let shape = match self.children(list) {
+            Some(Children::Elems(shape)) => Some(*shape),
+            _ => None,
+        };
+        let item = self.b.load(at, off);
+        self.track_shape(item, shape);
+        item
     }
 
     fn alloc_words(&mut self, words: usize) -> Lowered<VReg> {
@@ -308,11 +446,16 @@ impl<'a> FnLowerer<'a, '_> {
         if self.program.profile == Profile::Release
             && let Some(sym) = self.program.constant(expr)?
         {
-            return Ok(self.b.addr(&sym));
+            let v = self.b.addr(&sym);
+            self.track(v, &expr.ty);
+            return Ok(v);
         }
-        self.compute(expr)
+        let v = self.compute(expr)?;
+        self.track(v, &expr.ty);
+        Ok(v)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn compute(&mut self, expr: &'a TirExpr) -> Lowered<VReg> {
         Ok(match &expr.kind {
             TirKind::Int(n) => self.b.konst(*n),
@@ -384,10 +527,13 @@ impl<'a> FnLowerer<'a, '_> {
                     texts.push(if self.program.is_text(&part.ty) {
                         value
                     } else {
-                        self.b.call("rt.int_to_text", &[value])
+                        let text = self.b.call("rt.int_to_text", &[value]);
+                        self.track(text, &Type::Text);
+                        text
                     });
                 }
                 let list = self.block_of(Some(texts.len()), &texts)?;
+                self.track(list, &Type::List(Box::new(Type::Text)));
                 self.b.call("rt.text_concat", &[list])
             }
             TirKind::IntIn(source, lo, hi) => self.int_in(source, *lo, *hi)?,
@@ -447,11 +593,7 @@ impl<'a> FnLowerer<'a, '_> {
                 let temps: Vec<VReg> = self
                     .exprs(args)?
                     .into_iter()
-                    .map(|value| {
-                        let temp = self.b.fresh();
-                        self.b.mov(temp, value);
-                        temp
-                    })
+                    .map(|value| self.copy(value))
                     .collect();
                 for (param, temp) in (0..).zip(temps) {
                     self.b.mov(param, temp);
@@ -502,7 +644,7 @@ impl<'a> FnLowerer<'a, '_> {
                 let cond = self.b.cmp_imm(CmpOp::Eq, actual, tag);
                 check(self, cond);
                 if let Some(inner) = inner {
-                    let payload = self.b.load(value, 8);
+                    let payload = self.payload(value, tag);
                     self.pattern(payload, inner, fail)?;
                 }
             }
@@ -523,7 +665,7 @@ impl<'a> FnLowerer<'a, '_> {
                     .cmp_imm(CmpOp::Eq, len, i64::try_from(elems.len()).unwrap_or(-1));
                 check(self, cond);
                 for (i, elem) in elems.iter().enumerate() {
-                    let item = self.b.load(value, bytes_offset(1 + i)?);
+                    let item = self.item(value, value, bytes_offset(1 + i)?);
                     self.pattern(item, elem, fail)?;
                 }
             }
@@ -652,18 +794,14 @@ impl<'a> FnLowerer<'a, '_> {
             TirStmt::ForList(id, list, body) => {
                 // A copy: the list may be a `var` the body sets
                 let list = self.expr(list)?;
-                let list = {
-                    let copy = self.b.fresh();
-                    self.b.mov(copy, list);
-                    copy
-                };
+                let list = self.copy(list);
                 let len = self.b.load(list, 0);
                 let zero = self.b.konst(0);
                 self.counted(zero, len, |f, i| {
                     let three = f.b.konst(3);
                     let off = f.b.bin(BinOp::Shl, i, three);
                     let at = f.b.bin(BinOp::Add, list, off);
-                    let item = f.b.load(at, 8);
+                    let item = f.item(list, at, 8);
                     f.locals.insert(*id, item);
                     f.stmts(body)
                 })?;
@@ -694,7 +832,7 @@ impl<'a> FnLowerer<'a, '_> {
                 self.b.branch(cond, body_block, exit);
                 self.b.switch(body_block);
                 if let Some(id) = payload {
-                    let value = self.b.load(var, 8);
+                    let value = self.payload(var, tag);
                     self.bind(*id, value);
                 }
                 self.stmts(body)?;
@@ -733,14 +871,18 @@ fn lower_fn<'a>(
     let stack = program.fault_site(module, function.span, &["L077"]);
     let params = function.params.len();
     let width = program.width(function.id)?;
-    let returns_scalar = program.is_scalar(&function.ret);
     let mut lowerer = FnLowerer {
         program,
         module,
         b: FnBuilder::new(&name, width, Some(stack)),
         locals: function.params.iter().copied().zip(0..).collect(),
         id: function.id,
+        heap: BTreeMap::new(),
     };
+    for (param, id) in (0..).zip(&function.params) {
+        let ty = &lowerer.program.symbol(*id)?.ty;
+        lowerer.track(param, ty);
+    }
     match &function.body {
         TirBody::Primitive if name == "money.percent" && params == 3 => {
             let result = lowerer.b.call("rt.percent", &[0, 1, 2]);
@@ -759,7 +901,7 @@ fn lower_fn<'a>(
         }
     }
     Ok(LirFn {
-        returns_scalar,
+        heap: lowerer.heap,
         ..lowerer.b.finish()
     })
 }
@@ -853,6 +995,8 @@ fn lower_with(
         sites: Vec::new(),
         widths,
         tails: Vec::new(),
+        shapes: Vec::new(),
+        shape_ids: HashMap::new(),
     };
     let mut functions = Vec::new();
     for module in &program.modules {
@@ -901,6 +1045,7 @@ fn lower_with(
             entry,
             rodata,
             sites: lowerer.sites,
+            shapes: lowerer.shapes,
         },
         lowerer.tails,
     ))

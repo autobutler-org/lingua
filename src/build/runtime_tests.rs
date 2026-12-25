@@ -4,8 +4,8 @@ use super::*;
 use crate::build::lir_eval::{Machine, Stop};
 
 fn with_machine<T>(test: impl FnOnce(&mut Machine) -> T) -> T {
-    let functions = functions();
-    let mut machine = Machine::new(&functions, &[]);
+    let functions = functions(Profile::Debug);
+    let mut machine = Machine::new(&functions, &[], Profile::Debug);
     test(&mut machine)
 }
 
@@ -359,7 +359,11 @@ fn process_with_no_argv_has_an_empty_program_and_no_args() {
 
 #[test]
 fn every_runtime_function_is_nosplit() {
-    assert!(functions().iter().all(|f| f.stack_site.is_none()));
+    assert!(
+        functions(Profile::Release)
+            .iter()
+            .all(|f| f.stack_site.is_none())
+    );
 }
 
 // `n` distinct nonzero bytes at `offset` past an 8-byte boundary, ending exactly at the end of

@@ -140,7 +140,7 @@ pub fn run(function: &mut LirFn) {
 }
 
 // Whether each register has exactly one definition; entry defines the parameters
-fn single_definitions(function: &mut LirFn) -> Vec<bool> {
+pub fn single_definitions(function: &mut LirFn) -> Vec<bool> {
     let mut count: Vec<u32> = (0..function.vregs)
         .map(|v| u32::from(v < function.params))
         .collect();

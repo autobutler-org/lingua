@@ -1,0 +1,522 @@
+(program
+  (main "main")
+  (module "rc_sharing" "rc_sharing.lf"
+    (types
+      (type "Row" product)
+      (type "Chain" sum)
+      (variant "Link" "Chain" 0 (nominal "Node"))
+      (variant "End" "Chain" 1 nil)
+      (type "Node" product)
+      (type "Tree" sum)
+      (variant "Leaf" "Tree" 0 text)
+      (variant "Fork" "Tree" 1 (list (nominal "Tree")))
+      (type "Mark" sum)
+      (variant "Seen" "Mark" 0 nil)
+      (variant "Unseen" "Mark" 1 nil))
+    (functions
+      (fn "grow"
+        (params
+          (param "xs#64" (list text))
+          (param "left" int)
+          (param "unused" text))
+        (list text)
+        pure
+        (examples
+          (example "none left" function
+            (inputs
+              (input "xs#64" (list (text "a" : text) : (list text)))
+              (input "left" (int 0 : int))
+              (input "unused" (text "u" : text)))
+            (value (list (text "a" : text) : (list text)))))
+        (statements
+          (if
+            (cmp eq (local "left" : int) (int 0 : int) : bool)
+            (then (return (local "xs#64" : (list text))))
+            (else))
+          (return
+            (call "grow"
+              (call "join"
+                (local "xs#64" : (list text))
+                (list (concat (local "left" : int) : text) : (list text))
+                :
+                (list text))
+              (sub (local "left" : int) (int 1 : int) : int)
+              (concat (text "u" : text) (local "left" : int) : text)
+              :
+              (list text)))))
+      (fn "even"
+        (params (param "xs#67" (list text)) (param "n#68" int))
+        text
+        pure
+        (examples
+          (example "zero" function
+            (inputs
+              (input "xs#67" (list (text "a" : text) : (list text)))
+              (input "n#68" (int 0 : int)))
+            (value (text "even 1" : text))))
+        (statements
+          (if
+            (cmp eq (local "n#68" : int) (int 0 : int) : bool)
+            (then
+              (return
+                (concat
+                  (text "even " : text)
+                  (call "length"
+                    (local "xs#67" : (list text))
+                    :
+                    (bound 0 int-max))
+                  :
+                  text)))
+            (else))
+          (return
+            (call "odd"
+              (sub (local "n#68" : int) (int 1 : int) : int)
+              (concat (text "n" : text) (local "n#68" : int) : text)
+              (local "xs#67" : (list text))
+              :
+              text))))
+      (fn "odd"
+        (params
+          (param "n#69" int)
+          (param "note" text)
+          (param "xs#71" (list text)))
+        text
+        pure
+        (examples
+          (example "zero" function
+            (inputs
+              (input "n#69" (int 0 : int))
+              (input "note" (text "a" : text))
+              (input "xs#71" (list : (list text))))
+            (value (text "odd a" : text))))
+        (statements
+          (if
+            (cmp eq (local "n#69" : int) (int 0 : int) : bool)
+            (then
+              (return
+                (concat (text "odd " : text) (local "note" : text) : text)))
+            (else))
+          (return
+            (call "even"
+              (call "join"
+                (local "xs#71" : (list text))
+                (list (local "note" : text) (local "note" : text) : (list text))
+                :
+                (list text))
+              (sub (local "n#69" : int) (int 1 : int) : int)
+              :
+              text))))
+      (fn "first"
+        (params (param "xs#72" (list text)))
+        text
+        pure
+        (examples
+          (example "one" function
+            (inputs (input "xs#72" (list (text "a" : text) : (list text))))
+            (value (text "a" : text))))
+        (statements
+          (match
+            (index
+              (local "xs#72" : (list text))
+              (int 0 : int)
+              true
+              :
+              (result text (nominal "BoundsError")))
+            (arms
+              (arm
+                (variant "Ok" (bind "x#76"))
+                (statements (return (local "x#76" : text))))
+              (arm
+                (variant "Err" wild)
+                (statements (return (text "none" : text))))))))
+      (fn "twice"
+        (params (param "x#73" text))
+        (list text)
+        pure
+        (examples
+          (example "a" function
+            (inputs (input "x#73" (text "a" : text)))
+            (value (list (text "a" : text) (text "a" : text) : (list text)))))
+        (statements
+          (return
+            (list (local "x#73" : text) (local "x#73" : text) : (list text)))))
+      (fn "leaves"
+        (params (param "t" (nominal "Tree")))
+        int
+        pure
+        (examples
+          (example "leaf" function
+            (inputs
+              (input "t" (variant "Leaf" (text "a" : text) : (nominal "Tree"))))
+            (value (int 1 : int))))
+        (statements
+          (match
+            (local "t" : (nominal "Tree"))
+            (arms
+              (arm (variant "Leaf" wild) (statements (return (int 1 : int))))
+              (arm
+                (variant "Fork" (bind "kids"))
+                (statements
+                  (let "total" (int 0 : int))
+                  (for-list "kid"
+                    (local "kids" : (list (nominal "Tree")))
+                    (statements
+                      (set "total"
+                        (add
+                          (local "total" : int)
+                          (call "leaves" (local "kid" : (nominal "Tree")) : int)
+                          :
+                          int))))
+                  (return (local "total" : int))))))))
+      (fn "show"
+        (params (param "xs#75" (list text)))
+        text
+        pure
+        (examples
+          (example "two" function
+            (inputs
+              (input "xs#75"
+                (list (text "a" : text) (text "b" : text) : (list text))))
+            (value (text "a.b." : text))))
+        (statements
+          (let "out" (text "" : text))
+          (for-list "x#81"
+            (local "xs#75" : (list text))
+            (statements
+              (set "out"
+                (concat
+                  (local "out" : text)
+                  (local "x#81" : text)
+                  (text "." : text)
+                  :
+                  text))))
+          (return (local "out" : text))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "xs#82"
+            (list
+              (concat (int 1 : int) : text)
+              (concat (int 2 : int) : text)
+              :
+              (list text)))
+          (let "before" (local "xs#82" : (list text)))
+          (set "xs#82"
+            (call "join"
+              (local "xs#82" : (list text))
+              (list (concat (int 3 : int) : text) : (list text))
+              :
+              (list text)))
+          (set "xs#82"
+            (call "join"
+              (local "xs#82" : (list text))
+              (list (concat (int 4 : int) : text) : (list text))
+              :
+              (list text)))
+          (expr
+            (log
+              (concat
+                (call "show" (local "before" : (list text)) : text)
+                (text " " : text)
+                (call "show" (local "xs#82" : (list text)) : text)
+                :
+                text)
+              :
+              nothing))
+          (set "xs#82"
+            (call "join"
+              (local "xs#82" : (list text))
+              (local "xs#82" : (list text))
+              :
+              (list text)))
+          (expr
+            (log (call "show" (local "xs#82" : (list text)) : text) : nothing))
+          (let "same" (local "xs#82" : (list text)))
+          (set "xs#82"
+            (call "join"
+              (local "same" : (list text))
+              (local "same" : (list text))
+              :
+              (list text)))
+          (expr
+            (log
+              (concat
+                (call "length" (local "same" : (list text)) : (bound 0 int-max))
+                (text " " : text)
+                (call "length"
+                  (local "xs#82" : (list text))
+                  :
+                  (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (for-list "x#85"
+            (local "before" : (list text))
+            (statements
+              (set "xs#82"
+                (call "join"
+                  (local "xs#82" : (list text))
+                  (list (local "x#85" : text) : (list text))
+                  :
+                  (list text)))
+              (set "xs#82" (local "xs#82" : (list text)))))
+          (expr
+            (log
+              (concat
+                (call "length"
+                  (local "before" : (list text))
+                  :
+                  (bound 0 int-max))
+                (text " " : text)
+                (call "length"
+                  (local "xs#82" : (list text))
+                  :
+                  (bound 0 int-max))
+                (text " " : text)
+                (call "first" (local "xs#82" : (list text)) : text)
+                (text " " : text)
+                (call "first" (list : (list text)) : text)
+                :
+                text)
+              :
+              nothing))
+          (let "nums"
+            (list (int 1 : int) (int 2 : int) (int 3 : int) : (list int)))
+          (for-range "i#87"
+            (int 0 : int)
+            (int 3 : int)
+            (statements
+              (let "more"
+                (call "join"
+                  (list (int 1 : int) (int 2 : int) (int 3 : int) : (list int))
+                  (list (local "i#87" : (bound 0 2)) : (list int))
+                  :
+                  (list int)))
+              (set "nums"
+                (call "join"
+                  (local "nums" : (list int))
+                  (local "more" : (list int))
+                  :
+                  (list int)))))
+          (expr
+            (log
+              (concat
+                (call "length" (local "nums" : (list int)) : (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (let "long" (list : (list int)))
+          (for-range "i#90"
+            (int 0 : int)
+            (int 1500 : int)
+            (statements
+              (set "long"
+                (call "join"
+                  (local "long" : (list int))
+                  (list (local "i#90" : (bound 0 1499)) : (list int))
+                  :
+                  (list int)))))
+          (set "long"
+            (call "join"
+              (local "long" : (list int))
+              (local "long" : (list int))
+              :
+              (list int)))
+          (set "long"
+            (call "join"
+              (local "long" : (list int))
+              (list (int 4 : int) : (list int))
+              :
+              (list int)))
+          (let "sum" (int 0 : int))
+          (for-list "n#92"
+            (local "long" : (list int))
+            (statements
+              (set "sum" (add (local "sum" : int) (local "n#92" : int) : int))))
+          (expr
+            (log
+              (concat
+                (call "length" (local "long" : (list int)) : (bound 0 int-max))
+                (text " " : text)
+                (local "sum" : int)
+                :
+                text)
+              :
+              nothing))
+          (let "cells"
+            (call "twice"
+              (concat
+                (call "length" (local "nums" : (list int)) : (bound 0 int-max))
+                :
+                text)
+              :
+              (list text)))
+          (let "rows"
+            (list
+              (record "Row"
+                (concat (int 1 : int) : text)
+                (local "cells" : (list text))
+                :
+                (nominal "Row"))
+              (record "Row"
+                (concat (int 2 : int) : text)
+                (call "join"
+                  (local "cells" : (list text))
+                  (local "cells" : (list text))
+                  :
+                  (list text))
+                :
+                (nominal "Row"))
+              :
+              (list (nominal "Row"))))
+          (for-list "row"
+            (local "rows" : (list (nominal "Row")))
+            (statements
+              (expr
+                (log
+                  (concat
+                    (field (local "row" : (nominal "Row")) "name" : text)
+                    (text " " : text)
+                    (call "show"
+                      (field
+                        (local "row" : (nominal "Row"))
+                        "cells"
+                        :
+                        (list text))
+                      :
+                      text)
+                    :
+                    text)
+                  :
+                  nothing))))
+          (expr
+            (log
+              (call "show"
+                (call "grow"
+                  (local "before" : (list text))
+                  (int 5 : int)
+                  (text "x" : text)
+                  :
+                  (list text))
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "even" (local "before" : (list text)) (int 6 : int) : text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "even" (local "before" : (list text)) (int 7 : int) : text)
+              :
+              nothing))
+          (let "chain" (variant "End" : (nominal "Chain")))
+          (let "tree"
+            (variant "Leaf" (concat (int 0 : int) : text) : (nominal "Tree")))
+          (for-range "i#98"
+            (int 0 : int)
+            (int 50 : int)
+            (statements
+              (set "chain"
+                (variant "Link"
+                  (record "Node"
+                    (concat (local "i#98" : (bound 0 49)) : text)
+                    (local "chain" : (nominal "Chain"))
+                    :
+                    (nominal "Node"))
+                  :
+                  (nominal "Chain")))
+              (if
+                (cmp lt (local "i#98" : (bound 0 49)) (int 6 : int) : bool)
+                (then
+                  (set "tree"
+                    (variant "Fork"
+                      (list
+                        (local "tree" : (nominal "Tree"))
+                        (variant "Leaf"
+                          (concat (local "i#98" : (bound 0 49)) : text)
+                          :
+                          (nominal "Tree"))
+                        (local "tree" : (nominal "Tree"))
+                        :
+                        (list (nominal "Tree")))
+                      :
+                      (nominal "Tree"))))
+                (else))))
+          (let "whole" (local "chain" : (nominal "Chain")))
+          (let "count" (int 0 : int))
+          (let "last" (text "" : text))
+          (while-is "chain" "Link" "node#102"
+            (statements
+              (set "count" (add (local "count" : int) (int 1 : int) : int))
+              (set "last"
+                (field (local "node#102" : (nominal "Node")) "label" : text))
+              (set "chain"
+                (field
+                  (local "node#102" : (nominal "Node"))
+                  "next"
+                  :
+                  (nominal "Chain")))))
+          (expr
+            (match
+              (local "whole" : (nominal "Chain"))
+              (arms
+                (arm
+                  (variant "Link" (bind "node#103"))
+                  (expr
+                    (log
+                      (concat
+                        (field
+                          (local "node#103" : (nominal "Node"))
+                          "label"
+                          :
+                          text)
+                        (text " " : text)
+                        (local "count" : int)
+                        (text " " : text)
+                        (local "last" : text)
+                        (text " " : text)
+                        (call "leaves" (local "tree" : (nominal "Tree")) : int)
+                        :
+                        text)
+                      :
+                      nothing)))
+                (arm
+                  (variant "End")
+                  (expr (log (text "empty" : text) : nothing))))
+              :
+              nothing))
+          (let "marks"
+            (list (variant "Seen" : (nominal "Mark")) : (list (nominal "Mark"))))
+          (set "marks"
+            (call "join"
+              (local "marks" : (list (nominal "Mark")))
+              (list
+                (variant "Unseen" : (nominal "Mark"))
+                :
+                (list (nominal "Mark")))
+              :
+              (list (nominal "Mark"))))
+          (for-list "mark"
+            (local "marks" : (list (nominal "Mark")))
+            (statements
+              (expr
+                (match
+                  (local "mark" : (nominal "Mark"))
+                  (arms
+                    (arm
+                      (variant "Seen")
+                      (expr (log (text "seen" : text) : nothing)))
+                    (arm
+                      (variant "Unseen")
+                      (expr (log (text "unseen" : text) : nothing))))
+                  :
+                  nothing))))
+          (return (nothing : nothing)))))))

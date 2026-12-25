@@ -126,8 +126,16 @@
         (statements
           (return
             (mul
-              (field (local "line#74" : (nominal "Line")) 1 : (nominal "Cents"))
-              (field (local "line#74" : (nominal "Line")) 2 : (bound 1 int-max))
+              (field
+                (local "line#74" : (nominal "Line"))
+                "price"
+                :
+                (nominal "Cents"))
+              (field
+                (local "line#74" : (nominal "Line"))
+                "quantity"
+                :
+                (bound 1 int-max))
               :
               (nominal "Cents")))))
       (fn "order_total"

@@ -3,10 +3,16 @@
 //! together they fit the 64 KiB stack reserve.
 //!
 //! The per-target shims they call: `rt.sys_write(fd, ptr, len) -> n`, `rt.sys_exit(code)`,
-//! `rt.sys_mmap(size) -> ptr or 0`, `rt.sys_clock(buf)`, `rt.sys_getpid() -> n`,
+//! `rt.sys_mmap(size) -> ptr or 0`, `rt.sys_munmap(ptr, size)`, `rt.sys_clock(buf)`, `rt.sys_getpid() -> n`,
 //! `rt.sys_gettid() -> n`, and `rt.sys_getaffinity(buf) -> bytes or negative`. Targets also
 //! define the Text blocks `rt.os` and `rt.arch`.
+//!
+//! [`Profile::Debug`] bumps and never frees. [`Profile::Release`] counts references
+//! (docs/build.md, Memory): every block, in rodata too, has its count at `ptr - 8`, and a heap
+//! block has its size at `ptr - 16`. A routine borrows its arguments and returns an owned
+//! block, except that `rt.join` takes over `left`, and `rt.ok` and `rt.err` their payload.
 
+use super::Profile;
 use super::lir::{BinOp, CmpOp, FnBuilder, LirFn, RoData, VReg, singleton_block, text_block};
 use super::prog::SymName;
 use crate::report;
@@ -22,18 +28,47 @@ pub const BSS: [&str; 4] = ["rt.heap_ptr", "rt.heap_end", "rt.stack_limit", "rt.
 
 const CHUNK: i64 = 4 << 20;
 const CHUNK_ALIGN: i64 = 64 << 10;
+
+/// The offset of a block's reference count: 1 for one owner, negative for rodata.
+pub const COUNT: i32 = -8;
+/// The offset of a heap block's size, this header included. A power of two.
+pub const SIZE: i32 = -16;
+/// The count of a block that is never freed.
+pub const IMMORTAL: i64 = -1;
+const HEADER: i64 = 16;
+const MIN_CLASS: i64 = 32;
+/// A block over this is its own mapping.
+const MAX_CLASS: i64 = 4096;
+/// The head of the free list of each size class, at `size / 4`: 8 bytes apart from the
+/// smallest up, so a class needs no logarithm to find.
+const FREE_LISTS: &str = "rt.free_lists";
+const FREE_LISTS_WORDS: i64 = MAX_CLASS / 32 + 1;
+
 const EINTR: i64 = -4;
 const STDERR: i64 = 2;
 
-/// The runtime's functions, in layout order.
+/// The runtime's functions for `profile`, in layout order.
 #[must_use]
-pub fn functions() -> Vec<LirFn> {
-    vec![
-        alloc(),
+pub fn functions(profile: Profile) -> Vec<LirFn> {
+    let counted = profile == Profile::Release;
+    let mut functions = if counted {
+        vec![
+            counted_alloc(),
+            free(),
+            inc(),
+            drop_leaf(),
+            counted_join("rt.join", false),
+            counted_join("rt.join.heap", true),
+            list_index("rt.list_index.heap", true),
+        ]
+    } else {
+        vec![alloc(), join()]
+    };
+    functions.extend([
         die(),
         write_all(),
         log(),
-        clock_now(),
+        clock_now(counted),
         bytes_eq(),
         text_eq(),
         copy(),
@@ -44,17 +79,17 @@ pub fn functions() -> Vec<LirFn> {
         trim(),
         lower(),
         split(),
-        join(),
         result("rt.ok", 0),
         result("rt.err", 1),
-        list_index(),
+        list_index("rt.list_index", false),
         int_in_int(),
         int_in_text(),
         percent(),
         cstr_to_text(),
-        ncpu(),
+        ncpu(counted),
         process(),
-    ]
+    ]);
+    functions
 }
 
 /// The runtime's read-only data.
@@ -69,10 +104,37 @@ pub fn rodata() -> Vec<RoData> {
     ]
 }
 
-/// The `.bss` symbols, 8 bytes each.
+/// The `.bss` symbols for `profile`, 8 bytes each.
 #[must_use]
-pub fn bss() -> Vec<SymName> {
-    BSS.iter().map(|&name| name.to_owned()).collect()
+pub fn bss(profile: Profile) -> Vec<SymName> {
+    let free_lists = (profile == Profile::Release).then_some(FREE_LISTS);
+    BSS.into_iter()
+        .chain(free_lists)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Gives linked `Release` data what reference counting needs of it: an immortal count in the
+/// word before each rodata block a value can point to, and the rest of the free-list table
+/// after its first word. The linker lays both sections out in order, 8-byte aligned, so each
+/// extra word needs only a name of its own.
+pub fn count_data(rodata: &mut Vec<RoData>, bss: &mut Vec<SymName>) {
+    *rodata = std::mem::take(rodata)
+        .into_iter()
+        .flat_map(|block| {
+            // A report is only ever written out
+            let count = (!block.name.starts_with("site.")).then(|| RoData {
+                name: format!("{}.count", block.name),
+                bytes: IMMORTAL.to_le_bytes().to_vec(),
+            });
+            count.into_iter().chain([block])
+        })
+        .collect();
+    if let Some(at) = bss.iter().position(|name| name == FREE_LISTS) {
+        bss.remove(at);
+        bss.push(FREE_LISTS.to_owned());
+        bss.extend((1..FREE_LISTS_WORDS).map(|i| format!("{FREE_LISTS}.{i}")));
+    }
 }
 
 fn add(b: &mut FnBuilder, x: VReg, y: VReg) -> VReg {
@@ -89,7 +151,7 @@ fn add_n(b: &mut FnBuilder, x: VReg, n: i64) -> VReg {
 }
 
 // A mutable copy of `init`
-fn var(b: &mut FnBuilder, init: VReg) -> VReg {
+pub(super) fn var(b: &mut FnBuilder, init: VReg) -> VReg {
     let v = b.fresh();
     b.mov(v, init);
     v
@@ -107,7 +169,7 @@ fn byte_at(b: &mut FnBuilder, text: VReg, i: VReg) -> VReg {
 }
 
 // `&list.elems[i]`
-fn elem_addr(b: &mut FnBuilder, list: VReg, i: VReg) -> VReg {
+pub(super) fn elem_addr(b: &mut FnBuilder, list: VReg, i: VReg) -> VReg {
     let three = b.konst(3);
     let off = b.bin(BinOp::Shl, i, three);
     let at = add(b, list, off);
@@ -115,7 +177,7 @@ fn elem_addr(b: &mut FnBuilder, list: VReg, i: VReg) -> VReg {
 }
 
 // for i in 0 until n
-fn for_each(b: &mut FnBuilder, n: VReg, body: impl FnOnce(&mut FnBuilder, VReg)) {
+pub(super) fn for_each(b: &mut FnBuilder, n: VReg, body: impl FnOnce(&mut FnBuilder, VReg)) {
     let zero = b.konst(0);
     let i = var(b, zero);
     b.while_(
@@ -158,8 +220,7 @@ fn for_each_word(
     }
 }
 
-// rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks. A block is not always zeroed:
-// a release build reuses heap (`opt::arena`)
+// Debug `rt.alloc(bytes) -> ptr`: bump allocation over mmap'd chunks
 fn alloc() -> LirFn {
     let mut b = FnBuilder::new("rt.alloc", 1, None);
     let seven = b.konst(7);
@@ -181,12 +242,7 @@ fn alloc() -> LirFn {
         let size = b.konst(CHUNK);
         let small = b.cmp(CmpOp::ULt, wanted, size);
         b.if_(small, |b| b.mov(wanted, size));
-        let base = b.call("rt.sys_mmap", &[wanted]);
-        let failed = b.cmp_imm(CmpOp::Eq, base, 0);
-        b.if_(failed, |b| {
-            let report = b.addr(OOM);
-            b.call_void("rt.die", &[report]);
-        });
+        let base = map(b, wanted);
         let chunk_end = add(b, base, wanted);
         b.store(end_sym, 0, chunk_end);
         b.mov(p, base);
@@ -194,6 +250,148 @@ fn alloc() -> LirFn {
     let bumped = add(&mut b, p, n);
     b.store(ptr_sym, 0, bumped);
     b.ret(Some(p));
+    b.finish()
+}
+
+// `size` fresh bytes, or `L047`
+fn map(b: &mut FnBuilder, size: VReg) -> VReg {
+    let base = b.call("rt.sys_mmap", &[size]);
+    let failed = b.cmp_imm(CmpOp::Eq, base, 0);
+    b.if_(failed, |b| {
+        let report = b.addr(OOM);
+        b.call_void("rt.die", &[report]);
+    });
+    base
+}
+
+// `&rt.free_lists[size / 32]`
+fn free_list(b: &mut FnBuilder, size: VReg) -> VReg {
+    let table = b.addr(FREE_LISTS);
+    let two = b.konst(2);
+    let off = b.bin(BinOp::Shr, size, two);
+    add(b, table, off)
+}
+
+// Release `rt.alloc(bytes) -> ptr`: a block of the next power of two with one owner. It comes
+// from its class's free list, else off the current slab, or is its own mapping when large.
+// Rounding a mapping up too gives `rt.join` the slack that makes appending amortized O(1);
+// pages nothing writes to cost no memory. A block holds what its last owner left in it.
+fn counted_alloc() -> LirFn {
+    let mut b = FnBuilder::new("rt.alloc", 1, None);
+    let need = add_n(&mut b, 0, HEADER);
+    let size = b.konst(MIN_CLASS);
+    let size = var(&mut b, size);
+    let one = b.konst(1);
+    b.while_(
+        |b| b.cmp(CmpOp::ULt, size, need),
+        |b| b.bin_into(size, BinOp::Shl, size, one),
+    );
+    let block = b.fresh();
+    let max = b.konst(MAX_CLASS);
+    let large = b.cmp(CmpOp::ULt, max, size);
+    b.if_else(
+        large,
+        |b| {
+            // At least a page of every target, so that `munmap` gets whole pages
+            let least = b.konst(CHUNK_ALIGN);
+            let small = b.cmp(CmpOp::ULt, size, least);
+            b.if_(small, |b| b.mov(size, least));
+            let base = map(b, size);
+            b.mov(block, base);
+        },
+        |b| {
+            let list = free_list(b, size);
+            let head = b.load(list, 0);
+            b.if_else(
+                head,
+                |b| {
+                    let next = b.load(head, 0);
+                    b.store(list, 0, next);
+                    b.mov(block, head);
+                },
+                |b| {
+                    let (ptr_sym, end_sym) = (b.addr("rt.heap_ptr"), b.addr("rt.heap_end"));
+                    let ptr = b.load(ptr_sym, 0);
+                    b.mov(block, ptr);
+                    let end = b.load(end_sym, 0);
+                    let next = add(b, block, size);
+                    let full = b.cmp(CmpOp::ULt, end, next);
+                    b.if_(full, |b| {
+                        let slab = b.konst(CHUNK);
+                        let base = map(b, slab);
+                        let end = add(b, base, slab);
+                        b.store(end_sym, 0, end);
+                        b.mov(block, base);
+                    });
+                    let next = add(b, block, size);
+                    b.store(ptr_sym, 0, next);
+                },
+            );
+        },
+    );
+    b.store(block, 0, size);
+    b.store(block, 8, one);
+    let ptr = add_n(&mut b, block, HEADER);
+    b.ret(Some(ptr));
+    b.finish()
+}
+
+// rt.free(ptr): back to its free list, or unmapped. Counts are the caller's business.
+fn free() -> LirFn {
+    let mut b = FnBuilder::new("rt.free", 1, None);
+    let block = add_n(&mut b, 0, -HEADER);
+    let size = b.load(block, 0);
+    let max = b.konst(MAX_CLASS);
+    let large = b.cmp(CmpOp::ULt, max, size);
+    b.if_else(
+        large,
+        |b| b.call_void("rt.sys_munmap", &[block, size]),
+        |b| {
+            let list = free_list(b, size);
+            let head = b.load(list, 0);
+            b.store(block, 0, head);
+            b.store(list, 0, block);
+        },
+    );
+    b.ret(None);
+    b.finish()
+}
+
+// rt.inc(ptr): one more owner, unless it is immortal
+fn inc() -> LirFn {
+    let mut b = FnBuilder::new("rt.inc", 1, None);
+    let count = b.load(0, COUNT);
+    let zero = b.konst(0);
+    let counted = b.cmp(CmpOp::Lt, zero, count);
+    b.if_(counted, |b| {
+        let more = add_n(b, count, 1);
+        b.store(0, COUNT, more);
+    });
+    b.ret(None);
+    b.finish()
+}
+
+/// One owner fewer for `ptr`: `last` runs instead when that was the only one, with the count
+/// left at 1. An immortal count stays as it is.
+pub(super) fn dec(b: &mut FnBuilder, ptr: VReg, last: impl FnOnce(&mut FnBuilder)) {
+    let count = b.load(ptr, COUNT);
+    let one = b.konst(1);
+    let unique = b.cmp(CmpOp::Eq, count, one);
+    b.if_else(unique, last, |b| {
+        let shared = b.cmp(CmpOp::Lt, one, count);
+        b.if_(shared, |b| {
+            let fewer = sub(b, count, one);
+            b.store(ptr, COUNT, fewer);
+        });
+    });
+}
+
+// rt.drop(ptr): one owner fewer for a block that points to nothing. `opt::rc` writes a
+// `rt.drop.<type>` for each type that does.
+fn drop_leaf() -> LirFn {
+    let mut b = FnBuilder::new("rt.drop", 1, None);
+    dec(&mut b, 0, |b| b.call_void("rt.free", &[0]));
+    b.ret(None);
     b.finish()
 }
 
@@ -259,12 +457,15 @@ fn log() -> LirFn {
 }
 
 // rt.clock_now() -> seconds: clock_gettime(CLOCK_REALTIME).tv_sec
-fn clock_now() -> LirFn {
+fn clock_now(counted: bool) -> LirFn {
     let mut b = FnBuilder::new("rt.clock_now", 0, None);
     let size = b.konst(16);
     let buf = b.call("rt.alloc", &[size]);
     b.call_void("rt.sys_clock", &[buf]);
     let seconds = b.load(buf, 0);
+    if counted {
+        b.call_void("rt.free", &[buf]);
+    }
     b.ret(Some(seconds));
     b.finish()
 }
@@ -570,7 +771,7 @@ fn split() -> LirFn {
     b.finish()
 }
 
-// rt.join(left, right) -> list: both element runs copied
+// Debug `rt.join(left, right) -> list`: both element runs copied
 fn join() -> LirFn {
     let mut b = FnBuilder::new("rt.join", 2, None);
     let n = b.load(0, 0);
@@ -593,6 +794,65 @@ fn join() -> LirFn {
     b.finish()
 }
 
+// Release `rt.join(left, right) -> list`, taking over `left`. With no other owner and room for
+// `right`, `left` grows in place: appending is amortized O(1). Else the runs are copied, and
+// `left`'s references move when this was its only owner. `heap` is whether elements are
+// counted. For `join(xs, xs)` the caller holds `right` too, so `left` has two owners.
+fn counted_join(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    let n = b.load(0, 0);
+    let m = b.load(1, 0);
+    let total = add(&mut b, n, m);
+    let three = b.konst(3);
+    let words = b.bin(BinOp::Shl, total, three);
+    let bytes = add_n(&mut b, words, 8);
+    let share = |b: &mut FnBuilder, list: VReg, count: VReg| {
+        if heap {
+            for_each(b, count, |b, i| {
+                let at = elem_addr(b, list, i);
+                let elem = b.load(at, 0);
+                b.call_void("rt.inc", &[elem]);
+            });
+        }
+    };
+    let append = |b: &mut FnBuilder, list: VReg| {
+        share(b, 1, m);
+        let to = elem_addr(b, list, n);
+        let from = add_n(b, 1, 8);
+        let right_bytes = b.bin(BinOp::Shl, m, three);
+        b.call_void("rt.copy", &[to, from, right_bytes]);
+        b.store(list, 0, total);
+    };
+    let count = b.load(0, COUNT);
+    let unique = b.cmp_imm(CmpOp::Eq, count, 1);
+    b.if_(unique, |b| {
+        let size = b.load(0, SIZE);
+        let room = add_n(b, size, -HEADER);
+        let fits = b.cmp(CmpOp::Le, bytes, room);
+        b.if_(fits, |b| {
+            append(b, 0);
+            b.ret(Some(0));
+        });
+    });
+    let list = b.call("rt.alloc", &[bytes]);
+    let to = add_n(&mut b, list, 8);
+    let from = add_n(&mut b, 0, 8);
+    let left_bytes = b.bin(BinOp::Shl, n, three);
+    b.call_void("rt.copy", &[to, from, left_bytes]);
+    append(&mut b, list);
+    b.if_else(
+        unique,
+        |b| b.call_void("rt.free", &[0]),
+        |b| {
+            share(b, 0, n);
+            // Never the last owner here
+            dec(b, 0, |_| {});
+        },
+    );
+    b.ret(Some(list));
+    b.finish()
+}
+
 // rt.ok(v) / rt.err(v) -> Result
 fn result(name: &str, tag: i64) -> LirFn {
     let mut b = FnBuilder::new(name, 1, None);
@@ -611,14 +871,18 @@ fn ret_err(b: &mut FnBuilder, variant: &str) {
     b.ret(Some(err));
 }
 
-// rt.list_index(list, i) -> Ok(elem) or Err(OutOfRange)
-fn list_index() -> LirFn {
-    let mut b = FnBuilder::new("rt.list_index", 2, None);
+// rt.list_index(list, i) -> Ok(elem) or Err(OutOfRange). `heap` is whether the list and the
+// result now share a counted element.
+fn list_index(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
     let len = b.load(0, 0);
     let inside = b.cmp(CmpOp::ULt, 1, len);
     b.if_(inside, |b| {
         let at = elem_addr(b, 0, 1);
         let elem = b.load(at, 0);
+        if heap {
+            b.call_void("rt.inc", &[elem]);
+        }
         let ok = b.call("rt.ok", &[elem]);
         b.ret(Some(ok));
     });
@@ -857,7 +1121,7 @@ fn cstr_to_text() -> LirFn {
 }
 
 // rt.ncpu() -> n: CPUs in the affinity mask, at least 1
-fn ncpu() -> LirFn {
+fn ncpu(counted: bool) -> LirFn {
     let mut b = FnBuilder::new("rt.ncpu", 0, None);
     let size = b.konst(128);
     let mask = b.call("rt.alloc", &[size]);
@@ -883,6 +1147,9 @@ fn ncpu() -> LirFn {
     });
     let none = b.cmp(CmpOp::Eq, count, zero);
     set_if(&mut b, none, count, 1);
+    if counted {
+        b.call_void("rt.free", &[mask]);
+    }
     b.ret(Some(count));
     b.finish()
 }
@@ -894,16 +1161,23 @@ fn process() -> LirFn {
     let initial_sp = b.load(slot, 0);
     let argc = b.load(initial_sp, 0);
     let zero = b.konst(0);
-    let program = b.call("rt.text_new", &[zero]);
+    let program = b.fresh();
     let nargs = var(&mut b, zero);
     let has_program = b.cmp(CmpOp::Lt, zero, argc);
-    b.if_(has_program, |b| {
-        let argv0 = b.load(initial_sp, 8);
-        let text = b.call("rt.cstr_to_text", &[argv0]);
-        b.mov(program, text);
-        let rest = add_n(b, argc, -1);
-        b.mov(nargs, rest);
-    });
+    b.if_else(
+        has_program,
+        |b| {
+            let argv0 = b.load(initial_sp, 8);
+            let text = b.call("rt.cstr_to_text", &[argv0]);
+            b.mov(program, text);
+            let rest = add_n(b, argc, -1);
+            b.mov(nargs, rest);
+        },
+        |b| {
+            let empty = b.call("rt.text_new", &[zero]);
+            b.mov(program, empty);
+        },
+    );
     let three = b.konst(3);
     let words = b.bin(BinOp::Shl, nargs, three);
     let size = add_n(&mut b, words, 8);

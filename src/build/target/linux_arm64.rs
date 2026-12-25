@@ -18,6 +18,7 @@ use crate::build::runtime::OOM;
 
 const SYS_WRITE: i64 = 64;
 const SYS_MMAP: i64 = 222;
+const SYS_MUNMAP: i64 = 215;
 const SYS_GETPID: i64 = 172;
 const SYS_GETTID: i64 = 178;
 const SYS_SCHED_GETAFFINITY: i64 = 123;
@@ -142,6 +143,7 @@ pub fn shims() -> Vec<Vec<Prog>> {
             &[imm(CLOCK_REALTIME), sp(0)],
             vec![ret()],
         ),
+        shim("rt.sys_munmap", SYS_MUNMAP, &[sp(0), sp(8)], vec![ret()]),
         shim("rt.sys_getpid", SYS_GETPID, &[], result(0)),
         shim("rt.sys_gettid", SYS_GETTID, &[], result(0)),
         shim(
