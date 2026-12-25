@@ -9,6 +9,7 @@ use super::lir::{
     BinOp, BlockId, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind, RoData, Site,
     SiteId, VReg, singleton_block, text_block,
 };
+use super::prog::Loc;
 use super::runtime;
 use crate::ast::Span;
 use crate::check::types;
@@ -211,6 +212,8 @@ impl<'a> Lowerer<'a> {
 struct FnLowerer<'a, 'p> {
     program: &'p mut Lowerer<'a>,
     module: &'a TirModule,
+    /// `module`'s index in the program.
+    file: u32,
     b: FnBuilder,
     locals: HashMap<SymbolId, VReg>,
     /// The function being lowered, for tail calls.
@@ -221,7 +224,22 @@ fn bytes_offset(i: usize) -> Lowered<i32> {
     i32::try_from(8 * i).map_err(|_| internal("block offset out of range"))
 }
 
+fn loc(file: u32, span: Span) -> Loc {
+    (file, u32::try_from(span.start.line).unwrap_or(u32::MAX))
+}
+
 impl<'a> FnLowerer<'a, '_> {
+    // Runs `lower` with what it builds placed at `span`, except for the expressions and
+    // statements inside it, which have their own
+    fn at<T>(&mut self, span: Span, lower: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
+        let outer = self.b.at(loc(self.file, span));
+        let value = lower(self)?;
+        if let Some(outer) = outer {
+            self.b.at(outer);
+        }
+        Ok(value)
+    }
+
     fn local(&self, id: SymbolId) -> Lowered<VReg> {
         self.locals
             .get(&id)
@@ -354,7 +372,7 @@ impl<'a> FnLowerer<'a, '_> {
         {
             return Ok(self.b.addr(&sym));
         }
-        self.compute(expr)
+        self.at(expr.span, |f| f.compute(expr))
     }
 
     fn compute(&mut self, expr: &'a TirExpr) -> Lowered<VReg> {
@@ -717,6 +735,7 @@ impl<'a> FnLowerer<'a, '_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn stmt(&mut self, stmt: &'a TirStmt) -> Lowered<()> {
         match stmt {
             TirStmt::Let(id, e) => {
@@ -785,6 +804,7 @@ impl<'a> FnLowerer<'a, '_> {
                 variant,
                 payload,
                 body,
+                ..
             } => {
                 let tag = self.program.tag(*variant)?;
                 let var = self.local(*scrutinee)?;
@@ -819,7 +839,7 @@ impl<'a> FnLowerer<'a, '_> {
             if !self.b.is_open() {
                 break;
             }
-            self.stmt(stmt)?;
+            self.at(stmt.span(), |f| f.stmt(stmt))?;
         }
         Ok(())
     }
@@ -828,6 +848,7 @@ impl<'a> FnLowerer<'a, '_> {
 fn lower_fn<'a>(
     program: &mut Lowerer<'a>,
     module: &'a TirModule,
+    file: u32,
     function: &'a TirFn,
 ) -> Lowered<LirFn> {
     let symbol = program.symbol(function.id)?;
@@ -841,10 +862,15 @@ fn lower_fn<'a>(
         .iter()
         .map(|id| Ok(program.range(&program.symbol(*id)?.ty)))
         .collect::<Lowered<_>>()?;
+    let mut b = FnBuilder::new(&name, width, Some(stack));
+    if program.profile == Profile::Debug {
+        b.track(loc(file, function.span));
+    }
     let mut lowerer = FnLowerer {
         program,
         module,
-        b: FnBuilder::new(&name, width, Some(stack)),
+        file,
+        b,
         locals: function.params.iter().copied().zip(0..).collect(),
         id: function.id,
     };
@@ -965,9 +991,9 @@ fn lower_with(
         tails: Vec::new(),
     };
     let mut functions = Vec::new();
-    for module in &program.modules {
+    for (file, module) in (0..).zip(&program.modules) {
         for function in &module.functions {
-            functions.push(lower_fn(&mut lowerer, module, function)?);
+            functions.push(lower_fn(&mut lowerer, module, file, function)?);
         }
     }
     let main = program

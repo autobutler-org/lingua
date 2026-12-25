@@ -196,6 +196,7 @@ fn cfg_threads_merges_and_prunes_but_keeps_loops() {
         stack_site: None,
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     super::cfg::run(&mut function);
     let [entry, head, body, stuck] = function.blocks.as_slice() else {

@@ -749,3 +749,237 @@ fn darwin_linking_is_reproducible_and_ignores_the_link_mode() {
     assert_eq!(darwin_image(), darwin_image());
     assert_eq!(darwin_image(), hello(Target::DarwinArm64, Link::Static));
 }
+
+/// A section's `sh_type`, `sh_link`, `sh_info`, and `sh_entsize`, its address, and its bytes.
+struct Section {
+    name: String,
+    fields: (u32, u32, u32, u64),
+    addr: u64,
+    bytes: Vec<u8>,
+}
+
+fn sections(image: &[u8]) -> Vec<Section> {
+    const SHT_NOBITS: u32 = 8;
+    let header = |i: usize| usize::try_from(u64_at(image, 0x28)).unwrap() + 64 * i;
+    let range = |at: usize| {
+        let start = usize::try_from(u64_at(image, at + 24)).unwrap();
+        start..start + usize::try_from(u64_at(image, at + 32)).unwrap()
+    };
+    let names = range(header(usize::from(u16_at(image, 0x3e)))).start;
+    (0..usize::from(u16_at(image, 0x3c)))
+        .map(header)
+        .map(|at| Section {
+            name: text_at(image, names + size(u32_at(image, at))).to_owned(),
+            fields: (
+                u32_at(image, at + 4),
+                u32_at(image, at + 40),
+                u32_at(image, at + 44),
+                u64_at(image, at + 56),
+            ),
+            addr: u64_at(image, at + 16),
+            bytes: if u32_at(image, at + 4) == SHT_NOBITS {
+                Vec::new()
+            } else {
+                image[range(at)].to_vec()
+            },
+        })
+        .collect()
+}
+
+fn sleb(bytes: &[u8], at: &mut usize) -> i64 {
+    let start = *at;
+    let raw = uleb(bytes, at);
+    let unused = 64 - 7 * u32::try_from(*at - start).unwrap();
+    raw.cast_signed() << unused >> unused
+}
+
+/// The addresses from one line-table row up to the next, and what the row says of them.
+struct Row {
+    pcs: std::ops::Range<u64>,
+    file: String,
+    line: u64,
+}
+
+// Runs the one v4 line program in `.debug_line`, for the opcodes the writer uses
+fn line_rows(bytes: &[u8]) -> Vec<Row> {
+    assert_eq!(size(u32_at(bytes, 0)), bytes.len() - 4, "unit_length");
+    assert_eq!(u16_at(bytes, 4), 4, "version");
+    let program = 10 + size(u32_at(bytes, 6));
+    // minimum_instruction_length, maximum_operations_per_instruction, default_is_stmt, then
+    // opcode_base after line_base and line_range
+    assert_eq!((&bytes[10..13], bytes[15]), (&[1, 1, 1][..], 13));
+    assert_eq!(bytes[16..28], [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
+    assert_eq!(bytes[28], 0, "no include directories");
+    let mut at = 29;
+    let mut files = Vec::new();
+    while bytes[at] != 0 {
+        let name = text_at(bytes, at).to_owned();
+        at += name.len() + 1;
+        files.push(name);
+        assert_eq!(bytes[at..at + 3], [0, 0, 0], "directory, mtime, length");
+        at += 3;
+    }
+    assert_eq!(at + 1, program, "header_length");
+    at = program;
+    let mut rows = Vec::new();
+    let (mut pc, mut file, mut line) = (0, 1, 1i64);
+    let mut open: Option<(u64, String, u64)> = None;
+    while at < bytes.len() {
+        let opcode = bytes[at];
+        at += 1;
+        let mut ends = false;
+        match opcode {
+            0 => {
+                let len = usize::try_from(uleb(bytes, &mut at)).unwrap();
+                match bytes[at] {
+                    1 => ends = true,
+                    2 => pc = u64_at(bytes, at + 1),
+                    other => panic!("extended opcode {other}"),
+                }
+                at += len;
+            }
+            1 => {}
+            2 => pc += uleb(bytes, &mut at),
+            3 => line += sleb(bytes, &mut at),
+            4 => file = usize::try_from(uleb(bytes, &mut at)).unwrap(),
+            other => panic!("opcode {other}"),
+        }
+        if opcode != 1 && !ends {
+            continue;
+        }
+        if let Some((start, file, line)) = open.take() {
+            assert!(start < pc, "rows ascend");
+            let pcs = start..pc;
+            rows.push(Row { pcs, file, line });
+        }
+        if ends {
+            (pc, file, line) = (0, 1, 1);
+        } else {
+            open = Some((pc, files[file - 1].clone(), u64::try_from(line).unwrap()));
+        }
+    }
+    assert!(open.is_none(), "the last sequence ends");
+    rows
+}
+
+const DEBUG_APP: &str = "import add from \"lib\"
+
+fn main() -> Nothing
+  pure
+
+  var total = 0
+  for i in 0 until 3
+    set total = add(a: total, b: i)
+  end
+  assert total == 3, \"sum\"
+  log(\"{total}\")
+  return nothing
+end fn main
+";
+
+const DEBUG_LIB: &str = "// Pushes the header off line 1
+
+fn add(a: Int, b: Int) -> Int
+  pure
+  example \"adds\"
+    a: 1
+    b: 2
+    -> 3
+  end
+
+  return a + b
+end fn add
+";
+
+#[test]
+fn only_a_debug_elf_has_function_symbols_and_line_numbers() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("debug-info");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lingua.toml"), "version = \"lingua1\"\n").unwrap();
+    std::fs::write(dir.join("app.lf"), DEBUG_APP).unwrap();
+    std::fs::write(dir.join("lib.lf"), DEBUG_LIB).unwrap();
+    let program = build::check(&[dir.join("app.lf")], &lingua::check::Options::default()).unwrap();
+    for target in [Target::LinuxAmd64, Target::LinuxArm64] {
+        for link in [Link::Static, Link::Dynamic] {
+            let image = build::build_target(&program, target, link, Profile::Debug).unwrap();
+            check_debug_sections(&program, target, &image);
+            let image = build::build_target(&program, target, link, Profile::Release).unwrap();
+            for section in sections(&image) {
+                let debug = [".symtab", ".strtab", ".debug_line"].contains(&section.name.as_str());
+                assert!(!debug, "{} in a release image", section.name);
+            }
+        }
+    }
+}
+
+fn check_debug_sections(program: &lingua::tir::TirProgram, target: Target, image: &[u8]) {
+    use build::arch::{amd64, arm64};
+    let phdrs = phdrs(image);
+    let sections = sections(image);
+    let index = |name: &str| sections.iter().position(|s| s.name == name).unwrap();
+    let find = |name: &str| &sections[index(name)];
+    let (symtab, strtab) = (find(".symtab"), find(".strtab"));
+    // The null symbol is the only local one, so the first global is symbol 1
+    let strtab_index = u32::try_from(index(".strtab")).unwrap();
+    assert_eq!(symtab.fields, (2, strtab_index, 1, 24));
+    assert_eq!(strtab.fields, (3, 0, 0, 0));
+    assert_eq!(find(".debug_line").fields, (1, 0, 0, 0));
+    assert_eq!((symtab.addr, strtab.addr), (0, 0), "not loaded");
+    assert_eq!(symtab.bytes[..24], [0; 24]);
+
+    let symbols: Vec<(&str, u64, u64)> = (24..symtab.bytes.len())
+        .step_by(24)
+        .map(|at| {
+            assert_eq!(symtab.bytes[at + 4..at + 6], [0x12, 0], "GLOBAL FUNC");
+            assert_eq!(
+                usize::from(u16_at(&symtab.bytes, at + 6)),
+                index(".text"),
+                "st_shndx"
+            );
+            (
+                text_at(&strtab.bytes, size(u32_at(&symtab.bytes, at))),
+                u64_at(&symtab.bytes, at + 8),
+                u64_at(&symtab.bytes, at + 16),
+            )
+        })
+        .collect();
+    assert!(symbols[0].0.starts_with("_rt0_linux_"), "{}", symbols[0].0);
+    assert_eq!(symbols[0].1, u64_at(image, 0x18), "e_entry");
+    for name in ["rt.entry", "rt.alloc", "rt.fault", "rt.sys_write"] {
+        assert!(symbols.iter().any(|s| s.0 == name), "{name}");
+    }
+
+    let rows = line_rows(&find(".debug_line").bytes);
+    let lowered = build::lower(program).unwrap();
+    assert_eq!(lowered.functions.len(), 2);
+    for function in &lowered.functions {
+        let name = function.name.as_str();
+        let (_, start, len) = *symbols.iter().find(|s| s.0 == name).unwrap();
+        let encoded = match target {
+            Target::LinuxAmd64 => amd64::encode(&amd64::select(function)),
+            _ => arm64::encode(&arm64::select(function)),
+        }
+        .unwrap();
+        assert_eq!(len, encoded.bytes.len() as u64, "{name}");
+        // The image has the function's code at the symbol, but for the fields the linker patches
+        let at = file_at(&phdrs, start);
+        let code = &image[at..at + encoded.bytes.len()];
+        let differ = code.iter().zip(&encoded.bytes).filter(|(a, b)| a != b);
+        assert!(differ.count() <= 4 * encoded.relocs.len(), "{name}");
+
+        let own: Vec<&Row> = rows
+            .iter()
+            .filter(|row| (start..start + len).contains(&row.pcs.start))
+            .collect();
+        let (file, header, lines) = match name {
+            "app.main" => ("app.lf", 3, vec![3, 6, 7, 8, 10, 11, 12]),
+            "lib.add" => ("lib.lf", 3, vec![3, 11]),
+            other => panic!("{other}"),
+        };
+        assert_eq!((own[0].pcs.start, own[0].line), (start, header), "{name}");
+        assert_eq!(own.last().unwrap().pcs.end, start + len, "{name}");
+        assert!(own.iter().all(|row| row.file.ends_with(file)), "{name}");
+        let found: std::collections::BTreeSet<u64> = own.iter().map(|row| row.line).collect();
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), lines, "{name}");
+    }
+}

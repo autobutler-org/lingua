@@ -31,6 +31,7 @@ fn three(as_: As, m: Reg, n: Reg, d: Reg) -> Prog {
         from: Addr::Reg(m),
         reg: Some(n),
         to: Addr::Reg(d),
+        loc: None,
     }
 }
 
@@ -40,6 +41,7 @@ fn imm3(as_: As, value: i64, n: Reg, d: Reg) -> Prog {
         from: Addr::Imm(value),
         reg: Some(n),
         to: Addr::Reg(d),
+        loc: None,
     }
 }
 
@@ -398,12 +400,14 @@ fn pair_rows_cover_pre_index_post_index_and_offset() {
         from: Addr::Reg(X29),
         reg: Some(X30),
         to,
+        loc: None,
     };
     let ldp = |from: Addr| Prog {
         as_: LDP,
         from,
         reg: Some(X29),
         to: Addr::Reg(X30),
+        loc: None,
     };
     check_rows(&[
         (
@@ -479,6 +483,7 @@ fn control_and_symbol_rows_match_reference_bytes() {
                 from: Addr::sym("site.0"),
                 reg: Some(X9),
                 to: Addr::Reg(X9),
+                loc: None,
             },
             "ADD   site.0(SB), X9, X9",
             "29 01 00 91",
@@ -511,6 +516,7 @@ fn symbol_rows_record_their_relocations() {
             },
             reg: Some(X9),
             to: Addr::Reg(X9),
+            loc: None,
         },
         Prog::new(MOVD, Addr::sym("got.write"), Addr::Reg(X16)),
         Prog::new(CALL, Addr::None, Addr::sym("rt.log")),
@@ -615,6 +621,7 @@ fn an_operand_combination_with_no_row_names_the_prog() {
                 from: Addr::Reg(X29),
                 reg: Some(X30),
                 to: mem(RSP, 512),
+                loc: None,
             },
             "STP   X29, X30, 512(RSP)",
         ),
@@ -649,6 +656,7 @@ fn selection_never_names_x18() {
         stack_site: Some(1),
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let text = dump(&select(&function));
     assert!(!text.contains("X18"), "{text}");
@@ -672,6 +680,7 @@ fn line_subtotal_selects_as_in_the_worked_example() {
         stack_site: Some(0),
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     assert_eq!(
@@ -743,6 +752,7 @@ fn checked_division_tests_zero_and_int_min_over_minus_one_before_sdiv() {
         stack_site: None,
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let div = dump(&select(&function(ChkOp::Div)));
     assert!(
@@ -852,6 +862,7 @@ fn every_lir_form_selects_to_encodable_progs() {
         stack_site: Some(1),
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     let text = dump(&progs);
@@ -889,6 +900,7 @@ fn a_tail_call_restores_the_frame_and_branches_to_the_callee() {
         stack_site: None,
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     assert_eq!(
@@ -913,6 +925,7 @@ fn a_frame_with_many_slots_reaches_them_through_x17() {
         stack_site: None,
         returns_scalar: false,
         param_ranges: vec![],
+        lines: crate::build::lir::Lines::default(),
     };
     let progs = select(&function);
     assert!(dump(&progs).contains("  MOVD  X9, -328(X29)\n"));

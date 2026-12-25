@@ -207,7 +207,9 @@ pub enum TirStmt {
     ForList(SymbolId, TirExpr, Vec<TirStmt>),
     /// `for i in low until high`: `low` and `high` are evaluated once.
     ForRange(SymbolId, TirExpr, TirExpr, Vec<TirStmt>),
+    /// `span` is the whole statement.
     WhileIs {
+        span: Span,
         scrutinee: SymbolId,
         variant: SymbolId,
         payload: Option<SymbolId>,
@@ -217,6 +219,26 @@ pub enum TirStmt {
     Match(TirExpr, Vec<TirArm>),
     /// Type `Nothing`.
     Expr(TirExpr),
+}
+
+impl TirStmt {
+    /// Where the statement is; for most kinds, where its first expression is.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            TirStmt::Let(_, e)
+            | TirStmt::Set(_, e)
+            | TirStmt::Return(e)
+            | TirStmt::If(e, ..)
+            | TirStmt::ForList(_, e, _)
+            | TirStmt::ForRange(_, e, ..)
+            | TirStmt::Match(e, _)
+            | TirStmt::Expr(e) => e.span,
+            TirStmt::Assert { span, .. }
+            | TirStmt::Fail { span, .. }
+            | TirStmt::WhileIs { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

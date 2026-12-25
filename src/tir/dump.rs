@@ -252,6 +252,7 @@ impl Names<'_> {
                 variant,
                 payload,
                 body,
+                ..
             } => node(
                 "while-is",
                 [
