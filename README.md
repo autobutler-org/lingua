@@ -17,6 +17,18 @@ make format  # Format code
 
 Run `make` to see every target.
 
+## Editors
+
+`lingua lsp` is a language server on stdin and stdout, with no dependencies. It reports diagnostics and example failures as you type, and answers hover, go to definition, quick fixes, and formatting. Set `lingua lsp` as the server command for `.lf` files. In Neovim:
+
+```lua
+vim.filetype.add({ extension = { lf = "lingua" } })
+vim.lsp.config("lingua", { cmd = { "lingua", "lsp" }, filetypes = { "lingua" }, root_markers = { "lingua.toml" } })
+vim.lsp.enable("lingua")
+```
+
+It never runs a provider effect (`reads net`, `reads catalog`, `reads fs`) or writes `provided/`. Run `lingua check` once to fill the cache, or start `lingua lsp --live` to run effects on each edit.
+
 ## Automation Included
 
 * [Check](./.github/workflows/check.yml)
