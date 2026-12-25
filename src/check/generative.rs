@@ -108,15 +108,19 @@ impl Checker<'_> {
         }
     }
 
-    // `L071` for `name`, which `--offline` cannot generate
-    fn offline(&mut self, m: usize, name: &str, span: Span) {
+    // `L071` for `name`, which `by` (see [`Cache::refuses`]) does not generate
+    fn refused(&mut self, m: usize, name: &str, span: Span, by: &str) {
         let path = provider::cache_name(self.key(m));
         self.report_help(
             m,
             "L071",
             span,
-            format!("`--offline` and `{name}` has no entry in {path}"),
-            "run without `--offline` once to expand it and write the cache".into(),
+            format!("`{by}` and `{name}` has no entry in {path}"),
+            if by == "--offline" {
+                "run without `--offline` once to expand it and write the cache".into()
+            } else {
+                "run `lingua check` once to expand it and write the cache".into()
+            },
         );
     }
 
@@ -141,11 +145,11 @@ impl Checker<'_> {
             match self.cache_file(m).map(|decls| decls.get(name).cloned()) {
                 None => None,
                 Some(Some(hit)) => Some(hit),
-                Some(None) if self.loaded.cache == Cache::Offline => {
-                    self.offline(m, name, name_span);
-                    None
-                }
                 Some(None) => {
+                    if let Some(by) = self.loaded.cache.refuses(effect) {
+                        self.refused(m, name, name_span, by);
+                        return self.adopt(m, id, name, name_span, None);
+                    }
                     self.loaded.set_live();
                     let what = format!("`type {name}`");
                     match self.eval_root(m, Root::Body(&stmts, name_span), &what) {
@@ -340,24 +344,25 @@ impl Checker<'_> {
         let expansions: Vec<Option<Generated>> = match steps.zip(cached) {
             None => vec![None; provides.len()],
             Some((_, cached)) if !cached.is_empty() && cached.iter().all(Option::is_some) => cached,
-            Some((_, cached)) if self.loaded.cache == Cache::Offline => {
-                for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
-                    if hit.is_none() {
-                        self.offline(m, name, *name_span);
-                    }
-                }
-                cached
-            }
             Some((steps, cached)) => {
-                self.loaded.set_live();
-                let built = self.run_block(m, span, &steps, &cached);
-                provides
-                    .iter()
-                    .zip(cached.into_iter().zip(built))
-                    .map(|((name, name_span, _), (hit, g))| {
-                        hit.or_else(|| self.spell(m, name, *name_span, &g?))
-                    })
-                    .collect()
+                if let Some(by) = self.loaded.cache.refuses(effect) {
+                    for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
+                        if hit.is_none() {
+                            self.refused(m, name, *name_span, by);
+                        }
+                    }
+                    cached
+                } else {
+                    self.loaded.set_live();
+                    let built = self.run_block(m, span, &steps, &cached);
+                    provides
+                        .iter()
+                        .zip(cached.into_iter().zip(built))
+                        .map(|((name, name_span, _), (hit, g))| {
+                            hit.or_else(|| self.spell(m, name, *name_span, &g?))
+                        })
+                        .collect()
+                }
             }
         };
         for ((name, name_span, id), generated) in provides.into_iter().zip(expansions) {
@@ -422,7 +427,7 @@ impl Checker<'_> {
     }
 
     /// Writes each module's cache file, its expanded declarations in source order, unless
-    /// `--offline` or one of its providers failed.
+    /// the policy writes none or one of its providers failed.
     pub(super) fn write_caches(&mut self) {
         let mut generated = self.generated.clone();
         generated.sort_by_key(|(m, span, ..)| (*m, span.start.line, span.start.column));
@@ -432,9 +437,7 @@ impl Checker<'_> {
                 .filter(|(gm, ..)| *gm == m)
                 .map(|(.., name, g)| (name.as_str(), g))
                 .collect();
-            if decls.is_empty()
-                || self.loaded.cache == Cache::Offline
-                || self.provider_failed.contains(&m)
+            if decls.is_empty() || !self.loaded.cache.writes() || self.provider_failed.contains(&m)
             {
                 continue;
             }

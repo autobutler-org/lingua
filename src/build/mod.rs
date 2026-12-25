@@ -11,6 +11,7 @@ pub mod lir;
 #[cfg(test)]
 mod lir_eval;
 pub mod lower;
+pub mod opt;
 pub mod prog;
 mod runner;
 pub mod runtime;
@@ -66,37 +67,75 @@ pub fn check(paths: &[PathBuf], options: &check::Options) -> Result<TirProgram, 
     Ok(check::link(paths, options)?)
 }
 
-/// Lowers a checked program to LIR. This is what `lingua lir` prints.
+/// Lowers a checked program to [`Profile::Debug`] LIR. This is what `lingua lir` prints.
 ///
 /// # Errors
 /// An internal lowering error.
 pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
-    lower::lower(program).map_err(Error::Internal)
+    lower_with(program, Profile::Debug)
 }
 
-/// Selects `arch` `Prog`s for each user function. This is what `lingua asm` prints.
+/// Lowers a checked program to LIR for `profile`: [`Profile::Release`] runs [`opt::optimize`].
+///
+/// # Errors
+/// An internal lowering error.
+pub fn lower_with(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
+    let mut lowered = lower::lower(program).map_err(Error::Internal)?;
+    if profile == Profile::Release {
+        opt::optimize(&mut lowered);
+    }
+    Ok(lowered)
+}
+
+/// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`].
 ///
 /// # Errors
 /// As [`lower`].
-pub fn select(program: &TirProgram, arch: Arch) -> Result<Vec<Vec<prog::Prog>>, Error> {
+pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
+    select_with(program, Profile::Debug, Arch::Amd64)
+}
+
+/// As [`select`], from [`lower_with`] `profile` for `arch`. This is what `lingua asm` prints.
+///
+/// # Errors
+/// As [`lower`].
+pub fn select_with(
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<Vec<Vec<prog::Prog>>, Error> {
     let select = match arch {
         Arch::Amd64 => amd64::select,
         Arch::Arm64 => arm64::select,
     };
-    Ok(lower(program)?.functions.iter().map(select).collect())
+    let lowered = lower_with(program, profile)?;
+    Ok(lowered.functions.iter().map(select).collect())
 }
 
 /// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
-/// print, and the playground's TIR, LIR, and assembly panels. Only the assembly reads `arch`.
+/// print, and the playground's TIR, LIR, and assembly panels.
 ///
 /// # Errors
 /// As [`lower`], or `Error::Internal` for [`Stage::Check`], [`Stage::Program`], and
 /// [`Stage::Write`], which have no text view of a checked program.
-pub fn view(stage: Stage, program: &TirProgram, arch: Arch) -> Result<String, Error> {
+pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
+    view_with(stage, program, Profile::Debug, Arch::Amd64)
+}
+
+/// As [`view`], with the LIR and assembly of `profile`, and the assembly for `arch`.
+///
+/// # Errors
+/// As [`view`].
+pub fn view_with(
+    stage: Stage,
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<String, Error> {
     match stage {
         Stage::Tir => Ok(crate::tir::dump(program)),
         Stage::Lir => {
-            let lowered = lower(program)?;
+            let lowered = lower_with(program, profile)?;
             Ok(lir::dump(&lowered.functions, &lowered.sites))
         }
         Stage::Asm => {
@@ -104,7 +143,7 @@ pub fn view(stage: Stage, program: &TirProgram, arch: Arch) -> Result<String, Er
                 Arch::Amd64 => amd64::dump,
                 Arch::Arm64 => arm64::dump,
             };
-            Ok(select(program, arch)?
+            Ok(select_with(program, profile, arch)?
                 .iter()
                 .map(|progs| dump(progs))
                 .collect::<Vec<_>>()
@@ -117,13 +156,13 @@ pub fn view(stage: Stage, program: &TirProgram, arch: Arch) -> Result<String, Er
 }
 
 /// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
-/// shims, or dynamic with the C shims and `libc.so.6` imports. This is the typechecker's
+/// shims, or dynamic with the C shims and `libc.so.6` imports, from the LIR of `profile`. This is the typechecker's
 /// entry into the backend.
 ///
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
-pub fn build_tir(program: &TirProgram, link: Link) -> Result<Vec<u8>, Error> {
-    build_target(program, Target::LinuxAmd64, link)
+pub fn build_tir(program: &TirProgram, link: Link, profile: Profile) -> Result<Vec<u8>, Error> {
+    build_target(program, Target::LinuxAmd64, link, profile)
 }
 
 /// One LIR function as machine code.
@@ -138,8 +177,13 @@ fn encode(arch: Arch, function: &lir::LirFn) -> Result<Encoded, String> {
 ///
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
-pub fn build_target(program: &TirProgram, target: Target, link: Link) -> Result<Vec<u8>, Error> {
-    build_with(program, target, link, |function| {
+pub fn build_target(
+    program: &TirProgram,
+    target: Target,
+    link: Link,
+    profile: Profile,
+) -> Result<Vec<u8>, Error> {
+    build_with(program, target, link, profile, |function| {
         encode(target.arch(), function)
     })
 }
@@ -150,6 +194,7 @@ fn build_with(
     program: &TirProgram,
     target: Target,
     link: Link,
+    profile: Profile,
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     type EncodeArch = fn(&[prog::Prog]) -> Result<Encoded, String>;
@@ -183,7 +228,7 @@ fn build_with(
             darwin_arm64::rodata(),
         ),
     };
-    let program = lower::lower(program).map_err(Error::Internal)?;
+    let program = lower_with(program, profile)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let encoded = std::iter::once(encode_arch(&rt0))
         .chain(

@@ -5,7 +5,6 @@
 //! (`--offline`). The ELF linker and the native process entry are not used.
 
 use crate::ast::dump as dump_ast;
-use crate::build::arch::Arch;
 use crate::build::{self, Job, Outcome, Stage};
 use crate::check::{self, is_module_key};
 use crate::lex::{TokenKind, lex_source};
@@ -84,7 +83,7 @@ pub fn compile(module: &str, source: &str) -> Views {
         }
     };
     let [tir, lir, assembly] = [Stage::Tir, Stage::Lir, Stage::Asm]
-        .map(|stage| build::view(stage, &program, Arch::Amd64).unwrap_or_else(build_text));
+        .map(|stage| build::view(stage, &program).unwrap_or_else(build_text));
     let run = match crate::eval::run_main(&program, RUN_FUEL) {
         Some(text) => text,
         None => {
@@ -186,7 +185,7 @@ mod tests {
         assert_eq!(views.tir, dump_tir(&program));
         let lowered = build::lower(&program).expect("factorial lowers");
         assert_eq!(views.lir, lir::dump(&lowered.functions, &lowered.sites));
-        let assembly = build::select(&program, Arch::Amd64)
+        let assembly = build::select(&program)
             .expect("factorial selects")
             .iter()
             .map(|progs| amd64::dump(progs))

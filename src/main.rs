@@ -27,13 +27,19 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  lsp [--stdio] [--live]
+                      serve an editor over stdin and stdout (Language Server Protocol 3.17):
+                      diagnostics, hover, definition, quick fixes, and formatting, from the
+                      unsaved buffers. It writes nothing; `--live` runs provider effects and
+                      writes `provided/`, as `check` does
   build [PATH ...]    check, then build an executable for this host at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
                       ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
-  lir PATH            print the LIR that `build` lowers PATH to
-  asm [--target OS/ARCH] PATH
+  lir [--profile debug|release] PATH
+                      print the LIR that `build` lowers PATH to; the default profile is debug
+  asm [--target OS/ARCH] [--profile debug|release] PATH
                       print the instructions that `build` selects for PATH; the target defaults
                       to this host, or linux/amd64 when this host is not a supported target
 
@@ -118,7 +124,7 @@ fn main() -> ExitCode {
                 if json {
                     check_json(&paths, &options)
                 } else {
-                    run_stopped(paths, options, Stage::Check, Target::LinuxAmd64)
+                    run_stopped(paths, options, Stage::Check)
                 }
             }),
             Err(code) => code,
@@ -173,17 +179,27 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, flags| {
             build_paths(&paths, &options, &flags)
         }),
         ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
-        ["lir", path] => view(path, Stage::Lir),
-        ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", rest @ ..] => asm(rest),
+        ["lir", rest @ ..] => backend_view("lir", rest, Stage::Lir),
+        ["asm", rest @ ..] => backend_view("asm", rest, Stage::Asm),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
+    }
+}
+
+fn lsp(args: &[&str]) -> ExitCode {
+    let known = |arg: &&&str| matches!(**arg, "--stdio" | "--live");
+    match args.iter().find(|arg| !known(arg)) {
+        Some(other) => usage_error(&format!(
+            "lsp takes only `--stdio` and `--live`, not `{other}`; the editor opens the files"
+        )),
+        None => lingua::lsp::run(args.contains(&"--live")),
     }
 }
 
@@ -220,38 +236,6 @@ fn target_flag(earlier: Option<Target>, value: Option<&&str>) -> Result<Target, 
             Target::LIST
         ))
     })
-}
-
-// `lingua asm [--target OS/ARCH] PATH`
-fn asm(args: &[&str]) -> ExitCode {
-    let mut target = None;
-    let mut path = None;
-    let mut args = args.iter();
-    while let Some(&arg) = args.next() {
-        match arg {
-            "--target" => match target_flag(target, args.next()) {
-                Ok(named) => target = Some(named),
-                Err(code) => return code,
-            },
-            flag if flag.starts_with('-') => {
-                return usage_error(&format!("unknown flag `{flag}` for asm"));
-            }
-            name if path.is_none() => path = Some(name),
-            name => {
-                return usage_error(&format!("asm takes one path, and `{name}` is a second"));
-            }
-        }
-    }
-    let Some(path) = path else {
-        return usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`");
-    };
-    let target = target.or_else(Target::host).unwrap_or(Target::LinuxAmd64);
-    run_stopped(
-        vec![PathBuf::from(path)],
-        Options::default(),
-        Stage::Asm,
-        target,
-    )
 }
 
 // The flags only `build` takes, besides `--serve` and `--stop`
@@ -698,23 +682,70 @@ fn report_outcomes(outputs: &[(PathBuf, Target)], outcomes: Vec<build::Outcome>)
 // Checks `path` as a build would, with the default options, and prints its view at `stage`,
 // which is the same for every target
 fn view(path: &str, stage: Stage) -> ExitCode {
-    run_stopped(
-        vec![PathBuf::from(path)],
-        Options::default(),
-        stage,
-        Target::LinuxAmd64,
-    )
+    run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
 }
 
-// Runs one job in this process that stops at `stage` and writes no artifact. Only
-// `Stage::Asm` reads `target`
-fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage, target: Target) -> ExitCode {
+// `lingua lir` and `lingua asm`: one path and an optional `--profile`, before or after
+// it, and for `asm` an optional `--target`
+fn backend_view(command: &str, args: &[&str], stage: Stage) -> ExitCode {
+    let mut path = None;
+    let mut profile = None;
+    let mut target = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "--profile" => match args.next().map(|name| (name, build::Profile::parse(name))) {
+                _ if profile.is_some() => {
+                    return usage_error("`--profile` was given twice; name one profile");
+                }
+                Some((_, Some(parsed))) => profile = Some(parsed),
+                Some((name, None)) => {
+                    return usage_error(&format!(
+                        "`--profile {name}` is not a profile; use `debug` or `release`"
+                    ));
+                }
+                None => return usage_error("`--profile` needs `debug` or `release`"),
+            },
+            "--target" if stage == Stage::Asm => match target_flag(target, args.next()) {
+                Ok(named) => target = Some(named),
+                Err(code) => return code,
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!("unknown flag `{flag}` for {command}"));
+            }
+            _ if path.is_some() => {
+                return usage_error(&format!("{command} takes one path"));
+            }
+            given => path = Some(PathBuf::from(given)),
+        }
+    }
+    let Some(path) = path else {
+        return usage_error(&format!(
+            "{command} needs a path, e.g. `lingua {command} tests/e2e/hello.lf`"
+        ));
+    };
+    let target = target.or_else(Target::host).unwrap_or(Target::LinuxAmd64);
     let job = build::Job {
         stop: stage,
         target,
-        ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
+        ..build::Job::new(
+            vec![path],
+            Options::default(),
+            profile.unwrap_or(build::Profile::Debug),
+            PathBuf::new(),
+        )
     };
     report_outcomes(&[(PathBuf::new(), target)], vec![job.run()])
+}
+
+// Runs one job in this process that stops at `stage` and writes no artifact. Not for
+// `Stage::Asm`, which depends on the target
+fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode {
+    let job = build::Job {
+        stop: stage,
+        ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
+    };
+    report_outcomes(&[(PathBuf::new(), job.target)], vec![job.run()])
 }
 
 // `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]`

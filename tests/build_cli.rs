@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use lingua::build::{Link, Profile, Target, build_target, check};
+
 const HELLO: &str =
     "fn main() -> Nothing\n  pure\n\n  log(\"hello, world\")\n  return nothing\nend fn main\n";
 
@@ -289,6 +291,14 @@ fn an_exception_in_the_compile_program_writes_nothing() {
     assert!(!dir.join("out/release").exists());
 }
 
+// `args` is exit 2, with `message` first and the usage text after it
+fn assert_usage(dir: &Path, args: &[&str], message: &str) {
+    let output = lingua(dir, args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(stderr(&output).starts_with(message), "{}", stderr(&output));
+    assert!(stderr(&output).contains("usage: lingua"), "{args:?}");
+}
+
 #[test]
 fn usage_errors_say_what_to_do() {
     let dir = workdir("usage");
@@ -304,40 +314,6 @@ fn usage_errors_say_what_to_do() {
         (
             &["build", "--serve", "--dynamic"][..],
             "error: `--serve` does not take `--dynamic`; the submitted job names its link mode\n",
-        ),
-        (
-            &["build", "--target", "windows/amd64", "hello.lf"][..],
-            "error: `--target windows/amd64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
-        ),
-        (
-            &["build", "--target"][..],
-            "error: `--target` needs `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
-        ),
-        (
-            &[
-                "build",
-                "--target",
-                "linux/amd64",
-                "--target",
-                "linux/arm64",
-            ][..],
-            "error: `--target` was given twice; build one target at a time, or submit a job per target from `build.lf`\n",
-        ),
-        (
-            &["asm", "--target", "arm64", "hello.lf"][..],
-            "error: `--target arm64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
-        ),
-        (
-            &["asm", "--target", "linux/arm64"][..],
-            "error: asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`\n",
-        ),
-        (
-            &["check", "--target", "linux/arm64"][..],
-            "error: unknown flag `--target` for check\n",
-        ),
-        (
-            &["build", "--serve", "--target", "linux/arm64"][..],
-            "error: `--serve` does not take `--target`; the submitted job names its target\n",
         ),
         (
             &["build", "a.lf", "b.lf"][..],
@@ -383,11 +359,64 @@ fn usage_errors_say_what_to_do() {
             &["check", "--serve"][..],
             "error: unknown flag `--serve` for check\n",
         ),
+        (
+            &["lir", "--profile", "fast", "hello.lf"][..],
+            "error: `--profile fast` is not a profile; use `debug` or `release`\n",
+        ),
+        (
+            &["asm", "hello.lf", "--profile"][..],
+            "error: `--profile` needs `debug` or `release`\n",
+        ),
+        (
+            &["lir", "--dynamic", "hello.lf"][..],
+            "error: unknown flag `--dynamic` for lir\n",
+        ),
     ] {
-        let output = lingua(&dir, args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(stderr(&output).starts_with(message), "{}", stderr(&output));
-        assert!(stderr(&output).contains("usage: lingua"), "{args:?}");
+        assert_usage(&dir, args, message);
+    }
+    assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
+fn target_usage_errors_list_the_targets() {
+    let dir = workdir("usage-target");
+    for (args, message) in [
+        (
+            &["build", "--target", "windows/amd64", "hello.lf"][..],
+            "error: `--target windows/amd64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &["build", "--target"][..],
+            "error: `--target` needs `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &[
+                "build",
+                "--target",
+                "linux/amd64",
+                "--target",
+                "linux/arm64",
+            ][..],
+            "error: `--target` was given twice; build one target at a time, or submit a job per target from `build.lf`\n",
+        ),
+        (
+            &["asm", "--target", "arm64", "hello.lf"][..],
+            "error: `--target arm64` is not a supported target; use `linux/amd64`, `linux/arm64`, or `darwin/arm64`\n",
+        ),
+        (
+            &["asm", "--target", "linux/arm64"][..],
+            "error: asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`\n",
+        ),
+        (
+            &["check", "--target", "linux/arm64"][..],
+            "error: unknown flag `--target` for check\n",
+        ),
+        (
+            &["build", "--serve", "--target", "linux/arm64"][..],
+            "error: `--serve` does not take `--target`; the submitted job names its target\n",
+        ),
+    ] {
+        assert_usage(&dir, args, message);
     }
     assert!(!dir.join("lingua-out").exists());
 }
@@ -434,7 +463,7 @@ fn both_profiles_write_their_own_files() {
     let debug = std::fs::read(dir.join("lingua-out")).unwrap();
     let release = std::fs::read(dir.join("lingua-out-release")).unwrap();
     assert_eq!(&debug[..4], MAGIC);
-    assert_eq!(debug, release);
+    assert_eq!(&release[..4], MAGIC);
     assert!(!dir.join("lingua-out.tmp").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
     assert_eq!(stderr(&output), "", "the host can run it");
@@ -485,10 +514,15 @@ fn stop_without_a_runner_says_how_to_start_one() {
 
 // `dir/hello.lf` built through the library, whose containers `tests/build_container.rs` and
 // `tests/build_hello.rs` parse back
-fn library_image(dir: &Path, target: &str) -> Vec<u8> {
-    use lingua::build::{Link, Target, build_target, check};
+fn library_image(dir: &Path, target: &str, profile: Profile) -> Vec<u8> {
     let program = check(&[dir.join("hello.lf")], &lingua::check::Options::default()).unwrap();
-    build_target(&program, Target::parse(target).unwrap(), Link::Static).unwrap()
+    build_target(
+        &program,
+        Target::parse(target).unwrap(),
+        Link::Static,
+        profile,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -499,7 +533,8 @@ fn every_target_builds_from_this_host() {
         let output = lingua(&dir, &["build", "--target", target, "hello.lf"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(
-            std::fs::read(dir.join("lingua-out")).unwrap() == library_image(&dir, target),
+            std::fs::read(dir.join("lingua-out")).unwrap()
+                == library_image(&dir, target, Profile::Debug),
             "{target}"
         );
         let note = if target == host() {
@@ -513,7 +548,10 @@ fn every_target_builds_from_this_host() {
     }
     let output = lingua(&dir, &["build", "hello.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(std::fs::read(dir.join("lingua-out")).unwrap() == library_image(&dir, host()));
+    assert!(
+        std::fs::read(dir.join("lingua-out")).unwrap()
+            == library_image(&dir, host(), Profile::Debug)
+    );
 }
 
 #[test]
@@ -523,7 +561,10 @@ fn dynamic_changes_nothing_on_darwin() {
     let args = ["build", "--target", "darwin/arm64", "--dynamic", "hello.lf"];
     let output = lingua(&dir, &args);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(std::fs::read(dir.join("lingua-out")).unwrap() == library_image(&dir, "darwin/arm64"));
+    assert!(
+        std::fs::read(dir.join("lingua-out")).unwrap()
+            == library_image(&dir, "darwin/arm64", Profile::Debug)
+    );
 }
 
 #[test]
@@ -568,7 +609,8 @@ fn a_compile_program_submits_a_target_matrix() {
             ("out/default", default),
         ] {
             assert!(
-                std::fs::read(dir.join(file)).unwrap() == library_image(&dir, target),
+                std::fs::read(dir.join(file)).unwrap()
+                    == library_image(&dir, target, Profile::Release),
                 "{args:?} {file}"
             );
         }
@@ -646,7 +688,8 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
         let output = lingua(&dir, &["build", "--target", target, "hello.lf"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(
-            std::fs::read(dir.join("lingua-out")).unwrap() == library_image(&dir, target),
+            std::fs::read(dir.join("lingua-out")).unwrap()
+                == library_image(&dir, target, Profile::Debug),
             "{target}"
         );
     }
@@ -691,6 +734,42 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     }
     assert!(!socket.exists());
     kill.0 = None;
+}
+
+// `--profile` goes before or after the path. Debug is the default, and
+// release prints the optimized text
+#[test]
+fn lir_and_asm_take_a_profile() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for command in ["lir", "asm"] {
+        let debug = lingua(root, &[command, "tests/e2e/fizzbuzz.lf"]);
+        assert_eq!(debug.status.code(), Some(0), "{}", stderr(&debug));
+        let release = lingua(
+            root,
+            &[command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
+        );
+        assert_eq!(release.status.code(), Some(0), "{}", stderr(&release));
+        assert!(release.stdout.len() < debug.stdout.len(), "{command}");
+        for (args, want) in [
+            (
+                [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
+                &release,
+            ),
+            (
+                [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+                &debug,
+            ),
+        ] {
+            let output = lingua(root, &args);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(output.stdout, want.stdout, "{args:?}");
+        }
+    }
 }
 
 // The first line where `got` and `want` differ, 1-based, with both versions of it

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::arch::Arch;
 use super::cache::Cache;
-use super::{Error, view, write_image};
+use super::{Error, view_with, write_image};
 use crate::check::{self as checker, Diagnostic, Options, Package, Verdict};
 use crate::eval::Value;
 use crate::tir::{Symbol, SymbolId, TirProgram};
@@ -34,8 +34,8 @@ pub enum Stage {
 
 /// `debug` or `release`. Check does not read this.
 ///
-/// Both profiles emit the same image until a later change makes release differ. The field is
-/// on the job so that change has a place to look.
+/// Release runs the LIR optimizer ([`super::opt`]), so its image
+/// differs from debug's but behaves the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.
@@ -159,7 +159,7 @@ pub enum Input {
 pub struct Job {
     pub input: Input,
     pub options: Options,
-    /// `debug` or `release`. The backend emits the same image for both until release differs.
+    /// `debug` or `release`: the LIR the view or image is built from.
     pub profile: Profile,
     /// Static or `--dynamic`. [`Job::new`] makes a [`Link::Static`] job.
     pub link: Link,
@@ -207,7 +207,8 @@ impl Job {
 
     /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links an
     /// executable for the job's `target` and `link` mode and writes it to `output`; any other
-    /// stage returns its view and writes nothing. A failed check or link writes nothing. `profile` does not change the image.
+    /// stage returns its view and writes nothing. A failed check or link writes nothing.
+    /// `profile` picks the LIR.
     #[must_use]
     pub fn run(&self) -> Outcome {
         self.run_with(None)
@@ -243,16 +244,18 @@ impl Job {
             return Outcome::Program(program);
         }
         if self.stop != Stage::Write {
-            return match view(self.stop, &program, self.target.arch()) {
+            return match view_with(self.stop, &program, self.profile, self.target.arch()) {
                 Ok(text) => Outcome::Stopped(text),
                 Err(err) => Outcome::Failed(err),
             };
         }
         let built = match cache {
-            None => super::build_target(&program, self.target, self.link),
-            Some(cache) => super::build_with(&program, self.target, self.link, |function| {
-                cache.encode(refresh, self.target.arch(), function, self.profile)
-            }),
+            None => super::build_target(&program, self.target, self.link, self.profile),
+            Some(cache) => {
+                super::build_with(&program, self.target, self.link, self.profile, |function| {
+                    cache.encode(refresh, self.target.arch(), function, self.profile)
+                })
+            }
         };
         let image = match built {
             Ok(image) => image,
@@ -296,19 +299,17 @@ pub fn compile_jobs(
         return Ok(None);
     };
     let (root, _, _) = checker::resolve(paths, options.source_root.as_deref())?;
-    let submitted = crate::eval::on_big_stack(|| {
-        crate::eval::run_compile_program(
-            &program.symbols,
-            &program.modules,
-            program.main,
-            program.submit,
-        )
-        .map(|values| {
-            values
-                .iter()
-                .map(|value| decode(&program.symbols, program.job, value))
-                .collect::<Option<Vec<_>>>()
-        })
+    let submitted = crate::eval::run_compile_program(
+        &program.symbols,
+        &program.modules,
+        program.main,
+        program.submit,
+    )
+    .map(|values| {
+        values
+            .iter()
+            .map(|value| decode(&program.symbols, program.job, value))
+            .collect::<Option<Vec<_>>>()
     });
     let Some(submitted) = submitted.map_err(|d| Error::Diagnostics(vec![*d]))? else {
         return Err(Error::Internal(

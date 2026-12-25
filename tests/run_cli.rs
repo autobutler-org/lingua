@@ -224,7 +224,7 @@ fn run_help_documents_the_subcommand() {
 // code byte for byte: exceptions (`assert`, `fail`) and faults (`L040`, `L076`, `L046`).
 #[test]
 fn run_matches_the_e2e_fixtures() {
-    // Native-only: `L077` and tail calls 100000000 deep; host-specific `Process` fields
+    // Native-only: `L077`; slow: tail calls 100000000 deep; host-specific `Process` fields
     const SKIP: [&str; 5] = [
         "deep_recursion",
         "tail_recursion",
