@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::check::{Diagnostic, Error, Options, check, link};
+use crate::tir::prelude;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -421,7 +422,7 @@ fn percent_is_the_allowlisted_primitive() {
 // Testing, Parity).
 #[test]
 fn the_interpreter_matches_the_e2e_fixtures() {
-    // Native-only behavior: `L077`, and tail calls 100000000 deep
+    // Native-only behavior: `L077`. The tail calls have a test of their own, less deep.
     const NATIVE_ONLY: [&str; 3] = ["deep_recursion", "tail_recursion", "mutual_recursion"];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e");
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -512,6 +513,224 @@ const DOUBLE: &str = "fn double(n: Int) -> Int
 end fn double
 
 ";
+
+// What `main` writes with no step cap, and its exit status
+fn run_uncapped(source: &str) -> (String, u8) {
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    super::run(&program, &run_config(&[]))
+}
+
+// The two tail-call fixtures, 1000000 calls deep instead of 100000000, on a test thread's
+// 2 MiB stack
+#[test]
+fn tail_calls_a_million_deep_do_not_nest() {
+    for (source, want) in [
+        (
+            include_str!("../../tests/e2e/tail_recursion.lf"),
+            include_str!("../../tests/e2e/tail_recursion.stderr"),
+        ),
+        (
+            include_str!("../../tests/e2e/mutual_recursion.lf"),
+            include_str!("../../tests/e2e/mutual_recursion.stderr"),
+        ),
+    ] {
+        let shallow = |text: &str| {
+            text.replace("100000000", "1000000")
+                .replace("100000001", "1000001")
+        };
+        assert_eq!(run_uncapped(&shallow(source)), (shallow(want), 0));
+    }
+}
+
+#[test]
+fn a_tail_call_evaluates_every_argument_before_it_replaces_the_frame() {
+    let source = "fn swap(a: Int, b: Int, n: Int) -> Text
+  pure
+  example \"e\"
+    a: 1
+    b: 2
+    n: 0
+    -> \"1 2\"
+  end
+
+  if n == 0
+    return \"{a} {b}\"
+  end
+  return swap(a: b, b: a, n: n - 1)
+end fn swap
+
+fn shout(n: Int) -> Int
+  pure
+  example \"e\"
+    n: 1
+    -> 1
+  end
+
+  log(\"arg {n}\")
+  return n
+end fn shout
+
+fn wide(a: Int, b: Int, c: Int) -> Text
+  pure
+  example \"e\"
+    a: 100
+    b: 0
+    c: 0
+    -> \"101\"
+  end
+
+  let sum = a + b + c
+  for i in 0 until 3
+    if i == 1
+      return narrow(sum + i)
+    end
+  end
+  return \"never\"
+end fn wide
+
+fn narrow(n: Int) -> Text
+  pure
+  example \"e\"
+    n: 101
+    -> \"101\"
+  end
+
+  if n > 100
+    return \"{n}\"
+  end
+  return wide(c: shout(n), a: shout(n + 1), b: n)
+end fn narrow
+
+fn main() -> Nothing
+  pure
+
+  log(swap(a: 1, b: 2, n: 3))
+  log(narrow(20))
+  return nothing
+end fn main
+";
+    // `wide`'s arguments are out of order, so they run in source order through a `Let`
+    let want = "2 1\narg 20\narg 21\narg 62\narg 63\n188\n";
+    assert_eq!(run_uncapped(source), (want.to_owned(), 0));
+}
+
+#[test]
+fn calls_nest_ten_thousand_deep() {
+    let source = |n: u32| {
+        format!(
+            "fn depth(n: Int) -> Int
+  pure
+  example \"e\"
+    n: 1
+    -> 1
+  end
+
+  if n == 0
+    return 0
+  end
+  return 1 + depth(n - 1)
+end fn depth
+
+fn main() -> Nothing
+  pure
+
+  log(\"{{depth({n})}}\")
+  return nothing
+end fn main
+"
+        )
+    };
+    // `main` and `depth(9998)` through `depth(0)`
+    assert_eq!(run_uncapped(&source(9998)), ("9998\n".to_owned(), 0));
+    let (text, exit) = run_uncapped(&source(9999));
+    assert!(text.starts_with("Depth("), "{text}");
+    assert_eq!(exit, 1);
+}
+
+// Steps are charged before a node does anything, one by one, whatever the machine batches
+#[test]
+fn fuel_runs_out_at_the_same_step() {
+    let source = "fn add(a: Int, b: Int) -> Int
+  pure
+  example \"e\"
+    a: 1
+    b: 2
+    -> 3
+  end
+
+  return a + b
+end fn add
+
+fn main() -> Nothing
+  pure
+
+  let x = add(a: 1, b: 2)
+  for i in 0 until 2
+    log(\"{x * i}\")
+  end
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    let stops: Vec<String> = (1..100)
+        .map(|fuel| super::run_main(&program, fuel).expect("main has no parameters"))
+        .take_while(|text| text.contains("L042"))
+        .map(|text| {
+            let logs = text.lines().take_while(|l| !l.starts_with("fault")).count();
+            let at = text.lines().find_map(|l| l.split_once("m.lf:"));
+            format!("{logs}@{}", at.map_or("", |(_, at)| at))
+        })
+        .collect();
+    // Logs written, then where it stopped, for each budget from 1
+    let want = "0@15:11 0@15:18 0@15:24 0@15:24 0@9:10 0@9:10 0@9:14 0@9:14 \
+        0@16:12 0@16:20 0@16:20 0@17:5 0@17:9 0@17:11 0@17:11 0@17:15 \
+        1@17:15 1@17:15 1@17:5 1@17:9 1@17:11 1@17:11 1@17:15 2@17:15 2@17:15 2@19:10";
+    assert_eq!(stops.join(" "), want);
+}
+
+#[test]
+fn deep_values_and_long_sums_do_not_nest_on_the_stack() {
+    let source = "type Chain
+  Stop
+  Link(Chain)
+end type Chain
+
+fn build(n: Int) -> Chain
+  pure
+  example \"a mismatch renders\"
+    n: 9000
+    -> Stop
+  end
+
+  var c: Chain = Stop
+  for i in 0 until n
+    set c = Link(c)
+  end
+  return c
+end fn build
+";
+    let got = summaries(source);
+    let want = format!(
+        "L043: example \"a mismatch renders\" expected Stop got {}Stop{}",
+        "Link(".repeat(9000),
+        ")".repeat(9000)
+    );
+    assert_eq!(got, [want]);
+
+    let chain = |leaf: super::Value| {
+        (0..1_000_000).fold(leaf, |v, _| {
+            super::Value::Variant(prelude::OK, Some([v].into_iter().collect()))
+        })
+    };
+    assert_eq!(chain(super::Value::Int(1)), chain(super::Value::Int(1)));
+    assert_ne!(chain(super::Value::Int(1)), chain(super::Value::Int(2)));
+
+    let sum = format!(
+        "fn main() -> Nothing\n  pure\n\n  log(\"{{{}}}\")\n  return nothing\nend fn main\n",
+        vec!["1"; 2000].join(" + ")
+    );
+    assert_eq!(run_uncapped(&sum), ("2000\n".to_owned(), 0));
+}
 
 #[test]
 fn folded_consts_reach_function_examples() {

@@ -74,7 +74,7 @@ pub fn pack(
         .map(|wanted| focus_on(module, &name(file).unwrap_or_default(), wanted, &bytes))
         .transpose()?;
 
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let (checked, more) = decl::check_package(&loaded);
     let mut out = format!(
         "# lingua pack {}\n# module {key}\n# language: lingua1\n\n",
         name(file).unwrap_or_default(),

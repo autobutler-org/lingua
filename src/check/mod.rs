@@ -218,18 +218,14 @@ pub fn compile_program(
 /// Checks one module already in memory. Same rules as [`check`], including examples.
 fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
     let mut diagnostics = loaded.diagnostics.clone();
-    // Comptime roots and examples may recurse deeper than the main thread's stack allows
-    let (checked, more) = crate::eval::on_big_stack(|| {
-        let (checked, mut more) = decl::check_package(loaded);
-        let runnable = runnable(loaded, &more);
-        more.extend(crate::eval::run_examples(
-            &checked.symbols,
-            &checked.modules,
-            &checked.skip,
-            &|module| runnable.contains(&module.key),
-        ));
-        (checked, more)
-    });
+    let (checked, mut more) = decl::check_package(loaded);
+    let runnable = runnable(loaded, &more);
+    more.extend(crate::eval::run_examples(
+        &checked.symbols,
+        &checked.modules,
+        &checked.skip,
+        &|module| runnable.contains(&module.key),
+    ));
     diagnostics.extend(more);
     if diagnostics.is_empty() {
         Ok(checked)
@@ -248,7 +244,7 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
 pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagnostic>), Error> {
     let loaded = package::load(paths, options)?;
     let mut diagnostics = loaded.diagnostics.clone();
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let (checked, more) = decl::check_package(&loaded);
     diagnostics.extend(more);
     let text = checked
         .requested

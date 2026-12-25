@@ -138,7 +138,7 @@ impl Checker<'_> {
                     },
                 };
                 let payload = payload.as_ref().map(|p| {
-                    Box::new(self.reify(p, &payload_ty.clone().unwrap_or(Type::Nothing), span))
+                    Box::new(self.reify(&p[0], &payload_ty.clone().unwrap_or(Type::Nothing), span))
                 });
                 TirKind::Variant(*id, payload)
             }
