@@ -1,7 +1,7 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
 //! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF or Mach-O
-//! linker. The targets are linux/amd64 (what `lingua build` writes) and linux/arm64, each
-//! static or `--dynamic`, and darwin/arm64, which always links `libSystem`.
+//! linker. The targets are linux/amd64 and linux/arm64, each static or `--dynamic`, and
+//! darwin/arm64, which always links `libSystem`.
 
 pub mod arch;
 mod cache;
@@ -31,8 +31,8 @@ use crate::check::{self, Diagnostic};
 use crate::tir::TirProgram;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
-pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
-use link::{elf, macho};
+pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
+use link::{Objects, elf, macho};
 use lir::LirProgram;
 pub use runner::Runner;
 use target::{darwin_arm64, linux_amd64, linux_arm64};
@@ -75,37 +75,42 @@ pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
     lower_with(program, Profile::Debug)
 }
 
-/// Lowers a checked program to LIR for `profile`: [`Profile::Release`] runs [`opt::optimize`].
+/// Lowers a checked program to LIR for `profile`: [`Profile::Release`] puts compound literals
+/// of immediates in rodata, picks lowerings that allocate less, and runs [`opt::optimize`].
 ///
 /// # Errors
 /// An internal lowering error.
 pub fn lower_with(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
-    let mut lowered = lower::lower(program).map_err(Error::Internal)?;
+    let mut lowered = lower::lower(program, profile).map_err(Error::Internal)?;
     if profile == Profile::Release {
         opt::optimize(&mut lowered);
     }
     Ok(lowered)
 }
 
-/// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`]. This is what
-/// `lingua asm` prints.
+/// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`].
 ///
 /// # Errors
 /// As [`lower`].
 pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
-    select_with(program, Profile::Debug)
+    select_with(program, Profile::Debug, Arch::Amd64)
 }
 
-/// As [`select`], from [`lower_with`] `profile`.
+/// As [`select`], from [`lower_with`] `profile` for `arch`. This is what `lingua asm` prints.
 ///
 /// # Errors
 /// As [`lower`].
-pub fn select_with(program: &TirProgram, profile: Profile) -> Result<Vec<Vec<prog::Prog>>, Error> {
-    Ok(lower_with(program, profile)?
-        .functions
-        .iter()
-        .map(amd64::select)
-        .collect())
+pub fn select_with(
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<Vec<Vec<prog::Prog>>, Error> {
+    let select = match arch {
+        Arch::Amd64 => amd64::select,
+        Arch::Arm64 => arm64::select,
+    };
+    let lowered = lower_with(program, profile)?;
+    Ok(lowered.functions.iter().map(select).collect())
 }
 
 /// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
@@ -115,38 +120,40 @@ pub fn select_with(program: &TirProgram, profile: Profile) -> Result<Vec<Vec<pro
 /// As [`lower`], or `Error::Internal` for [`Stage::Check`], [`Stage::Program`], and
 /// [`Stage::Write`], which have no text view of a checked program.
 pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
-    view_with(stage, program, Profile::Debug)
+    view_with(stage, program, Profile::Debug, Arch::Amd64)
 }
 
-/// As [`view`], with the LIR and assembly of `profile`.
+/// As [`view`], with the LIR and assembly of `profile`, and the assembly for `arch`.
 ///
 /// # Errors
 /// As [`view`].
-pub fn view_with(stage: Stage, program: &TirProgram, profile: Profile) -> Result<String, Error> {
+pub fn view_with(
+    stage: Stage,
+    program: &TirProgram,
+    profile: Profile,
+    arch: Arch,
+) -> Result<String, Error> {
     match stage {
         Stage::Tir => Ok(crate::tir::dump(program)),
         Stage::Lir => {
             let lowered = lower_with(program, profile)?;
-            Ok(lir::dump(&lowered.functions, &lowered.sites))
+            Ok(lir::dump(&lowered.functions, &lowered.sites) + &lir::dump_consts(&lowered.rodata))
         }
-        Stage::Asm => Ok(select_with(program, profile)?
-            .iter()
-            .map(|progs| amd64::dump(progs))
-            .collect::<Vec<_>>()
-            .join("\n")),
+        Stage::Asm => {
+            let dump = match arch {
+                Arch::Amd64 => amd64::dump,
+                Arch::Arm64 => arm64::dump,
+            };
+            Ok(select_with(program, profile, arch)?
+                .iter()
+                .map(|progs| dump(progs))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
         Stage::Check | Stage::Program | Stage::Write => Err(Error::Internal(format!(
             "{stage:?} has no view of a checked program"
         ))),
     }
-}
-
-/// An operating system and architecture the backend writes executables for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    LinuxAmd64,
-    LinuxArm64,
-    /// Always dynamic: a [`Link::Static`] build is the same image.
-    DarwinArm64,
 }
 
 /// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
@@ -156,12 +163,15 @@ pub enum Target {
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
 pub fn build_tir(program: &TirProgram, link: Link, profile: Profile) -> Result<Vec<u8>, Error> {
-    build_with(program, Target::LinuxAmd64, link, profile, encode)
+    build_target(program, Target::LinuxAmd64, link, profile)
 }
 
-/// One LIR function as linux/amd64 machine code.
-fn encode(function: &lir::LirFn) -> Result<Encoded, String> {
-    amd64::encode(&amd64::select(function))
+/// One LIR function as machine code.
+fn encode(arch: Arch, function: &lir::LirFn) -> Result<Encoded, String> {
+    match arch {
+        Arch::Amd64 => amd64::encode(&amd64::select(function)),
+        Arch::Arm64 => arm64::encode(&arm64::select(function)),
+    }
 }
 
 /// Builds a checked TIR program into an executable image for `target`, from any host.
@@ -174,14 +184,9 @@ pub fn build_target(
     link: Link,
     profile: Profile,
 ) -> Result<Vec<u8>, Error> {
-    match target {
-        Target::LinuxAmd64 => build_with(program, target, link, profile, encode),
-        Target::LinuxArm64 | Target::DarwinArm64 => {
-            build_with(program, target, link, profile, |function| {
-                arm64::encode(&arm64::select(function))
-            })
-        }
-    }
+    build_with(program, target, link, profile, |function| {
+        encode(target.arch(), function)
+    })
 }
 
 /// [`build_target`] with `encode` for the user and runtime functions, for the standing
@@ -193,43 +198,62 @@ fn build_with(
     profile: Profile,
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
+    let Objects {
+        functions,
+        rodata,
+        bss,
+        imports,
+    } = objects(program, target, link, profile, encode)?;
+    match target {
+        Target::LinuxAmd64 | Target::LinuxArm64 => {
+            elf::link(target.arch(), &functions, &rodata, &bss, &imports)
+        }
+        Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
+    }
+    .map_err(Error::Internal)
+}
+
+// What `build_with` links. [`Profile::Release`] drops what rt0 does not reach.
+fn objects(
+    program: &TirProgram,
+    target: Target,
+    link: Link,
+    profile: Profile,
+    encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
+) -> Result<Objects, Error> {
     type EncodeArch = fn(&[prog::Prog]) -> Result<Encoded, String>;
-    let (arch, encode_arch, rt0, fault, shims, target_rodata): (Arch, EncodeArch, _, _, _, _) =
-        match target {
-            Target::LinuxAmd64 => (
-                Arch::Amd64,
-                amd64::encode,
-                linux_amd64::rt0(),
-                linux_amd64::fault(),
-                match link {
-                    Link::Static => linux_amd64::shims(),
-                    Link::Dynamic => linux_amd64::c_shims(),
-                },
-                linux_amd64::rodata(),
-            ),
-            Target::LinuxArm64 => (
-                Arch::Arm64,
-                arm64::encode,
-                linux_arm64::rt0(),
-                linux_arm64::fault(),
-                match link {
-                    Link::Static => linux_arm64::shims(),
-                    Link::Dynamic => linux_arm64::c_shims(),
-                },
-                linux_arm64::rodata(),
-            ),
-            Target::DarwinArm64 => (
-                Arch::Arm64,
-                arm64::encode,
-                darwin_arm64::rt0(),
-                linux_arm64::fault(),
-                darwin_arm64::shims(),
-                darwin_arm64::rodata(),
-            ),
-        };
+    let (encode_arch, rt0, fault, shims, target_rodata): (EncodeArch, _, _, _, _) = match target {
+        Target::LinuxAmd64 => (
+            amd64::encode,
+            linux_amd64::rt0(),
+            linux_amd64::fault(),
+            match link {
+                Link::Static => linux_amd64::shims(),
+                Link::Dynamic => linux_amd64::c_shims(),
+            },
+            linux_amd64::rodata(),
+        ),
+        Target::LinuxArm64 => (
+            arm64::encode,
+            linux_arm64::rt0(),
+            linux_arm64::fault(),
+            match link {
+                Link::Static => linux_arm64::shims(),
+                Link::Dynamic => linux_arm64::c_shims(),
+            },
+            linux_arm64::rodata(),
+        ),
+        Target::DarwinArm64 => (
+            arm64::encode,
+            darwin_arm64::rt0(),
+            linux_arm64::fault(),
+            darwin_arm64::shims(),
+            darwin_arm64::rodata(),
+        ),
+    };
     let program = lower_with(program, profile)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
-    let encoded = std::iter::once(encode_arch(&rt0))
+    let functions = std::iter::once(encode_arch(&rt0))
         .chain(
             program
                 .functions
@@ -245,19 +269,27 @@ fn build_with(
         )
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::Internal)?;
-    let rodata: Vec<_> = program
+    let rodata = program
         .rodata
         .into_iter()
         .chain(runtime::rodata())
         .chain(target_rodata)
         .collect();
-    let bss = runtime::bss();
-    match (target, link) {
-        (Target::DarwinArm64, _) => macho::link(&encoded, &rodata, &bss, &darwin_arm64::IMPORTS),
-        (_, Link::Static) => elf::link(arch, &encoded, &rodata, &bss, &[]),
-        (_, Link::Dynamic) => elf::link(arch, &encoded, &rodata, &bss, &linux_amd64::IMPORTS),
+    let imports = match (target, link) {
+        (Target::DarwinArm64, _) => darwin_arm64::IMPORTS.to_vec(),
+        (_, Link::Static) => Vec::new(),
+        (_, Link::Dynamic) => linux_amd64::IMPORTS.to_vec(),
+    };
+    let mut objects = Objects {
+        functions,
+        rodata,
+        bss: runtime::bss(),
+        imports,
+    };
+    if profile == Profile::Release {
+        objects.trim();
     }
-    .map_err(Error::Internal)
+    Ok(objects)
 }
 
 /// Writes `image` to `dir/lingua-out.tmp`, makes it executable, and renames it to
@@ -290,4 +322,98 @@ fn write_image(path: &Path, image: &[u8]) -> std::io::Result<()> {
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lir::Inst;
+    use super::*;
+
+    fn program(path: &str) -> TirProgram {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        check(&[path], &check::Options::default()).unwrap()
+    }
+
+    #[test]
+    fn a_release_hello_links_only_what_it_reaches() {
+        let program = program("tests/e2e/hello.lf");
+        for (target, link, rt0, imports) in [
+            (
+                Target::LinuxAmd64,
+                Link::Static,
+                "_rt0_linux_amd64",
+                &[][..],
+            ),
+            (
+                Target::LinuxAmd64,
+                Link::Dynamic,
+                "_rt0_linux_amd64",
+                &["write", "_exit", "mmap"],
+            ),
+            (Target::LinuxArm64, Link::Static, "_rt0_linux_arm64", &[]),
+            (
+                Target::DarwinArm64,
+                Link::Dynamic,
+                "_main",
+                &["_write", "__exit", "_mmap"],
+            ),
+        ] {
+            let objects = |profile| {
+                objects(&program, target, link, profile, |function| {
+                    encode(target.arch(), function)
+                })
+            };
+            let release = objects(Profile::Release).unwrap();
+            let names: Vec<&str> = release.functions.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    rt0,
+                    "hello.main",
+                    "rt.entry",
+                    "rt.die",
+                    "rt.write_all",
+                    "rt.log",
+                    "rt.fault",
+                    "rt.sys_write",
+                    "rt.sys_exit",
+                    "rt.sys_mmap",
+                ]
+            );
+            let rodata: Vec<&str> = release.rodata.iter().map(|b| b.name.as_str()).collect();
+            assert_eq!(rodata, ["str.0", "site.0", "rt.newline", runtime::OOM]);
+            assert_eq!(release.bss, ["rt.stack_limit", "rt.argp"]);
+            assert_eq!(release.imports, imports);
+
+            let debug = objects(Profile::Debug).unwrap();
+            let runtime = runtime::functions();
+            assert!(
+                runtime
+                    .iter()
+                    .all(|f| debug.functions.iter().any(|d| d.name == f.name))
+            );
+            assert_eq!(debug.bss, runtime::bss());
+        }
+    }
+
+    #[test]
+    fn thousand_digits_is_one_address_in_release() {
+        let program = program("euler/euler.lf");
+        let lowered = lower_with(&program, Profile::Release).unwrap();
+        let block = lowered.rodata.iter().find(|b| b.name == "const.0").unwrap();
+        assert_eq!(block.bytes.len(), 8 + 8 * 1000);
+        assert_eq!(
+            block.bytes[..16],
+            [1000u64, 7].map(u64::to_le_bytes).concat()
+        );
+        let main = lowered
+            .functions
+            .iter()
+            .find(|f| f.name == "euler.main")
+            .unwrap();
+        let insts = || main.blocks.iter().flat_map(|block| &block.insts);
+        let uses = insts().filter(|i| matches!(i, Inst::Addr(_, sym) if sym == "const.0"));
+        assert_eq!(uses.count(), 1);
+        assert!(!insts().any(|i| matches!(i, Inst::Const(_, 8008))));
+    }
 }

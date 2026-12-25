@@ -74,6 +74,9 @@ pub struct LirFn {
     pub blocks: Vec<Block>,
     /// The `L077` site of the prologue's stack check; `None` for nosplit runtime functions.
     pub stack_site: Option<SiteId>,
+    /// The result is an unboxed word, never a heap pointer, so nothing the function allocates
+    /// outlives a call. Only TIR lowering sets it; `opt::arena` reads it. Not in the dump.
+    pub returns_scalar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -414,6 +417,7 @@ impl FnBuilder {
                 })
                 .collect(),
             stack_site: self.stack_site,
+            returns_scalar: false,
         }
     }
 }
@@ -538,6 +542,21 @@ pub fn dump(functions: &[LirFn], sites: &[Site]) -> String {
     out
 }
 
+/// What `lingua lir` prints after [`dump`]: the words of each `const.<n>` block, one per line.
+/// Only [`Profile::Release`](super::Profile::Release) has any.
+#[must_use]
+pub fn dump_consts(rodata: &[RoData]) -> String {
+    let mut out = String::new();
+    for block in rodata.iter().filter(|b| b.name.starts_with("const.")) {
+        out.push_str(&block.name);
+        for word in block.bytes.as_chunks().0 {
+            let _ = write!(out, " {}", i64::from_le_bytes(*word));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,6 +573,19 @@ mod tests {
             singleton_block("v", 1).bytes,
             [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn dump_consts_prints_the_words_of_the_promoted_blocks_only() {
+        let block = RoData {
+            name: "const.0".to_owned(),
+            bytes: [2i64, 3, -1].map(i64::to_le_bytes).concat(),
+        };
+        assert_eq!(
+            dump_consts(&[text_block("str.0", "hi"), block]),
+            "const.0 2 3 -1\n"
+        );
+        assert_eq!(dump_consts(&[text_block("str.0", "hi")]), "");
     }
 
     #[test]
@@ -623,6 +655,7 @@ b3:
                 },
             ],
             stack_site: Some(0),
+            returns_scalar: false,
         };
         let report = |kind| Report {
             kind,

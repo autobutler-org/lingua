@@ -244,6 +244,8 @@ enum Stop {
     /// A call of a function this run was not given: unchecked, or skipped because its check
     /// had a diagnostic.
     Missing(SymbolId),
+    /// A provider effect in a run that has no source root to perform it in.
+    Skipped,
     Internal(String),
 }
 
@@ -692,7 +694,7 @@ impl<'a> Machine<'a> {
                 at,
                 "the splice is not a node the grammar can parse: an `unquote` in expression position holds a statement".into(),
             ),
-            Stop::Exception { .. } | Stop::Missing(_) => self.diagnostic(
+            Stop::Exception { .. } | Stop::Missing(_) | Stop::Skipped => self.diagnostic(
                 crate::check::NOT_YET,
                 arrow,
                 format!("internal error: example \"{label}\" stopped unexpectedly; this is a bug in lingua"),
@@ -757,6 +759,8 @@ pub(crate) fn run_examples(
 pub(crate) enum Unfolded {
     /// It called a function it was not given; check that one and fold again.
     Missing(SymbolId),
+    /// It reached a provider effect, and `fold` was given nowhere to run one.
+    Skipped,
     Failed(Box<Diagnostic>),
 }
 
@@ -770,34 +774,37 @@ pub(crate) enum Root<'t> {
 
 /// Evaluates the comptime root `root` in module `m` with fuel `100_000`: a `const` initializer,
 /// a bound, a `comptime` expression, or a provider body, which `what` names for `L058`.
-/// `fs.read` resolves against the source root of `loaded`.
+/// Provider effects run in the source root of `loaded`. What it used is recorded in `costs`.
 ///
 /// # Errors
-/// A missing function, or the root's fault (`L040`, `L042`, `L076`, `L046`), exception
-/// (`L058`), or limit (`L047`).
+/// A missing function, an effect when `loaded` is `None`, or the root's fault (`L040`,
+/// `L042`, `L076`, `L046`), exception (`L058`), or limit (`L047`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fold(
     symbols: &[Symbol],
     files: Vec<File<'_>>,
     functions: Functions<'_>,
-    loaded: &crate::check::Loaded,
+    loaded: Option<&crate::check::Loaded>,
     m: usize,
     root: Root<'_>,
     what: &str,
+    costs: Option<&Costs>,
 ) -> Result<Value, Unfolded> {
     let mut machine = Machine::with(symbols, files, functions);
-    machine.root = Some(loaded);
+    machine.root = loaded;
     machine.reset(FUEL);
     let (ran, span) = match root {
         Root::Expr(e) => (machine.eval(m, &[], Some(e)), e.span),
         Root::Body(stmts, span) => (machine.eval(m, stmts, None), span),
     };
     let at = At { module: m, span };
-    // The caller folds a root that is missing a function again
-    if !matches!(ran, Err(Stop::Missing(_))) {
-        machine.record(loaded.costs.as_ref(), at, what.to_owned());
+    // The caller folds a root that is missing a function again, and a skipped one did not run
+    if !matches!(ran, Err(Stop::Missing(_) | Stop::Skipped)) {
+        machine.record(costs, at, what.to_owned());
     }
     ran.map_err(|stop| match stop {
         Stop::Missing(id) => Unfolded::Missing(id),
+        Stop::Skipped => Unfolded::Skipped,
         stop => Unfolded::Failed(Box::new(machine.comptime_failed(what, at, stop))),
     })
 }

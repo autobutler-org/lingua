@@ -75,7 +75,18 @@ impl Checker<'_> {
                     .filter(|(id, _)| !self.tainted.contains(id))
                     .map(|(id, (m, f))| (*id, (*m, f)))
                     .collect();
-                eval::fold(&self.symbols, files, functions, self.loaded, m, root, what)
+                let loaded = (!self.is_dry()).then_some(self.loaded);
+                let costs = self.loaded.costs.as_ref();
+                eval::fold(
+                    &self.symbols,
+                    files,
+                    functions,
+                    loaded,
+                    m,
+                    root,
+                    what,
+                    costs,
+                )
             };
             match folded {
                 Ok(e) => return Some(e),
@@ -86,12 +97,37 @@ impl Checker<'_> {
                         return None;
                     }
                 }
+                Err(Unfolded::Skipped) => {
+                    self.skipped = true;
+                    return None;
+                }
                 Err(Unfolded::Failed(d)) => {
                     self.diags.push(*d);
                     return None;
                 }
             }
         }
+    }
+
+    /// Runs `check`, a check of a provider body, without the body's effects when `dry`. Also
+    /// whether it left one out, and with it whatever needed the effect's value.
+    pub(super) fn provider_body<T>(
+        &mut self,
+        dry: bool,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> (T, bool) {
+        let outer = (self.dry, self.skipped);
+        (self.dry, self.skipped) = (dry.then_some(self.stack.len()), false);
+        let out = check(self);
+        let skipped = self.skipped;
+        (self.dry, self.skipped) = outer;
+        (out, skipped)
+    }
+
+    fn is_dry(&self) -> bool {
+        let inside = |i: &Item| matches!(i, Item::Splice(_));
+        self.dry
+            .is_some_and(|depth| self.stack[depth..].iter().all(inside))
     }
 
     // A value as literal TIR of type `ty`
@@ -143,7 +179,9 @@ impl Checker<'_> {
     }
 
     /// An inner `const`: its initializer is a comptime context over the enclosing locals,
-    /// under the enclosing effect; the local it binds stands for the folded value.
+    /// under the enclosing effect; the local it binds stands for the folded value. When a dry
+    /// check skipped the effect, it stands for one more effect, of the type it would have, so
+    /// its uses still check and nothing that needs its value folds.
     pub(super) fn inner_const(
         &mut self,
         cx: &mut FnCx,
@@ -162,7 +200,23 @@ impl Checker<'_> {
                 .map(|e| TirExpr { ty: t, ..e }),
             None => self.synth(&mut root, init),
         };
-        let value = tir.and_then(|e| self.fold(m, &e, &format!("`{name}`")));
+        let value = tir.and_then(|e| {
+            let before = std::mem::replace(&mut self.skipped, false);
+            let value = self.fold(m, &e, &format!("`{name}`"));
+            let skipped = self.skipped;
+            self.skipped |= before;
+            let path = || TirExpr {
+                ty: Type::Text,
+                span: e.span,
+                kind: TirKind::Text(String::new()),
+            };
+            value.or_else(|| {
+                skipped.then(|| TirExpr {
+                    kind: TirKind::FsRead(Box::new(path())),
+                    ..e.clone()
+                })
+            })
+        });
         let name_span = find_word(self.source(m), word_after(span, "const".len()), name);
         let ty = value.as_ref().map_or(Type::Nothing, |v| v.ty.clone());
         let id = self.bind_local(cx, name, name_span, ty, false);

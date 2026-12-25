@@ -554,7 +554,7 @@ fn the_compile_program_is_checked_as_one() {
 fn main() -> Nothing
   writes build
 
-  build.submit(Job(paths: [\"a.lf\"], profile: Debug, output: \"a\"))
+  build.submit(Job(paths: [\"a.lf\"], profile: Debug, target: Default, output: \"a\"))
   return nothing
 end fn main
 ";

@@ -1,0 +1,317 @@
+(program
+  (main "main")
+  (module "unboxed" "unboxed.lf"
+    (types
+      (type "Shape" sum)
+      (variant "Dot" "Shape" 0 nil)
+      (variant "Side" "Shape" 1 int)
+      (type "Walk" sum)
+      (variant "At" "Walk" 0 int)
+      (variant "Named" "Walk" 1 (nominal "Shape"))
+      (variant "Stop" "Walk" 2 nil))
+    (functions
+      (fn "pick"
+        (params (param "shapes#56" (list (nominal "Shape"))) (param "i#57" int))
+        text
+        pure
+        (examples
+          (example "past the end" function
+            (inputs
+              (input "shapes#56"
+                (list
+                  (variant "Dot" : (nominal "Shape"))
+                  :
+                  (list (nominal "Shape"))))
+              (input "i#57" (int 1 : int)))
+            (value (text "none" : text)))
+          (example "before the start" function
+            (inputs
+              (input "shapes#56"
+                (list
+                  (variant "Dot" : (nominal "Shape"))
+                  :
+                  (list (nominal "Shape"))))
+              (input "i#57" (int -1 : int)))
+            (value (text "none" : text))))
+        (statements
+          (match
+            (index
+              (local "shapes#56" : (list (nominal "Shape")))
+              (local "i#57" : int)
+              true
+              :
+              (result (nominal "Shape") (nominal "BoundsError")))
+            (arms
+              (arm
+                (variant "Ok" (variant "Side" (lit-int 4)))
+                (statements (return (text "four" : text))))
+              (arm
+                (variant "Err" (variant "OutOfRange"))
+                (statements (return (text "none" : text))))
+              (arm
+                (variant "Ok" (variant "Side" (bind "n#62")))
+                (statements
+                  (return
+                    (concat (text "side " : text) (local "n#62" : int) : text))))
+              (arm
+                (variant "Err" (variant "NotAnInteger"))
+                (statements (return (text "never" : text))))
+              (arm
+                (variant "Ok" (variant "Dot"))
+                (statements (return (text "dot" : text))))))))
+      (fn "cell_at"
+        (params
+          (param "grid#58" (list (list int)))
+          (param "row#59" int)
+          (param "column" int))
+        (result int (nominal "BoundsError"))
+        pure
+        (examples
+          (example "no such row" function
+            (inputs
+              (input "grid#58"
+                (list (list (int 1 : int) : (list int)) : (list (list int))))
+              (input "row#59" (int -1 : int))
+              (input "column" (int 0 : int)))
+            (value
+              (variant "Err"
+                (variant "OutOfRange" : (nominal "BoundsError"))
+                :
+                (result int (nominal "BoundsError"))))))
+        (statements
+          (let "cells"
+            (match
+              (index
+                (local "grid#58" : (list (list int)))
+                (local "row#59" : int)
+                true
+                :
+                (result (list int) (nominal "BoundsError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok#64"))
+                  (expr (local "ok#64" : (list int))))
+                (arm
+                  (variant "Err" (bind "err#63"))
+                  (statements
+                    (return
+                      (variant "Err"
+                        (local "err#63" : (nominal "BoundsError"))
+                        :
+                        (result int (nominal "BoundsError")))))))
+              :
+              (list int)))
+          (let "cell"
+            (match
+              (index
+                (local "cells" : (list int))
+                (local "column" : int)
+                true
+                :
+                (result int (nominal "BoundsError")))
+              (arms
+                (arm (variant "Ok" (bind "ok#67")) (expr (local "ok#67" : int)))
+                (arm
+                  (variant "Err" (bind "err#66"))
+                  (statements
+                    (return
+                      (variant "Err"
+                        (local "err#66" : (nominal "BoundsError"))
+                        :
+                        (result int (nominal "BoundsError")))))))
+              :
+              int))
+          (return
+            (variant "Ok"
+              (local "cell" : int)
+              :
+              (result int (nominal "BoundsError"))))))
+      (fn "show"
+        (params (param "walk" (nominal "Walk")))
+        text
+        pure
+        (examples
+          (example "stopped" function
+            (inputs (input "walk" (variant "Stop" : (nominal "Walk"))))
+            (value (text "stop" : text))))
+        (statements
+          (match
+            (local "walk" : (nominal "Walk"))
+            (arms
+              (arm
+                (variant "At" (bind "n#69"))
+                (statements
+                  (return
+                    (concat (text "at " : text) (local "n#69" : int) : text))))
+              (arm
+                (variant "Named" (variant "Side" (bind "n#70")))
+                (statements
+                  (return
+                    (concat (text "side " : text) (local "n#70" : int) : text))))
+              (arm
+                (variant "Named" (variant "Dot"))
+                (statements (return (text "dot" : text))))
+              (arm (variant "Stop") (statements (return (text "stop" : text))))))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "shapes#71"
+            (list
+              (variant "Dot" : (nominal "Shape"))
+              (variant "Side" (int 4 : int) : (nominal "Shape"))
+              (variant "Side" (int 9 : int) : (nominal "Shape"))
+              :
+              (list (nominal "Shape"))))
+          (for-range "i#72"
+            (int -1 : int)
+            (int 4 : int)
+            (statements
+              (expr
+                (log
+                  (call "pick"
+                    (local "shapes#71" : (list (nominal "Shape")))
+                    (local "i#72" : (bound -1 3))
+                    :
+                    text)
+                  :
+                  nothing))))
+          (let "grid#73"
+            (list
+              (list (int 1 : int) (int 2 : int) : (list int))
+              (list (int 3 : int) : (list int))
+              :
+              (list (list int))))
+          (for-range "row#74"
+            (int -1 : int)
+            (int 3 : int)
+            (statements
+              (expr
+                (match
+                  (call "cell_at"
+                    (local "grid#73" : (list (list int)))
+                    (local "row#74" : (bound -1 2))
+                    (int 1 : int)
+                    :
+                    (result int (nominal "BoundsError")))
+                  (arms
+                    (arm
+                      (variant "Ok" (bind "n#75"))
+                      (expr
+                        (log
+                          (concat
+                            (local "row#74" : (bound -1 2))
+                            (text ": " : text)
+                            (local "n#75" : int)
+                            :
+                            text)
+                          :
+                          nothing)))
+                    (arm
+                      (variant "Err" wild)
+                      (expr
+                        (log
+                          (concat
+                            (local "row#74" : (bound -1 2))
+                            (text ": out" : text)
+                            :
+                            text)
+                          :
+                          nothing))))
+                  :
+                  nothing))))
+          (let "state" (variant "At" (int 3 : int) : (nominal "Walk")))
+          (while-is "state" "At" "n#77"
+            (statements
+              (if
+                (cmp eq (local "n#77" : int) (int 0 : int) : bool)
+                (then
+                  (set "state"
+                    (variant "Named"
+                      (variant "Side" (int 7 : int) : (nominal "Shape"))
+                      :
+                      (nominal "Walk"))))
+                (else
+                  (set "state"
+                    (variant "At"
+                      (sub (local "n#77" : int) (int 1 : int) : int)
+                      :
+                      (nominal "Walk")))))))
+          (expr
+            (match
+              (local "state" : (nominal "Walk"))
+              (arms
+                (arm
+                  (variant "Named" (variant "Side" (bind "n#78")))
+                  (expr
+                    (log
+                      (concat
+                        (text "ended " : text)
+                        (local "n#78" : int)
+                        :
+                        text)
+                      :
+                      nothing)))
+                (arm
+                  (variant "Named" (variant "Dot"))
+                  (expr (log (text "ended dot" : text) : nothing)))
+                (arm
+                  (variant "At" wild)
+                  (expr (log (text "ended at" : text) : nothing)))
+                (arm
+                  (variant "Stop")
+                  (expr (log (text "ended stop" : text) : nothing))))
+              :
+              nothing))
+          (let "seen" (variant "At" (int 1 : int) : (nominal "Walk")))
+          (while-is "seen" "At" "n#80"
+            (statements
+              (expr
+                (log
+                  (call "show" (local "seen" : (nominal "Walk")) : text)
+                  :
+                  nothing))
+              (if
+                (cmp gt (local "n#80" : int) (int 2 : int) : bool)
+                (then (set "seen" (variant "Stop" : (nominal "Walk"))))
+                (else
+                  (set "seen"
+                    (variant "At"
+                      (add (local "n#80" : int) (int 1 : int) : int)
+                      :
+                      (nominal "Walk")))))))
+          (expr
+            (log
+              (call "show" (local "seen" : (nominal "Walk")) : text)
+              :
+              nothing))
+          (let "left" (text "日" : text))
+          (expr
+            (log
+              (concat (local "left" : text) (text "本" : text) : text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (local "left" : text)
+                (text "-" : text)
+                (local "left" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (local "left" : text)
+                (local "left" : text)
+                (local "left" : text)
+                (local "left" : text)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

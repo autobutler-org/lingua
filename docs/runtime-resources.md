@@ -444,7 +444,7 @@ A program that uses none of this keeps its present code and imports.
 
 ### Diagnostics
 
-`L080` and `L081` are the first free codes on `main` today. The child PR that adds one takes the first code still free. `L077` is reserved by [build.md](build.md#proposed-amendments-to-lingua1md).
+`L080` and `L081` are the first free codes on `main` today. The child PR that adds one takes the first code still free. `L077` is taken by [build.md](build.md#amendments-to-lingua1md).
 
 | Code | Meaning |
 |---|---|

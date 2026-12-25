@@ -40,6 +40,8 @@ pub fn functions() -> Vec<LirFn> {
         text_new(),
         substr(),
         text_concat(),
+        text_concat_args("rt.text_concat2", 2),
+        text_concat_args("rt.text_concat3", 3),
         int_to_text(),
         trim(),
         lower(),
@@ -127,7 +129,39 @@ fn for_each(b: &mut FnBuilder, n: VReg, body: impl FnOnce(&mut FnBuilder, VReg))
     );
 }
 
-// rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks, zeroed, never freed
+// for i in 0 until n, in two loops: `word` sees each `i` that starts 8 whole bytes, then `byte`
+// each of the `n % 8` left, so neither reaches past `n`. The addresses `i` indexes need no
+// alignment: every target loads and stores unaligned words.
+fn for_each_word(
+    b: &mut FnBuilder,
+    n: VReg,
+    word: impl FnOnce(&mut FnBuilder, VReg),
+    byte: impl FnOnce(&mut FnBuilder, VReg),
+) {
+    let mask = b.konst(-8);
+    let words = b.bin(BinOp::And, n, mask);
+    let zero = b.konst(0);
+    let i = var(b, zero);
+    for (end, step, body) in [
+        (
+            words,
+            8,
+            Box::new(word) as Box<dyn FnOnce(&mut FnBuilder, VReg)>,
+        ),
+        (n, 1, Box::new(byte)),
+    ] {
+        b.while_(
+            |b| b.cmp(CmpOp::Lt, i, end),
+            |b| {
+                body(b, i);
+                b.add_imm(i, step);
+            },
+        );
+    }
+}
+
+// rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks. A block is not always zeroed:
+// a release build reuses heap (`opt::arena`)
 fn alloc() -> LirFn {
     let mut b = FnBuilder::new("rt.alloc", 1, None);
     let seven = b.konst(7);
@@ -237,20 +271,26 @@ fn clock_now() -> LirFn {
     b.finish()
 }
 
-// rt.bytes_eq(p, q, n) -> 0/1
+// rt.bytes_eq(p, q, n) -> 0/1, a word at a time
 fn bytes_eq() -> LirFn {
     let mut b = FnBuilder::new("rt.bytes_eq", 3, None);
-    for_each(&mut b, 2, |b, i| {
+    let compare = |b: &mut FnBuilder, i, load: fn(&mut FnBuilder, VReg, i32) -> VReg| {
         let x = add(b, 0, i);
         let y = add(b, 1, i);
-        let x = b.load8(x, 0);
-        let y = b.load8(y, 0);
+        let x = load(b, x, 0);
+        let y = load(b, y, 0);
         let differ = b.cmp(CmpOp::Ne, x, y);
         b.if_(differ, |b| {
             let zero = b.konst(0);
             b.ret(Some(zero));
         });
-    });
+    };
+    for_each_word(
+        &mut b,
+        2,
+        |b, i| compare(b, i, FnBuilder::load),
+        |b, i| compare(b, i, FnBuilder::load8),
+    );
     let one = b.konst(1);
     b.ret(Some(one));
     b.finish()
@@ -273,21 +313,31 @@ fn text_eq() -> LirFn {
     b.finish()
 }
 
-// rt.copy(dst, src, n) -> 0: n bytes
+// rt.copy(dst, src, n) -> 0: n bytes, a word at a time; the two runs do not overlap
 fn copy() -> LirFn {
     let mut b = FnBuilder::new("rt.copy", 3, None);
-    for_each(&mut b, 2, |b, i| {
-        let from = add(b, 1, i);
-        let byte = b.load8(from, 0);
-        let to = add(b, 0, i);
-        b.store8(to, 0, byte);
-    });
+    for_each_word(
+        &mut b,
+        2,
+        |b, i| {
+            let from = add(b, 1, i);
+            let word = b.load(from, 0);
+            let to = add(b, 0, i);
+            b.store(to, 0, word);
+        },
+        |b, i| {
+            let from = add(b, 1, i);
+            let byte = b.load8(from, 0);
+            let to = add(b, 0, i);
+            b.store8(to, 0, byte);
+        },
+    );
     let zero = b.konst(0);
     b.ret(Some(zero));
     b.finish()
 }
 
-// rt.text_new(len) -> text with `len` set and zeroed bytes
+// rt.text_new(len) -> text with `len` set and its bytes left to the caller
 fn text_new() -> LirFn {
     let mut b = FnBuilder::new("rt.text_new", 1, None);
     let size = add_n(&mut b, 0, 8);
@@ -332,6 +382,25 @@ fn text_concat() -> LirFn {
         b.call_void("rt.copy", &[cursor, bytes, len]);
         b.bin_into(cursor, BinOp::Add, cursor, len);
     });
+    b.ret(Some(out));
+    b.finish()
+}
+
+// rt.text_concat2(a, b), rt.text_concat3(a, b, c) -> text: as `rt.text_concat`, with the parts
+// as arguments instead of in a list
+fn text_concat_args(name: &str, parts: VReg) -> LirFn {
+    let mut b = FnBuilder::new(name, parts, None);
+    let lens: Vec<VReg> = (0..parts).map(|part| b.load(part, 0)).collect();
+    let total = lens[1..]
+        .iter()
+        .fold(lens[0], |sum, &len| add(&mut b, sum, len));
+    let out = b.call("rt.text_new", &[total]);
+    let mut to = add_n(&mut b, out, 8);
+    for (part, len) in (0..).zip(lens) {
+        let bytes = add_n(&mut b, part, 8);
+        b.call_void("rt.copy", &[to, bytes, len]);
+        to = add(&mut b, to, len);
+    }
     b.ret(Some(out));
     b.finish()
 }

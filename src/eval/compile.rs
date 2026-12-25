@@ -98,6 +98,7 @@ pub(super) enum Op {
     Missing(SymbolId),
     ClockNow,
     FsRead,
+    CatalogColumns,
     Log,
     /// Raises `messages[i]` unless the operand is true.
     Assert(u32),
@@ -455,9 +456,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let i = push(&mut self.code.quotes, template);
                 self.op(Op::Quote(i, n), span);
             }
-            TirKind::CatalogColumns(_) => {
-                self.bug("a comptime-only operation reached an example".into(), span);
-            }
+            TirKind::CatalogColumns(table) => self.unary(table, Op::CatalogColumns, span),
         }
     }
 

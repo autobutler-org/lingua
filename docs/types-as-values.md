@@ -153,7 +153,7 @@ When a builder's `Type` is adopted as the declaration `Name` in module `m`, each
 
 ### Diagnostics
 
-One new code, the next free one after `L078`. `L077` is reserved by [build.md](build.md#proposed-amendments-to-lingua1md).
+One new code, the next free one after `L078`. `L077` is taken by [build.md](build.md#amendments-to-lingua1md).
 
 | Code | Meaning |
 |---|---|

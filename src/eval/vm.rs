@@ -545,6 +545,10 @@ impl<'a> Machine<'a> {
                 let path = text(&self.pop())?;
                 self.fs_read(span, &path)?
             }
+            Op::CatalogColumns => {
+                let table = text(&self.pop())?;
+                self.catalog_columns(span, &table)?
+            }
             Op::Log => {
                 let message = text(&self.pop())?;
                 if self.stream_logs {
@@ -660,11 +664,34 @@ impl<'a> Machine<'a> {
         }
     }
 
+    // `catalog.columns(table)` as the prelude's `Result<List<Column>, DbMetaError>`
+    fn catalog_columns(&mut self, span: Span, table: &str) -> Eval<Value> {
+        let root = self.root.ok_or(Stop::Skipped)?;
+        let error = match root.catalog_columns(table) {
+            Some(Ok(columns)) => {
+                let columns = columns
+                    .into_iter()
+                    .map(|(name, sql_type)| {
+                        let fields = [self.text(span, name)?, self.text(span, sql_type)?];
+                        let fields = Items::new(fields.into(), self.charge(span, 16)?);
+                        Ok(Value::Record(prelude::COLUMN, fields))
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                let columns = self.list(span, columns)?;
+                return self.variant(span, prelude::OK, Some(columns));
+            }
+            Some(Err(reason)) => {
+                let reason = self.text(span, reason)?;
+                self.variant(span, prelude::DB_UNAVAILABLE, Some(reason))?
+            }
+            None => self.variant(span, prelude::NOT_CONFIGURED, None)?,
+        };
+        self.variant(span, prelude::ERR, Some(error))
+    }
+
     // `fs.read(path)` as the prelude's `Result<Text, FsError>`
     fn fs_read(&mut self, span: Span, path: &str) -> Eval<Value> {
-        let root = self
-            .root
-            .ok_or_else(|| internal("`fs.read` outside a comptime root"))?;
+        let root = self.root.ok_or(Stop::Skipped)?;
         let error = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;

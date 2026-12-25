@@ -8,7 +8,7 @@
 | **Status** | Draft |
 | **Audience** | Engineers implementing `src/build` |
 
-This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. Changes this design still needs in `lingua1.md` are listed under [Proposed amendments to lingua1.md](#proposed-amendments-to-lingua1md) and are not in force until that document is edited.
+This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. The changes this design needed there are listed under [Amendments to lingua1.md](#amendments-to-lingua1md).
 
 ---
 
@@ -64,7 +64,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 
 **Uniform boxed values.** `Int`, `Bool`, and `Nothing` are immediate words. `Text`, `List`, products, and sums are pointers to heap or read-only blocks with fixed layouts. Nominal types have the representation of their base. Match lowering, field access, and equality each have one shape.
 
-**Bump allocation, never free.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
+**Bump allocation, never unmapped.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
 
 **The runtime is LIR built in Rust.** Go writes its runtime in Go plus per-architecture assembly. Lingua has no second source language for the runtime, and writing it in `lingua1` would need raw memory access the language does not have. The runtime is therefore Rust code that builds LIR functions, compiled through the same selection and encoding as user code. Only process entry, the system-call shims, and the fault stub are written per target as `Prog` lists.
 
@@ -92,13 +92,13 @@ flowchart TD
   res[Scan residue for resource ops: L072]
   lower[Lower TIR to LIR]
   rt[Add runtime LIR and target shims]
-  reach[Keep functions reachable from rt0]
   sel[Select Prog per function]
   enc[Encode: bytes and relocs]
+  reach[Release: keep what rt0 reaches]
   link[Lay out, resolve relocs]
   write[Write ELF or Mach-O, sign on darwin]
   out[./lingua-out]
-  check --> set --> mains --> res --> lower --> rt --> reach --> sel --> enc --> link --> write --> out
+  check --> set --> mains --> res --> lower --> rt --> sel --> enc --> reach --> link --> write --> out
 ```
 
 The order of the first four steps is `lingua1.md`'s. The link mode (static, or `--dynamic`) is fixed before `check` runs and only changes the shims and the container writer. `L072` is a scan of the whole link set's residue, not of reachable code, which matches `lingua1.md`: building a directory that contains `fulfillment.lf` fails even if `main` never calls `open_orders`. Reachability runs later and only trims the output.
@@ -132,6 +132,7 @@ LirFn {
   vregs: u32                    (* total, parameters included *)
   blocks: List<Block>           (* blocks[0] is the entry *)
   stack_site: Option<SiteId>    (* None for nosplit runtime functions *)
+  returns_scalar: bool          (* the result is never a heap pointer; not in the dump *)
 }
 
 Block { id: BlockId, insts: List<Inst>, term: Term }
@@ -179,12 +180,12 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Variant(V, Some(e))` | `Call rt.alloc(16)`, store tag at 0, payload at 8 |
 | `Field(e, i)` | `Load(v, e, 8i)` |
 | `Index` with `checked = false` | `Load(v, list, 8 + 8*index)` |
-| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)` |
+| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)`; in release, fused with its `Match`, below |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem` | `Chk` with a new site at the node's span |
 | `Neg` | `Neg` with a new site |
 | `Cmp` on integers or `Bool` | `Cmp` |
 | `Cmp(Eq/Ne)` on `Text` or nominal text | `Call rt.text_eq`, then `Cmp Eq/Ne` against `1` |
-| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat` |
+| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat`; in release, two or three parts are the arguments of `rt.text_concat2` or `rt.text_concat3` |
 | `Call(f, args)` | `Call`, with arguments padded to `f`'s tail-call group width |
 | `IntIn(e, lo, hi)`, `IntAtLeast(e, lo)` | `Call rt.int_in_text` or `rt.int_in_int` with `lo`, `hi` (`INT_MAX` for `at least`) |
 | `ClockNow` | `Call rt.clock_now` |
@@ -198,7 +199,9 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Fail(m)` | `Raise` of a new exception site |
 | prelude `trim`, `lower`, `split`, `join`, `length`, `max` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` is `Cmp` and a branch |
 
-A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above: a `List<Int>` const is an `rt.alloc` and one store per element at each use. `ponytail:` a large const used inside a loop is rebuilt on every iteration; a rodata block per const, laid out like the heap value, is the upgrade.
+A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above. In debug, a `List<Int>` const is an `rt.alloc` and one store per element at each use.
+
+**Promoted compounds.** Under `--profile release`, a `List`, a `Record`, or a `Variant` with a payload whose every word is an `Int`, `Bool`, or `Nothing` literal lowers to one `Addr` of a rodata block `const.<n>`, laid out like the heap value. This covers folded consts and literals written in place. Equal blocks are one, which no program can observe because values are immutable. A block never holds a pointer, so static data needs no relocations or rebases in a position-independent image. A compound that contains a `Text`, another compound, or a zero-payload variant is therefore still built on the heap, with the promotable compounds inside it as addresses. `ponytail:` such a const used inside a loop is still rebuilt on every iteration; relocated rodata is the upgrade.
 
 `FsRead`, `CatalogColumns`, `ResourceCall`, `Quote`, and `Unquote` cannot appear in the runtime residue. `lingua1.md` rejects the first three before this point and removes the last two at splice. Lowering treats any of them as an internal compiler error, not a diagnostic.
 
@@ -221,9 +224,11 @@ There are no runtime bound checks on integer subtypes. `lingua1` narrows only th
 
 An expression-arm match writes each arm's value into one result vreg and jumps to a join block.
 
+A release build fuses a `Match` whose scrutinee is an `Index` with `checked = true`, which includes `xs[i] or fail` and `xs[i] or return`, so no `Result` is allocated. It loads the length and branches on `Cmp ULt(index, len)`, which is false for a negative index. The `Ok` arms' payload patterns are then tested in order against the loaded element, and the `Err` arms' against the `OutOfRange` singleton. A match with a top-level `Wild` or `Bind` arm, which the checker rejects on `Result` (`L032`), is not fused.
+
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
-**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps and never in the binary, which has no symbol table in v1.
+**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a promoted compound is `const.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps and never in the binary, which has no symbol table in v1.
 
 #### LIR dump
 
@@ -241,7 +246,7 @@ site.0 fault L077 order.lf:14:1
 site.1 fault L040 order.lf:21:10
 ```
 
-A `TailCall` prints as `tailcall m.is_odd`. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed.
+A `TailCall` prints as `tailcall m.is_odd`. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed. A release dump ends with one line per promoted compound, its name and then its words in decimal: `const.0 3 10 20 30` is the list `[10, 20, 30]`.
 
 ### Value representation
 
@@ -252,7 +257,7 @@ Every value is one 8-byte word. Words are little-endian on every v1 target. Poin
 | `Int`, every integer subtype, integer nominal (`Cents`) | the `i64` | none |
 | `Bool` | `0` or `1` | none |
 | `Nothing` | `0` | none |
-| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, zero-padded to a multiple of 8 |
+| `Text`, text nominal (`CustomerId`) | pointer | `+0 len: i64` (bytes), `+8 bytes[len]` UTF-8, padded to a multiple of 8 (with zeros in rodata) |
 | `List<T>` | pointer | `+0 len: i64`, `+8 elem[0]`, `+16 elem[1]`, ... one word each |
 | product with fields `f0 .. fk-1` | pointer | `+8i` field `fi`, declaration order |
 | sum, including `Result` and `BoundsError` | pointer | `+0 tag: i64`, `+8 payload` (a word, or `0` for a zero-payload variant) |
@@ -281,7 +286,16 @@ rt.alloc(bytes):
   return p
 ```
 
-`mmap` returns zeroed memory, so allocated blocks start zeroed. Memory is never freed. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+`mmap` returns zeroed memory, but a release build reuses heap (below), so a block's contents are undefined until written, and the padding after a `Text`'s bytes may not be zero there. No routine reads either. No chunk is ever unmapped. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+
+**Watermark reset.** Release builds give back the heap of a call whose result cannot point into it (`src/build/opt/arena.rs`). Values are immutable and there are no mutable globals, so when a function returns `Int`, `Bool`, `Nothing`, or an integer subtype or nominal, nothing it allocated is reachable afterward. Such a function saves `heap_ptr` and `heap_end` in a new entry block, and all its returns share one epilogue:
+
+```text
+if heap_end == saved_end:
+  heap_ptr = saved_ptr
+```
+
+If `heap_end` changed, the call mapped a chunk and `saved_ptr` is into the old one, so nothing is reset. A self tail call jumps past the save. The pass skips a function that cannot reach `rt.alloc`, and one that ends any path in `TailCall`, which has no return of its own to reset at. `ponytail:` a call that maps a chunk every time still grows the heap; a list of chunks to rewind through is the upgrade.
 
 The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the same way fuel does not. Allocation failure is `fault L047: out of memory` with no span line, because an allocation site is not tracked. See [Open Questions](#open-questions).
 
@@ -328,7 +342,7 @@ arm64:  ADRP rt.stack_limit, X9
         BLO  stack_fault
 ```
 
-`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is a new code; see [Proposed amendments](#proposed-amendments-to-lingua1md). Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
+`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is in the `lingua1.md` catalog. Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
 
 `ponytail:` fixed 64 MiB stack, so very deep recursion that is not a tail call faults with `L077` where Go would grow the stack; segmented or copied stacks are the upgrade and need a stack map, which v1 does not have.
 
@@ -365,7 +379,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 ### Runtime
 
-The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program and trimmed by reachability like user code. `ponytail:` reachability is not implemented yet, so every runtime routine is linked into every binary (about 10 KiB); add the walk under [Linker](#linker) when size matters.
+The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every runtime routine (about 10 KiB).
 
 Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits 0. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
@@ -377,8 +391,11 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.write_all` | `(fd, ptr, len)` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
-| `rt.text_eq` | `(a, b) -> 0/1` | length, then bytes |
+| `rt.bytes_eq` | `(p, q, n) -> 0/1` | 8 bytes at a time, then the last `n % 8` one at a time |
+| `rt.copy` | `(dst, src, n) -> 0` | the same two loops; the runs do not overlap |
+| `rt.text_eq` | `(a, b) -> 0/1` | length, then `rt.bytes_eq` |
 | `rt.text_concat` | `(list) -> text` | one allocation of the summed length |
+| `rt.text_concat2`, `rt.text_concat3` | `(a, b) -> text`, `(a, b, c) -> text` | the same without a list; release only |
 | `rt.int_to_text` | `(n) -> text` | decimal, `-` only if negative, handles `INT_MIN` |
 | `rt.trim` | `(text) -> text` | strips U+0020, U+0009, U+000A, U+000D from both ends |
 | `rt.lower` | `(text) -> text` | bytes `A`–`Z` to `a`–`z` |
@@ -685,9 +702,9 @@ The byte columns are illustrative and are the kind of row the encoder tests chec
 
 ### Linker
 
-The linker takes every reachable function's encoded bytes and relocations, the rodata blocks, and the `.bss` words, and produces the file.
+The linker takes each function's encoded bytes and relocations, the rodata blocks, and the `.bss` words, and produces the file.
 
-**Reachability.** Start at rt0. Follow `Call`, `Addr`, and site references. Keep what is reached. Unreached user functions and runtime routines are dropped.
+**Reachability.** Under `--profile release`, `Objects::trim` (`src/build/link/mod.rs`) starts at rt0 and follows each kept function's relocations, which cover calls, addresses, and fault sites. Unreached functions, rodata blocks, `.bss` words, and imports are dropped, and the rest keep their layout order. Rodata holds no pointers, so it adds no edges. Debug keeps everything.
 
 **Layout.** Order is deterministic so that output is reproducible: rt0, then user functions in module order and source order, then runtime routines in a fixed order, then shims. Functions are 16-byte aligned. Rodata blocks are 8-byte aligned. Segments are aligned to the target's page size from the [Targets](#targets) table.
 
@@ -774,7 +791,7 @@ lingua lir [--profile debug|release] PATH
 lingua asm [--target OS/ARCH] [--profile debug|release] PATH
 ```
 
-`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
+`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program), each for its own target. The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
 
 A standing runner (`lingua build --serve`) keeps parsed modules, check results, and encoded functions in memory between jobs. One-shot builds do not. Each entry is under a hash of its inputs, never a modification time:
 
@@ -782,20 +799,23 @@ A standing runner (`lingua build --serve`) keeps parsed modules, check results, 
 |---|---|
 | parsed module | file bytes, module key |
 | check result, diagnostics included | source root, `--offline`, `lingua.toml`, the requested modules, and the source and `provided/` file of each module in the import closure; the same for `build.lf` |
-| encoded function | its LIR, profile |
+| encoded function | its LIR, architecture, profile |
+
+The runner's messages start with a protocol version, and each job names its target. A runner refuses jobs of another version without reading them, and the client says to stop the runner and start it again. A stop message has the same bytes after the version in every protocol, so any `lingua` can stop a runner of protocol 3 or later.
 
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
-`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. It repeats these passes until nothing changes, up to three times, so `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
+- `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
 - `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
 - `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
 
-Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. It also counts `rt.alloc` calls: none in the `while_collatz` loop or in Euler's `problem008`. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 
@@ -893,11 +913,11 @@ src/sha256.rs             SHA-256
 
 ---
 
-## Proposed amendments to lingua1.md
+## Amendments to lingua1.md
 
-The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are still proposals and are not in force until `lingua1.md` is edited.
+The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are in force there.
 
-1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
+1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. A compile program's `Job` has a `target`. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
 2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per run, not counting tail calls, and reports that as `L047`, the implementation-limit code.
 3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
 4. **`lingua lir FILE` and `lingua asm [--target OS/ARCH] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.
