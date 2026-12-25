@@ -194,7 +194,18 @@ impl Checker<'_> {
                 self.path(m)
             );
             let help = format!("import {tname} from \"{key}\"");
-            self.report_help(m, "L079", span, summary, help);
+            let top = crate::lex::Location { line: 1, column: 1 };
+            let edit = super::Edit {
+                path: self.path(m).to_owned(),
+                span: Span {
+                    start: top,
+                    end: top,
+                },
+                replacement: format!("{help}\n"),
+                title: help.clone(),
+            };
+            let d = self.diag(m, "L079", span, summary).help(help).edit(edit);
+            self.diags.push(d);
         }
         seen.then(|| generated.map(|t| super::types::show(&self.symbols, t)))
     }

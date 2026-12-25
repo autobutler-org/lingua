@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -1675,7 +1675,19 @@ L043: example "two cups" expected 1000 got 500
    |     ^^^^^^^
 ```
 
-No `help:` line. Rendering is decimal for integers, double-quoted for text, `Name` / `Name(...)` for variants, `[...]` for lists, `Ok` / `Err` for results.
+No `help:` line for a scalar. Rendering is decimal for integers, double-quoted for text, `Name` / `Name(...)` for variants, `[...]` for lists, `Ok` / `Err` for results.
+
+When the values are records, lists, or the same variant, `help:` names where they first differ: `.field` for a record field, `[i]` for a list element, `Variant` for a payload, then `expected X, got Y`. Lists of different lengths report the length. Different variants at the top have no path and no `help:`.
+
+```text
+L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box(1)]))
+  --> shapes.lf:15:5
+   |
+15 |     -> Ok(Pair("b", [Dot]))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: at Ok.name: expected "b", got "a"
+```
 
 ### Risks
 
@@ -2325,14 +2337,14 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, `build`, and `run`. T
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. `lingua run` exits as the program would: 0 when `main` returns, 1 on an exception or fault. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
 | 1 | One or more Lingua diagnostics, or `fmt --check` would change a file. |
-| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--profile` other than `debug` or `release`, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
+| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
 lingua --version
 lingua lex FILE
 lingua parse FILE
 lingua tir PATH
-lingua check [--source-root PATH] [--refresh | --offline] [PATH ...]
+lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
@@ -2344,6 +2356,8 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- AR
 ```
 
 `--version` prints `lingua1` and nothing else.
+
+`check --format json` prints the diagnostics to stdout as one JSON array, `[]` when clean, with the same exit codes as text. Each object has `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (`start_line`, `start_col`, `end_line`, `end_col`, or `null`), `help` (or `null`), and `edits`. Lines and columns are 1-based and an end column is exclusive. An edit is `path`, the same four positions, `replacement`, and `title`; an empty range inserts. Edits are given only for unambiguous fixes: `L079` inserts the import on line 1, `L031` on a closed type inserts an arm skeleton (`Variant(_) -> ...`) per missing variant before the `match`'s `end`, and `L032` replaces the `_` arm with a copy for each missing variant. The default, `--format text`, is the report above on stderr.
 
 `PATH` defaults to `.` for `check`, `fmt`, `expand`, and `build`. The source-root rule in [Module and file model](#module-and-file-model) decides the root: the upward `lingua.toml` walk, or `--source-root`. A directory argument is legal only when it is that root, and then it means every `*.lf` file directly in the root, in lexicographic path order. It does not recurse, and it does not treat `provided/` as modules. A path outside that root is `L016`. `fmt` rewrites `.lf` files in place unless `--check`. `pack` writes the prompt to stdout and never writes the source `.lf` file. It does write the provider cache when it runs an effect.
 
