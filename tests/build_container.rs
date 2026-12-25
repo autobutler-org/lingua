@@ -29,7 +29,7 @@ fn image(link: Link) -> Vec<u8> {
 fn hello(target: Target, link: Link) -> Vec<u8> {
     let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/hello.lf");
     let program = build::check(&[hello], &lingua::check::Options::default()).unwrap();
-    build::build_target(&program, target, link).unwrap()
+    build::build_target(&program, target, link, build::Profile::Debug).unwrap()
 }
 
 fn u16_at(image: &[u8], at: usize) -> u16 {
@@ -247,7 +247,7 @@ fn every_e2e_fixture_builds_for_arm64() {
             (Target::LinuxArm64, Link::Dynamic),
             (Target::DarwinArm64, Link::Dynamic),
         ] {
-            build::build_target(&program, target, link)
+            build::build_target(&program, target, link, build::Profile::Debug)
                 .unwrap_or_else(|err| panic!("{}: {err:?}", source.display()));
         }
     }
@@ -296,7 +296,7 @@ fn every_e2e_fixture_runs_natively_on_arm64() {
             .replace("x86_64", "aarch64")
             .replace("linux", std::env::consts::OS);
         for &(target, link, suffix) in builds {
-            let image = build::build_target(&program, target, link).unwrap();
+            let image = build::build_target(&program, target, link, build::Profile::Debug).unwrap();
             let dir = root.join(suffix).join(&name);
             let _ = std::fs::remove_dir_all(&dir);
             let exe = build::write_output(&dir, &image).unwrap();
@@ -334,7 +334,13 @@ fn codesign_error(exe: &std::path::Path) -> Option<String> {
 fn euler_runs_natively_on_darwin() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("euler/euler.lf");
     let program = build::check(&[source], &lingua::check::Options::default()).unwrap();
-    let image = build::build_target(&program, Target::DarwinArm64, Link::Dynamic).unwrap();
+    let image = build::build_target(
+        &program,
+        Target::DarwinArm64,
+        Link::Dynamic,
+        build::Profile::Debug,
+    )
+    .unwrap();
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-euler");
     let exe = build::write_output(&dir, &image).unwrap();
     let output = std::process::Command::new(&exe).output().unwrap();
@@ -354,7 +360,13 @@ fn darwin_parallelism_is_the_active_cpu_count() {
     let build::Outcome::Program(program) = job.run() else {
         panic!("the program checks");
     };
-    let image = build::build_target(&program, Target::DarwinArm64, Link::Dynamic).unwrap();
+    let image = build::build_target(
+        &program,
+        Target::DarwinArm64,
+        Link::Dynamic,
+        build::Profile::Debug,
+    )
+    .unwrap();
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-cpus");
     let exe = build::write_output(&dir, &image).unwrap();
     let output = std::process::Command::new(&exe).output().unwrap();

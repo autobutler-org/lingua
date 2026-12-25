@@ -13,7 +13,7 @@ const PT_GNU_RELRO: u32 = 0x6474_e552;
 fn image(link: Link) -> Vec<u8> {
     let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/hello.lf");
     let program = build::check(&[hello], &lingua::check::Options::default()).unwrap();
-    build::build_tir(&program, link).unwrap()
+    build::build_tir(&program, link, build::Profile::Debug).unwrap()
 }
 
 fn hello_image() -> Vec<u8> {

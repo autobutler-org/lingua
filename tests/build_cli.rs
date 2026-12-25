@@ -344,6 +344,18 @@ fn usage_errors_say_what_to_do() {
             &["check", "--serve"][..],
             "error: unknown flag `--serve` for check\n",
         ),
+        (
+            &["lir", "--profile", "fast", "hello.lf"][..],
+            "error: `--profile fast` is not a profile; use `debug` or `release`\n",
+        ),
+        (
+            &["asm", "hello.lf", "--profile"][..],
+            "error: `--profile` needs `debug` or `release`\n",
+        ),
+        (
+            &["lir", "--dynamic", "hello.lf"][..],
+            "error: unknown flag `--dynamic` for lir\n",
+        ),
     ] {
         let output = lingua(&dir, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -567,6 +579,31 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     }
     assert!(!socket.exists());
     kill.0 = None;
+}
+
+// `--profile` goes before or after the path. Release optimizes nothing yet, so both profiles
+// print the same text
+#[test]
+fn lir_and_asm_take_a_profile() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for command in ["lir", "asm"] {
+        let debug = lingua(root, &[command, "tests/e2e/fizzbuzz.lf"]);
+        assert_eq!(debug.status.code(), Some(0), "{}", stderr(&debug));
+        for args in [
+            [command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
+            [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
+            [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+        ] {
+            let output = lingua(root, &args);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(output.stdout, debug.stdout, "{args:?}");
+        }
+    }
 }
 
 // The first line where `got` and `want` differ, 1-based, with both versions of it

@@ -221,6 +221,7 @@ impl<'a> Machine<'a> {
 
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
     fn run(&mut self, function: &'a LirFn, args: &[u64]) -> Result<Exit<'a>, Stop> {
+        let mut function = function;
         let mut v = vec![0u64; function.vregs as usize];
         v[..args.len()].copy_from_slice(args);
         let mut block = &function.blocks[0];
@@ -313,9 +314,21 @@ impl<'a> Machine<'a> {
                 }
                 Term::Ret(value) => return Ok(Exit::Ret(value.map_or(0, |r| v[r as usize]))),
                 Term::Raise(site) => return Err(self.raise(&site_symbol(site, 0))),
+                // A tail call of a function runs it in this frame, at this depth, after the
+                // check `call` would make; only a shim goes back through `call`
                 Term::TailCall(ref callee) => {
-                    let params = v[..function.params as usize].to_vec();
-                    return Ok(Exit::Tail(callee, params));
+                    let Some(&next) = self.functions.get(callee.as_str()) else {
+                        let params = v[..function.params as usize].to_vec();
+                        return Ok(Exit::Tail(callee, params));
+                    };
+                    assert_eq!(function.params, next.params, "arity of {callee}");
+                    if let (Some(site), true) = (next.stack_site, self.depth > self.max_depth) {
+                        return Err(self.raise(&site_symbol(site, 0)));
+                    }
+                    function = next;
+                    v.truncate(function.params as usize);
+                    v.resize(function.vregs as usize, 0);
+                    &function.blocks[0]
                 }
             };
         }
@@ -323,9 +336,16 @@ impl<'a> Machine<'a> {
 }
 
 /// Runs a lowered program from `rt.entry` with `argv`: the exit code (0 when `main`
-/// returns), stderr, and the machine.
+/// returns) and stderr.
 #[must_use]
 pub fn run_program(program: &LirProgram, argv: &[&[u8]]) -> (i64, String) {
+    let (_, stderr, code) = run_full(program, argv, 1000);
+    (code, String::from_utf8_lossy(&stderr).into_owned())
+}
+
+/// As [`run_program`], with calls up to `max_depth` deep: stdout, stderr, and the exit code.
+#[must_use]
+pub fn run_full(program: &LirProgram, argv: &[&[u8]], max_depth: usize) -> (Vec<u8>, Vec<u8>, i64) {
     let owned: Vec<LirFn> = program
         .functions
         .iter()
@@ -334,9 +354,10 @@ pub fn run_program(program: &LirProgram, argv: &[&[u8]]) -> (i64, String) {
         .chain(runtime::functions())
         .collect();
     let mut machine = Machine::new(&owned, &program.rodata);
+    machine.max_depth = max_depth;
     machine.set_argv(argv);
     let Err(Stop::Exit(code)) = machine.call("rt.entry", &[]) else {
         panic!("rt.entry returned instead of exiting");
     };
-    (code, String::from_utf8_lossy(&machine.stderr).into_owned())
+    (machine.stdout, machine.stderr, code)
 }
