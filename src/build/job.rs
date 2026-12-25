@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::cache::Cache;
-use super::{Error, view, write_image};
+use super::{Error, view_with, write_image};
 use crate::check::{self as checker, Diagnostic, Options, Package, Verdict};
 use crate::eval::Value;
 use crate::tir::{Symbol, SymbolId, TirProgram};
@@ -33,8 +33,8 @@ pub enum Stage {
 
 /// `debug` or `release`. Check does not read this.
 ///
-/// Both profiles emit the same image until a later change makes release differ. The field is
-/// on the job so that change has a place to look.
+/// Release runs the LIR optimizer ([`super::opt`]), which so far changes nothing, so both
+/// profiles emit the same image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.
@@ -88,7 +88,7 @@ pub enum Input {
 pub struct Job {
     pub input: Input,
     pub options: Options,
-    /// `debug` or `release`. The backend emits the same image for both until release differs.
+    /// `debug` or `release`: the LIR the view or image is built from.
     pub profile: Profile,
     /// Static or `--dynamic`. [`Job::new`] makes a [`Link::Static`] job.
     pub link: Link,
@@ -132,7 +132,7 @@ impl Job {
 
     /// Checks `input` and runs up to `stop`. A [`Stage::Write`] job links a linux/amd64
     /// executable in the job's `link` mode and writes it to `output`; any other stage returns its view and
-    /// writes nothing. A failed check or link writes nothing. `profile` does not change the image.
+    /// writes nothing. A failed check or link writes nothing. `profile` picks the LIR.
     #[must_use]
     pub fn run(&self) -> Outcome {
         self.run_with(None)
@@ -168,18 +168,20 @@ impl Job {
             return Outcome::Program(program);
         }
         if self.stop != Stage::Write {
-            return match view(self.stop, &program) {
+            return match view_with(self.stop, &program, self.profile) {
                 Ok(text) => Outcome::Stopped(text),
                 Err(err) => Outcome::Failed(err),
             };
         }
         let built = match cache {
-            None => super::build_tir(&program, self.link),
-            Some(cache) => {
-                super::build_with(&program, super::Target::LinuxAmd64, self.link, |function| {
-                    cache.encode(refresh, function, self.profile)
-                })
-            }
+            None => super::build_tir(&program, self.link, self.profile),
+            Some(cache) => super::build_with(
+                &program,
+                super::Target::LinuxAmd64,
+                self.link,
+                self.profile,
+                |function| cache.encode(refresh, function, self.profile),
+            ),
         };
         let image = match built {
             Ok(image) => image,

@@ -15,8 +15,13 @@ fn every_case_builds() {
             (build::Target::LinuxArm64, b"\x7fELF"),
             (build::Target::DarwinArm64, b"\xcf\xfa\xed\xfe"),
         ] {
-            let image = build::build_target(&case.program, target, build::Link::Static)
-                .unwrap_or_else(|err| panic!("{} {target:?}: {err:?}", case.name));
+            let image = build::build_target(
+                &case.program,
+                target,
+                build::Link::Static,
+                build::Profile::Debug,
+            )
+            .unwrap_or_else(|err| panic!("{} {target:?}: {err:?}", case.name));
             assert_eq!(&image[..4], magic, "{}", case.name);
         }
     }
@@ -43,7 +48,13 @@ fn every_case_runs_natively() {
         } else {
             build::Target::LinuxAmd64
         };
-        let image = build::build_target(&case.program, target, build::Link::Static).unwrap();
+        let image = build::build_target(
+            &case.program,
+            target,
+            build::Link::Static,
+            build::Profile::Debug,
+        )
+        .unwrap();
         let dir = root.join(case.name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

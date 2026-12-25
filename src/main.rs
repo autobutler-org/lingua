@@ -27,13 +27,20 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  lsp [--stdio] [--live]
+                      serve an editor over stdin and stdout (Language Server Protocol 3.17):
+                      diagnostics, hover, definition, quick fixes, and formatting, from the
+                      unsaved buffers. It writes nothing; `--live` runs provider effects and
+                      writes `provided/`, as `check` does
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
                       ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
-  lir PATH            print the LIR that `build` lowers PATH to
-  asm PATH            print the amd64 instructions that `build` selects for PATH
+  lir [--profile debug|release] PATH
+                      print the LIR that `build` lowers PATH to; the default profile is debug
+  asm [--profile debug|release] PATH
+                      print the amd64 instructions that `build` selects for PATH
 
 PATH is a `.lf` file directly in the source root, or the source root itself (every module
 in it); it defaults to `.`. The source root is the nearest directory upward with a
@@ -167,6 +174,7 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => {
             with_flags("build", rest, true, |paths, options, profiles, link| {
                 build_paths(&paths, &options, &profiles, link)
@@ -175,12 +183,20 @@ fn main() -> ExitCode {
         ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
-        ["lir", path] => view(path, Stage::Lir),
-        ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", path] => view(path, Stage::Asm),
-        ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
+        ["lir", rest @ ..] => backend_view("lir", rest, Stage::Lir),
+        ["asm", rest @ ..] => backend_view("asm", rest, Stage::Asm),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
+    }
+}
+
+fn lsp(args: &[&str]) -> ExitCode {
+    let known = |arg: &&&str| matches!(**arg, "--stdio" | "--live");
+    match args.iter().find(|arg| !known(arg)) {
+        Some(other) => usage_error(&format!(
+            "lsp takes only `--stdio` and `--live`, not `{other}`; the editor opens the files"
+        )),
+        None => lingua::lsp::run(args.contains(&"--live")),
     }
 }
 
@@ -614,6 +630,51 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
 // Checks `path` as a build would, with the default options, and prints its view at `stage`
 fn view(path: &str, stage: Stage) -> ExitCode {
     run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
+}
+
+// `lingua lir` and `lingua asm`: one path and an optional `--profile`, before or after it
+fn backend_view(command: &str, args: &[&str], stage: Stage) -> ExitCode {
+    let mut path = None;
+    let mut profile = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "--profile" => match args.next().map(|name| (name, build::Profile::parse(name))) {
+                _ if profile.is_some() => {
+                    return usage_error("`--profile` was given twice; name one profile");
+                }
+                Some((_, Some(parsed))) => profile = Some(parsed),
+                Some((name, None)) => {
+                    return usage_error(&format!(
+                        "`--profile {name}` is not a profile; use `debug` or `release`"
+                    ));
+                }
+                None => return usage_error("`--profile` needs `debug` or `release`"),
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!("unknown flag `{flag}` for {command}"));
+            }
+            _ if path.is_some() => {
+                return usage_error(&format!("{command} takes one path"));
+            }
+            given => path = Some(PathBuf::from(given)),
+        }
+    }
+    let Some(path) = path else {
+        return usage_error(&format!(
+            "{command} needs a path, e.g. `lingua {command} tests/e2e/hello.lf`"
+        ));
+    };
+    let job = build::Job {
+        stop: stage,
+        ..build::Job::new(
+            vec![path],
+            Options::default(),
+            profile.unwrap_or(build::Profile::Debug),
+            PathBuf::new(),
+        )
+    };
+    report_outcomes(&[PathBuf::new()], vec![job.run()])
 }
 
 // Runs one job in this process that stops at `stage` and writes no artifact

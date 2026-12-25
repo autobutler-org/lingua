@@ -25,6 +25,7 @@ mod generative;
 mod pack;
 mod package;
 mod pattern;
+mod query;
 mod splice;
 pub(crate) mod types;
 
@@ -44,6 +45,7 @@ pub use catalog::explain;
 pub use pack::pack;
 pub use package::{Cache, Options, is_module_key, resolve};
 pub(crate) use package::{Loaded, Parse, parse_module};
+pub use query::{Analysis, analyze};
 
 /// The code for a construct that is legal Lingua but that this checker cannot handle yet.
 /// Not an `L` code.
@@ -250,6 +252,10 @@ pub struct Checked {
     spliced: Vec<splice::Splice>,
     /// Comptime roots: module index, the root's span, and its value as literal TIR.
     folded: Vec<(usize, Span, crate::tir::TirExpr)>,
+    /// What each checked span is, for [`Analysis`].
+    notes: Vec<query::Note>,
+    /// Symbols whose declaration has a diagnostic; their types mean nothing.
+    poisoned: HashSet<SymbolId>,
 }
 
 /// `lingua check`: loads `paths` (default `.`) and their import closure and typechecks them.
@@ -375,6 +381,16 @@ fn check_program(loaded: &Loaded) -> Result<CompileProgram, Vec<Diagnostic>> {
 
 /// Checks one module already in memory. Same rules as [`check`], including examples.
 fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
+    let (checked, diagnostics) = check_all(loaded);
+    if diagnostics.is_empty() {
+        Ok(checked)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+// [`check_loaded`], with what checked even when there are diagnostics
+fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
     let mut diagnostics = loaded.diagnostics.clone();
     // Comptime roots and examples may recurse deeper than the main thread's stack allows
     let (checked, more) = crate::eval::on_big_stack(|| {
@@ -390,11 +406,7 @@ fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
         (checked, more)
     });
     diagnostics.extend(more);
-    if diagnostics.is_empty() {
-        Ok(checked)
-    } else {
-        Err(finish(diagnostics))
-    }
+    (checked, finish(diagnostics))
 }
 
 /// `lingua expand`: the same fixed point and cache policy as [`check`], without the examples.
