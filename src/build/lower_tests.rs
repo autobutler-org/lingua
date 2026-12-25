@@ -23,7 +23,7 @@ fn line_subtotal_lowers_as_in_the_worked_example() {
         vec![line],
         TirBody::Stmts(vec![ret(at(mul(field_of(1), field_of(2)), 21, 10, 1))]),
     );
-    let lowered = lower(&p.finish(f)).unwrap();
+    let lowered = lower(&p.finish(f), Profile::Debug).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn order.line_subtotal params=1 vregs=4 stack=site.0
@@ -83,7 +83,7 @@ fn a_returned_self_call_jumps_to_the_entry_and_any_other_call_stays_a_call() {
             call(count, vec![local(n, Type::Int)], Type::Int),
         ))]),
     );
-    let lowered = lower(&p.finish(count)).unwrap();
+    let lowered = lower(&p.finish(count), Profile::Debug).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn m.swap params=2 vregs=4 stack=site.0
@@ -146,7 +146,7 @@ fn a_returned_call_of_another_function_tail_calls_and_its_group_shares_one_width
             call(narrow, vec![local(value, Type::Int)], Type::Int),
         ))]),
     );
-    let lowered = lower(&p.finish(outer)).unwrap();
+    let lowered = lower(&p.finish(outer), Profile::Debug).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn m.narrow params=2 vregs=4 stack=site.0
@@ -181,7 +181,7 @@ site.3 fault L040 m.lf:1:1
 
 #[test]
 fn entry_builds_process_only_when_main_takes_it() {
-    let lowered = lower(&main_program("", vec![])).unwrap();
+    let lowered = lower(&main_program("", vec![]), Profile::Debug).unwrap();
     assert_eq!(
         dump(&[lowered.entry], &[]),
         "fn rt.entry params=0 vregs=1\nb0:\n  call m.main()\n  v0 = const 0\n  call rt.sys_exit(v0)\n  ret\n"
@@ -192,7 +192,7 @@ fn entry_builds_process_only_when_main_takes_it() {
 fn every_case_runs_in_the_lir_evaluator() {
     let mut failures = Vec::new();
     for case in support::cases::all() {
-        let lowered = lower(&case.program).unwrap();
+        let lowered = lower(&case.program, Profile::Debug).unwrap();
         let argv: Vec<&[u8]> = std::iter::once(&b"./lingua-out"[..])
             .chain(case.args.iter().map(Vec::as_slice))
             .collect();
@@ -210,7 +210,7 @@ fn every_case_runs_in_the_lir_evaluator() {
 #[test]
 fn comptime_and_resource_nodes_are_internal_errors() {
     let read = expr(Type::Nothing, TirKind::FsRead(Box::new(text("x"))));
-    let err = lower(&main_program("", vec![TirStmt::Expr(read)])).unwrap_err();
+    let err = lower(&main_program("", vec![TirStmt::Expr(read)]), Profile::Debug).unwrap_err();
     assert!(err.starts_with("internal error: "), "{err}");
 }
 
@@ -221,7 +221,113 @@ fn only_money_percent_may_be_primitive() {
     let main = p.declare("main", Type::Nothing);
     p.define(main, 1, vec![], TirBody::Primitive);
     assert_eq!(
-        lower(&p.finish(main)).unwrap_err(),
+        lower(&p.finish(main), Profile::Debug).unwrap_err(),
         "internal error: `m.main` is not an allowed primitive"
     );
+}
+
+// `main` logs, for each index, what `match xs[i]` picks from arms that split both payloads
+fn index_program(indices: &[i64]) -> TirProgram {
+    let mut p = Program::default();
+    p.module("m", "");
+    let shape = p.sum("Shape", &[("Dot", None), ("Side", Some(Type::Int))]);
+    let shape_ty = p.symbols[shape[0] as usize].ty.clone();
+    let main = p.declare("main", Type::Nothing);
+    let xs = p.local("xs", Type::List(Box::new(shape_ty.clone())));
+    let mut body = vec![let_(
+        xs,
+        list(
+            shape_ty.clone(),
+            vec![
+                variant(shape[0], None, shape_ty.clone()),
+                variant(shape[1], Some(int(4)), shape_ty.clone()),
+                variant(shape[1], Some(int(9)), shape_ty.clone()),
+            ],
+        ),
+    )];
+    for i in indices {
+        let n = p.local("n", Type::Int);
+        let (ok, err) = (prelude::OK, prelude::ERR);
+        let side = |inner| pvariant(ok, Some(pvariant(shape[1], Some(inner))));
+        body.push(log(match_(
+            index(
+                local(xs, Type::List(Box::new(shape_ty.clone()))),
+                int(*i),
+                true,
+                bounds_result(shape_ty.clone()),
+            ),
+            vec![
+                arm(
+                    pvariant(err, Some(pvariant(prelude::NOT_AN_INTEGER, None))),
+                    text("no"),
+                ),
+                arm(side(TirPat::LitInt(4)), text("four")),
+                arm(pvariant(err, Some(TirPat::Wild)), text("out")),
+                arm(
+                    side(TirPat::Bind(n)),
+                    concat(vec![local(n, Type::Int), text("!")]),
+                ),
+                arm(pvariant(ok, Some(TirPat::Wild)), text("dot")),
+            ],
+            Type::Text,
+        )));
+    }
+    p.define(main, 1, vec![], stmts(body));
+    p.finish(main)
+}
+
+#[test]
+fn a_matched_checked_index_is_fused_in_release_only() {
+    let program = index_program(&[0, 1, 2, 3, -1, i64::MIN, i64::MAX]);
+    for (profile, fused) in [(Profile::Debug, false), (Profile::Release, true)] {
+        let lowered = lower(&program, profile).unwrap();
+        let text = dump(&lowered.functions, &lowered.sites);
+        assert_eq!(text.contains("rt.list_index"), !fused, "{text}");
+        assert_eq!(text.contains(" = ult "), fused, "{text}");
+        assert_eq!(text.contains("rt.text_concat2("), fused, "{text}");
+        let (exit, stderr) = run_program(&lowered, &[b"./lingua-out"]);
+        assert_eq!(
+            (exit, stderr.as_str()),
+            (0, "dot\nfour\n9!\nout\nout\nout\nout\n")
+        );
+    }
+}
+
+// `_` or a binding of the whole `Result` needs the value, so it is still built
+#[test]
+fn an_index_matched_by_a_catch_all_is_not_fused() {
+    for pat in [TirPat::Wild, TirPat::Bind(0)] {
+        let program = main_program(
+            "",
+            vec![TirStmt::Match(
+                index(
+                    list(Type::Int, vec![]),
+                    int(0),
+                    true,
+                    bounds_result(Type::Int),
+                ),
+                vec![stmt_arm(pat, vec![log(text("any"))])],
+            )],
+        );
+        let lowered = lower(&program, Profile::Release).unwrap();
+        assert!(dump(&lowered.functions, &[]).contains("rt.list_index"));
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, "any\n");
+    }
+}
+
+#[test]
+fn only_two_and_three_part_texts_skip_the_list() {
+    for (parts, routine) in [
+        (1, "rt.text_concat("),
+        (2, "rt.text_concat2("),
+        (3, "rt.text_concat3("),
+        (4, "rt.text_concat("),
+    ] {
+        let body = vec![log(concat(vec![text("ab"); parts]))];
+        let lowered = lower(&main_program("", body), Profile::Release).unwrap();
+        let text = dump(&lowered.functions, &[]);
+        assert!(text.contains(routine), "{text}");
+        let want = format!("{}\n", "ab".repeat(parts));
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, want);
+    }
 }

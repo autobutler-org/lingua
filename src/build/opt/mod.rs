@@ -10,6 +10,7 @@ mod cfg;
 mod constprop;
 mod dce;
 mod inline;
+mod sroa;
 
 use super::lir::{LirFn, LirProgram};
 
@@ -18,25 +19,32 @@ const ROUNDS: usize = 3;
 /// Rewrites `program` in place without changing what it prints or how it exits. Only the
 /// depth at which recursion faults `L077` may differ, since frames change size.
 pub fn optimize(program: &mut LirProgram) {
-    program.functions.iter_mut().for_each(simplify);
-    simplify(&mut program.entry);
+    let tags = sroa::tags(&program.rodata);
+    let simplify_all = |functions: &mut Vec<LirFn>| {
+        for function in functions {
+            simplify(function, &tags);
+        }
+    };
+    simplify_all(&mut program.functions);
+    simplify(&mut program.entry, &tags);
     // Before inlining, so that a function inlined into a loop still resets on every iteration
     arena::run(program);
-    program.functions.iter_mut().for_each(simplify);
+    simplify_all(&mut program.functions);
     for _ in 0..ROUNDS {
         // `entry` keeps its call: `main`'s prologue holds the stack check
         if !inline::run(&mut program.functions) {
             break;
         }
-        program.functions.iter_mut().for_each(simplify);
+        simplify_all(&mut program.functions);
     }
 }
 
-fn simplify(function: &mut LirFn) {
+fn simplify(function: &mut LirFn, tags: &sroa::Tags) {
     // First, so that no unreachable definition counts against a register
     cfg::run(function);
     for _ in 0..ROUNDS {
         let before = function.clone();
+        sroa::run(function, tags);
         constprop::run(function);
         cfg::run(function);
         dce::run(function);

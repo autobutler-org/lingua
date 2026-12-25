@@ -99,6 +99,26 @@ fn text_concat_joins_parts() {
 }
 
 #[test]
+fn text_concat2_and_3_join_their_arguments_in_one_allocation() {
+    with_machine(|m| {
+        for parts in [
+            &["a", "bc"][..],
+            &["", ""],
+            &["", "日本"],
+            &["a", "", "bc"],
+            &["日", "本", ""],
+            &["12345678", "9", "0"],
+        ] {
+            let args: Vec<u64> = parts.iter().map(|s| m.text(s.as_bytes())).collect();
+            let before = m.allocs;
+            let out = call(m, &format!("rt.text_concat{}", parts.len()), &args);
+            assert_eq!(m.read_text(out), parts.concat().as_bytes());
+            assert_eq!(m.allocs, before + 1, "{parts:?}");
+        }
+    });
+}
+
+#[test]
 fn int_to_text_is_decimal_with_a_minus_only_when_negative() {
     with_machine(|m| {
         for n in [

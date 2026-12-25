@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 
+use super::Profile;
 use super::lir::{
     BinOp, BlockId, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind, RoData, Site,
     SiteId, VReg, singleton_block, text_block,
 };
+use super::runtime;
 use crate::ast::Span;
 use crate::report;
 use crate::tir::{
@@ -30,6 +32,7 @@ pub fn function_symbol(symbol: &Symbol) -> String {
 // Per-program state
 struct Lowerer<'a> {
     tir: &'a TirProgram,
+    profile: Profile,
     strings: Vec<String>,
     singletons: Vec<RoData>,
     sites: Vec<Site>,
@@ -181,6 +184,14 @@ impl<'a> FnLowerer<'a, '_> {
         Ok(p)
     }
 
+    // `list.elems[index]`, for an index already known to be in bounds
+    fn elem(&mut self, list: VReg, index: VReg) -> VReg {
+        let three = self.b.konst(3);
+        let off = self.b.bin(BinOp::Shl, index, three);
+        let at = self.b.bin(BinOp::Add, list, off);
+        self.b.load(at, 8)
+    }
+
     fn exprs(&mut self, exprs: &'a [TirExpr]) -> Lowered<Vec<VReg>> {
         exprs.iter().map(|e| self.expr(e)).collect()
     }
@@ -299,10 +310,7 @@ impl<'a> FnLowerer<'a, '_> {
                 if *checked {
                     self.b.call("rt.list_index", &[list, index])
                 } else {
-                    let three = self.b.konst(3);
-                    let off = self.b.bin(BinOp::Shl, index, three);
-                    let at = self.b.bin(BinOp::Add, list, off);
-                    self.b.load(at, 8)
+                    self.elem(list, index)
                 }
             }
             TirKind::Neg(a) => {
@@ -321,19 +329,7 @@ impl<'a> FnLowerer<'a, '_> {
                 self.lower_match(expr.span, scrutinee, arms, Some(result))?;
                 result
             }
-            TirKind::Concat(parts) => {
-                let mut texts = Vec::new();
-                for part in parts {
-                    let value = self.expr(part)?;
-                    texts.push(if self.program.is_text(&part.ty) {
-                        value
-                    } else {
-                        self.b.call("rt.int_to_text", &[value])
-                    });
-                }
-                let list = self.block_of(Some(texts.len()), &texts)?;
-                self.b.call("rt.text_concat", &[list])
-            }
+            TirKind::Concat(parts) => self.concat(parts)?,
             TirKind::IntIn(source, lo, hi) => self.int_in(source, *lo, *hi)?,
             TirKind::IntAtLeast(source, lo) => self.int_in(source, *lo, i64::MAX)?,
             TirKind::ClockNow => self.b.call("rt.clock_now", &[]),
@@ -356,6 +352,26 @@ impl<'a> FnLowerer<'a, '_> {
                 return Err(internal(
                     "a comptime-only or resource operation reached the runtime residue",
                 ));
+            }
+        })
+    }
+
+    fn concat(&mut self, parts: &'a [TirExpr]) -> Lowered<VReg> {
+        let mut texts = Vec::new();
+        for part in parts {
+            let value = self.expr(part)?;
+            texts.push(if self.program.is_text(&part.ty) {
+                value
+            } else {
+                self.b.call("rt.int_to_text", &[value])
+            });
+        }
+        Ok(match (self.program.profile, texts.len()) {
+            (Profile::Release, 2) => self.b.call("rt.text_concat2", &texts),
+            (Profile::Release, 3) => self.b.call("rt.text_concat3", &texts),
+            _ => {
+                let list = self.block_of(Some(texts.len()), &texts)?;
+                self.b.call("rt.text_concat", &[list])
             }
         })
     }
@@ -484,22 +500,24 @@ impl<'a> FnLowerer<'a, '_> {
         arms: &'a [TirArm],
         result: Option<VReg>,
     ) -> Lowered<()> {
-        let value = self.expr(scrutinee)?;
         let join = self.b.block();
-        for arm in arms {
-            let next = self.b.block();
-            self.pattern(value, &arm.pat, next)?;
-            match &arm.body {
-                TirArmBody::Expr(e) => {
-                    let v = self.expr(e)?;
-                    if let Some(result) = result {
-                        self.b.mov(result, v);
-                    }
-                }
-                TirArmBody::Stmts(stmts) => self.stmts(stmts)?,
+        if let TirKind::Index {
+            list,
+            index,
+            checked: true,
+        } = &scrutinee.kind
+            && self.program.profile == Profile::Release
+            && arms.iter().all(|a| matches!(a.pat, TirPat::Variant(..)))
+        {
+            self.index_arms(list, index, arms, result, join)?;
+        } else {
+            let value = self.expr(scrutinee)?;
+            for arm in arms {
+                let next = self.b.block();
+                self.pattern(value, &arm.pat, next)?;
+                self.arm_body(arm, result, join)?;
+                self.b.switch(next);
             }
-            self.b.jump(join);
-            self.b.switch(next);
         }
         let text = format!(
             "internal error: no match arm matched at {}:{}:{}\n",
@@ -515,6 +533,64 @@ impl<'a> FnLowerer<'a, '_> {
         );
         self.b.raise(site);
         self.b.switch(join);
+        Ok(())
+    }
+
+    fn arm_body(&mut self, arm: &'a TirArm, result: Option<VReg>, join: BlockId) -> Lowered<()> {
+        match &arm.body {
+            TirArmBody::Expr(e) => {
+                let v = self.expr(e)?;
+                if let Some(result) = result {
+                    self.b.mov(result, v);
+                }
+            }
+            TirArmBody::Stmts(stmts) => self.stmts(stmts)?,
+        }
+        self.b.jump(join);
+        Ok(())
+    }
+
+    // The arms of a match on a checked index, without `rt.list_index`'s `Result` block: the
+    // bounds test picks the `Ok` arms or the `Err` arms, and each group tests its payload
+    // patterns in order. Leaves the current block where no arm matched.
+    fn index_arms(
+        &mut self,
+        list: &'a TirExpr,
+        index: &'a TirExpr,
+        arms: &'a [TirArm],
+        result: Option<VReg>,
+        join: BlockId,
+    ) -> Lowered<()> {
+        let (list, index) = (self.expr(list)?, self.expr(index)?);
+        let len = self.b.load(list, 0);
+        // Unsigned, so a negative index is past every length
+        let inside = self.b.cmp(CmpOp::ULt, index, len);
+        let (ok, err, unmatched) = (self.b.block(), self.b.block(), self.b.block());
+        self.b.branch(inside, ok, err);
+        for (block, variant) in [(ok, prelude::OK), (err, prelude::ERR)] {
+            self.b.switch(block);
+            let payload = if variant == prelude::OK {
+                self.elem(list, index)
+            } else {
+                self.b.addr(runtime::OUT_OF_RANGE)
+            };
+            for arm in arms {
+                let TirPat::Variant(of, inner) = &arm.pat else {
+                    return Err(internal("a fused index arm has no variant"));
+                };
+                if *of != variant {
+                    continue;
+                }
+                let next = self.b.block();
+                if let Some(inner) = inner {
+                    self.pattern(payload, inner, next)?;
+                }
+                self.arm_body(arm, result, join)?;
+                self.b.switch(next);
+            }
+            self.b.jump(unmatched);
+        }
+        self.b.switch(unmatched);
         Ok(())
     }
 
@@ -604,10 +680,7 @@ impl<'a> FnLowerer<'a, '_> {
                 let len = self.b.load(list, 0);
                 let zero = self.b.konst(0);
                 self.counted(zero, len, |f, i| {
-                    let three = f.b.konst(3);
-                    let off = f.b.bin(BinOp::Shl, i, three);
-                    let at = f.b.bin(BinOp::Add, list, off);
-                    let item = f.b.load(at, 8);
+                    let item = f.elem(list, i);
                     f.locals.insert(*id, item);
                     f.stmts(body)
                 })?;
@@ -728,11 +801,13 @@ fn entry(main: &str, takes_process: bool, width: u32) -> LirFn {
 }
 
 /// Lowers the runtime residue of `program`. Text literals are interned once per program.
+/// [`Profile::Release`] fuses a matched checked index with its match and joins two or three
+/// text parts without a list.
 ///
 /// # Errors
 /// An internal error for TIR that cannot reach the backend: an unknown symbol, a resource
 /// or comptime-only node, or a primitive other than `money.percent`.
-pub fn lower(program: &TirProgram) -> Lowered<LirProgram> {
+pub fn lower(program: &TirProgram, profile: Profile) -> Lowered<LirProgram> {
     let own: HashMap<SymbolId, u32> = program
         .modules
         .iter()
@@ -743,12 +818,12 @@ pub fn lower(program: &TirProgram) -> Lowered<LirProgram> {
                 .map_err(|_| internal("too many params"))
         })
         .collect::<Lowered<_>>()?;
-    let (lowered, tails) = lower_with(program, own.clone())?;
+    let (lowered, tails) = lower_with(program, profile, own.clone())?;
     let widths = group_widths(own.clone(), &tails);
     if widths == own {
         Ok(lowered)
     } else {
-        Ok(lower_with(program, widths)?.0)
+        Ok(lower_with(program, profile, widths)?.0)
     }
 }
 
@@ -784,10 +859,12 @@ fn group_widths(
 // `lower` runs a second pass only when a group needs widening.
 fn lower_with(
     program: &TirProgram,
+    profile: Profile,
     widths: HashMap<SymbolId, u32>,
 ) -> Lowered<(LirProgram, Vec<(SymbolId, SymbolId)>)> {
     let mut lowerer = Lowerer {
         tir: program,
+        profile,
         strings: Vec::new(),
         singletons: Vec::new(),
         sites: Vec::new(),

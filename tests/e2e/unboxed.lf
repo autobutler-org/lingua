@@ -1,0 +1,108 @@
+type Shape
+  Dot
+  Side(Int)
+end type Shape
+
+type Walk
+  At(Int)
+  Named(Shape)
+  Stop
+end type Walk
+
+fn pick(shapes: List<Shape>, i: Int) -> Text
+  pure
+  example "past the end"
+    shapes: [Dot]
+    i: 1
+    -> "none"
+  end
+  example "before the start"
+    shapes: [Dot]
+    i: -1
+    -> "none"
+  end
+
+  match shapes[i]
+    Ok(Side(4)) -> return "four"
+    Err(OutOfRange) -> return "none"
+    Ok(Side(n)) -> return "side {n}"
+    Err(NotAnInteger) -> return "never"
+    Ok(Dot) -> return "dot"
+  end
+end fn pick
+
+fn cell_at(grid: List<List<Int>>, row: Int, column: Int) -> Result<Int, BoundsError>
+  pure
+  example "no such row"
+    grid: [[1]]
+    row: -1
+    column: 0
+    -> Err(OutOfRange)
+  end
+
+  let cells = grid[row] or return
+  let cell = cells[column] or return
+  return Ok(cell)
+end fn cell_at
+
+fn show(walk: Walk) -> Text
+  pure
+  example "stopped"
+    walk: Stop
+    -> "stop"
+  end
+
+  match walk
+    At(n) -> return "at {n}"
+    Named(Side(n)) -> return "side {n}"
+    Named(Dot) -> return "dot"
+    Stop -> return "stop"
+  end
+end fn show
+
+fn main() -> Nothing
+  pure
+
+  let shapes: List<Shape> = [Dot, Side(4), Side(9)]
+  for i in -1 until 4
+    log(pick(shapes: shapes, i: i))
+  end
+  let grid = [[1, 2], [3]]
+  for row in -1 until 3
+    match cell_at(grid: grid, row: row, column: 1)
+      Ok(n) -> log("{row}: {n}")
+      Err(_) -> log("{row}: out")
+    end
+  end
+  // Only read here, so it needs no block
+  var state: Walk = At(3)
+  while state is At(n)
+    if n == 0
+      set state = Named(Side(7))
+    else
+      set state = At(n - 1)
+    end
+  end
+  match state
+    Named(Side(n)) -> log("ended {n}")
+    Named(Dot) -> log("ended dot")
+    At(_) -> log("ended at")
+    Stop -> log("ended stop")
+  end
+  // Passed on, so it keeps one
+  var seen: Walk = At(1)
+  while seen is At(n)
+    log(show(seen))
+    if n > 2
+      set seen = Stop
+    else
+      set seen = At(n + 1)
+    end
+  end
+  log(show(seen))
+  let left = "日"
+  log("{left}本")
+  log("{left}-{left}")
+  log("{left}{left}{left}{left}")
+  return nothing
+end fn main

@@ -180,12 +180,12 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Variant(V, Some(e))` | `Call rt.alloc(16)`, store tag at 0, payload at 8 |
 | `Field(e, i)` | `Load(v, e, 8i)` |
 | `Index` with `checked = false` | `Load(v, list, 8 + 8*index)` |
-| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)` |
+| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)`; in release, fused with its `Match`, below |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem` | `Chk` with a new site at the node's span |
 | `Neg` | `Neg` with a new site |
 | `Cmp` on integers or `Bool` | `Cmp` |
 | `Cmp(Eq/Ne)` on `Text` or nominal text | `Call rt.text_eq`, then `Cmp Eq/Ne` against `1` |
-| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat` |
+| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat`; in release, two or three parts are the arguments of `rt.text_concat2` or `rt.text_concat3` |
 | `Call(f, args)` | `Call`, with arguments padded to `f`'s tail-call group width |
 | `IntIn(e, lo, hi)`, `IntAtLeast(e, lo)` | `Call rt.int_in_text` or `rt.int_in_int` with `lo`, `hi` (`INT_MAX` for `at least`) |
 | `ClockNow` | `Call rt.clock_now` |
@@ -221,6 +221,8 @@ There are no runtime bound checks on integer subtypes. `lingua1` narrows only th
 | `List([p...])` | `Load` length at 0, `Cmp Eq` with `n`; then each `p_i` against `Load` at `8 + 8i` |
 
 An expression-arm match writes each arm's value into one result vreg and jumps to a join block.
+
+A release build fuses a `Match` whose scrutinee is an `Index` with `checked = true`, which includes `xs[i] or fail` and `xs[i] or return`, so no `Result` is allocated. It loads the length and branches on `Cmp ULt(index, len)`, which is false for a negative index. The `Ok` arms' payload patterns are then tested in order against the loaded element, and the `Err` arms' against the `OutOfRange` singleton. A match with a top-level `Wild` or `Bind` arm, which the checker rejects on `Result` (`L032`), is not fused.
 
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
@@ -389,6 +391,7 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
 | `rt.text_eq` | `(a, b) -> 0/1` | length, then bytes |
 | `rt.text_concat` | `(list) -> text` | one allocation of the summed length |
+| `rt.text_concat2`, `rt.text_concat3` | `(a, b) -> text`, `(a, b, c) -> text` | the same without a list; release only |
 | `rt.int_to_text` | `(n) -> text` | decimal, `-` only if negative, handles `INT_MIN` |
 | `rt.trim` | `(text) -> text` | strips U+0020, U+0009, U+000A, U+000D from both ends |
 | `rt.lower` | `(text) -> text` | bytes `A`–`Z` to `a`–`z` |
@@ -800,14 +803,15 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. It repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. Release lowering also fuses matched checked indexes and passes the parts of short texts as arguments (see [Lowering](#lowering-tir-to-lir)). The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
+- `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a zero-payload singleton or a block filled where it is allocated, and is only read by loads of those two words. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
 - `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
 - `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
 
-Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. It also counts `rt.alloc` calls: none in the `while_collatz` loop or in Euler's `problem008`. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 

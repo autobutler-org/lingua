@@ -75,12 +75,13 @@ pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
     lower_with(program, Profile::Debug)
 }
 
-/// Lowers a checked program to LIR for `profile`: [`Profile::Release`] runs [`opt::optimize`].
+/// Lowers a checked program to LIR for `profile`: [`Profile::Release`] picks lowerings that
+/// allocate less, then runs [`opt::optimize`].
 ///
 /// # Errors
 /// An internal lowering error.
 pub fn lower_with(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
-    let mut lowered = lower::lower(program).map_err(Error::Internal)?;
+    let mut lowered = lower::lower(program, profile).map_err(Error::Internal)?;
     if profile == Profile::Release {
         opt::optimize(&mut lowered);
     }
