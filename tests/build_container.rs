@@ -7,7 +7,9 @@
 //! import bindings, and the code signature's page hashes. On a darwin/arm64 host the fixtures
 //! and `euler/euler.lf` also run and pass `codesign -v`.
 
-use lingua::build::{self, Link, Target};
+use lingua::build::{self, Link, Profile, Target};
+
+const PROFILES: [Profile; 2] = [Profile::Debug, Profile::Release];
 
 const BASE: u64 = 0x40_0000;
 const PAGE: u64 = 0x1_0000;
@@ -29,7 +31,7 @@ fn image(link: Link) -> Vec<u8> {
 fn hello(target: Target, link: Link) -> Vec<u8> {
     let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/hello.lf");
     let program = build::check(&[hello], &lingua::check::Options::default()).unwrap();
-    build::build_target(&program, target, link, build::Profile::Debug).unwrap()
+    build::build_target(&program, target, link, Profile::Debug).unwrap()
 }
 
 fn u16_at(image: &[u8], at: usize) -> u16 {
@@ -247,8 +249,10 @@ fn every_e2e_fixture_builds_for_arm64() {
             (Target::LinuxArm64, Link::Dynamic),
             (Target::DarwinArm64, Link::Dynamic),
         ] {
-            build::build_target(&program, target, link, build::Profile::Debug)
-                .unwrap_or_else(|err| panic!("{}: {err:?}", source.display()));
+            for profile in PROFILES {
+                build::build_target(&program, target, link, profile)
+                    .unwrap_or_else(|err| panic!("{} {profile:?}: {err:?}", source.display()));
+            }
         }
     }
 }
@@ -295,9 +299,12 @@ fn every_e2e_fixture_runs_natively_on_arm64() {
         let stderr = String::from_utf8_lossy(&expected("stderr"))
             .replace("x86_64", "aarch64")
             .replace("linux", std::env::consts::OS);
-        for &(target, link, suffix) in builds {
-            let image = build::build_target(&program, target, link, build::Profile::Debug).unwrap();
-            let dir = root.join(suffix).join(&name);
+        for (&(target, link, suffix), profile) in builds
+            .iter()
+            .flat_map(|build| PROFILES.map(|profile| (build, profile)))
+        {
+            let image = build::build_target(&program, target, link, profile).unwrap();
+            let dir = root.join(suffix).join(format!("{profile:?}")).join(&name);
             let _ = std::fs::remove_dir_all(&dir);
             let exe = build::write_output(&dir, &image).unwrap();
             let output = Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -306,7 +313,7 @@ fn every_e2e_fixture_runs_natively_on_arm64() {
                 || output.status.code() != Some(exit)
             {
                 failures.push(format!(
-                    "{name} ({suffix}): {}, stdout {:?}, stderr {:?}",
+                    "{name} ({suffix}, {profile:?}): {}, stdout {:?}, stderr {:?}",
                     output.status,
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
@@ -334,20 +341,19 @@ fn codesign_error(exe: &std::path::Path) -> Option<String> {
 fn euler_runs_natively_on_darwin() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("euler/euler.lf");
     let program = build::check(&[source], &lingua::check::Options::default()).unwrap();
-    let image = build::build_target(
-        &program,
-        Target::DarwinArm64,
-        Link::Dynamic,
-        build::Profile::Debug,
-    )
-    .unwrap();
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-euler");
-    let exe = build::write_output(&dir, &image).unwrap();
-    let output = std::process::Command::new(&exe).output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{}: {stderr}", output.status);
-    assert!(stderr.contains("233168"), "Problem 1's answer: {stderr}");
-    assert_eq!(codesign_error(&exe), None);
+    for profile in PROFILES {
+        let image =
+            build::build_target(&program, Target::DarwinArm64, Link::Dynamic, profile).unwrap();
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("darwin-euler")
+            .join(format!("{profile:?}"));
+        let exe = build::write_output(&dir, &image).unwrap();
+        let output = std::process::Command::new(&exe).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{}: {stderr}", output.status);
+        assert!(stderr.contains("233168"), "Problem 1's answer: {stderr}");
+        assert_eq!(codesign_error(&exe), None);
+    }
 }
 
 // `process_fields.lf` only checks that `parallelism` is positive, which its fallback of 1 is too
@@ -360,13 +366,8 @@ fn darwin_parallelism_is_the_active_cpu_count() {
     let build::Outcome::Program(program) = job.run() else {
         panic!("the program checks");
     };
-    let image = build::build_target(
-        &program,
-        Target::DarwinArm64,
-        Link::Dynamic,
-        build::Profile::Debug,
-    )
-    .unwrap();
+    let image =
+        build::build_target(&program, Target::DarwinArm64, Link::Dynamic, Profile::Debug).unwrap();
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-cpus");
     let exe = build::write_output(&dir, &image).unwrap();
     let output = std::process::Command::new(&exe).output().unwrap();

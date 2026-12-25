@@ -4,9 +4,10 @@
 pub mod elf;
 pub mod macho;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::arch::{Encoded, Reloc};
+use super::lir::RoData;
 
 const FUNCTION_ALIGN: u64 = 16;
 const RODATA_ALIGN: u64 = 8;
@@ -16,6 +17,43 @@ const BSS_WORD: u64 = 8;
 #[must_use]
 pub fn slot(symbol: &str) -> String {
     format!("got.{symbol}")
+}
+
+/// What a container writer lays out, each list in layout order.
+#[derive(Debug, PartialEq)]
+pub struct Objects {
+    /// The first is rt0, the entry.
+    pub functions: Vec<Encoded>,
+    pub rodata: Vec<RoData>,
+    /// Zeroed 8-byte words.
+    pub bss: Vec<String>,
+    /// System library functions, each with an import slot named by [`slot`].
+    pub imports: Vec<&'static str>,
+}
+
+impl Objects {
+    /// Drops everything rt0 does not reach through relocations, and keeps the order of the
+    /// rest. Read-only data holds no pointers, so only functions refer to symbols.
+    pub fn trim(&mut self) {
+        let by_name: HashMap<&str, &Encoded> = self
+            .functions
+            .iter()
+            .map(|function| (function.name.as_str(), function))
+            .collect();
+        let mut reached = HashSet::new();
+        let mut pending: Vec<&str> = self.functions.iter().take(1).map(|f| &*f.name).collect();
+        while let Some(name) = pending.pop() {
+            if reached.insert(name.to_owned())
+                && let Some(function) = by_name.get(name)
+            {
+                pending.extend(function.relocs.iter().map(Reloc::sym));
+            }
+        }
+        self.functions.retain(|f| reached.contains(&f.name));
+        self.rodata.retain(|block| reached.contains(&block.name));
+        self.bss.retain(|word| reached.contains(word));
+        self.imports.retain(|name| reached.contains(&slot(name)));
+    }
 }
 
 fn align(value: u64, to: u64) -> u64 {
@@ -104,4 +142,49 @@ fn relocate(function: &Encoded, at: u64, symbols: &HashMap<&str, u64>) -> Result
         bytes[field..field + 4].copy_from_slice(&patched.to_le_bytes());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn function(name: &str, syms: &[&str]) -> Encoded {
+        let relocs = syms.iter().map(|sym| Reloc::Call26 {
+            at: 0,
+            sym: (*sym).to_owned(),
+        });
+        Encoded {
+            name: name.to_owned(),
+            bytes: vec![0; 4],
+            relocs: relocs.collect(),
+        }
+    }
+
+    #[test]
+    fn trim_keeps_what_the_first_function_reaches_in_order() {
+        let block = |name: &str| RoData {
+            name: name.to_owned(),
+            bytes: vec![1],
+        };
+        let mut objects = Objects {
+            functions: vec![
+                function("rt0", &["b", "w1"]),
+                function("a", &["dead"]),
+                // a cycle, and a diamond into `c`
+                function("c", &["b", "r2", "got.y"]),
+                function("dead", &["c", "r1", "w0", "got.x"]),
+                function("b", &["c", "r0", "missing"]),
+            ],
+            rodata: ["r0", "r1", "r2"].map(block).to_vec(),
+            bss: vec!["w0".to_owned(), "w1".to_owned()],
+            imports: vec!["x", "y"],
+        };
+        objects.trim();
+        let names: Vec<&str> = objects.functions.iter().map(|f| f.name.as_str()).collect();
+        // An undefined symbol is still the writer's error to report
+        assert_eq!(names, ["rt0", "c", "b"]);
+        assert_eq!(objects.rodata, ["r0", "r2"].map(block));
+        assert_eq!(objects.bss, ["w1"]);
+        assert_eq!(objects.imports, ["y"]);
+    }
 }

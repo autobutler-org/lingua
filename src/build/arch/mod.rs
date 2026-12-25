@@ -23,6 +23,20 @@ pub enum Reloc {
     LdrLo12 { at: usize, sym: SymName, off: i32 },
 }
 
+impl Reloc {
+    /// The symbol the field refers to.
+    #[must_use]
+    pub fn sym(&self) -> &str {
+        match self {
+            Reloc::Pcrel32 { sym, .. }
+            | Reloc::Call26 { sym, .. }
+            | Reloc::AdrpPage21 { sym, .. }
+            | Reloc::AddLo12 { sym, .. }
+            | Reloc::LdrLo12 { sym, .. } => sym,
+        }
+    }
+}
+
 /// The architecture an ELF image is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {

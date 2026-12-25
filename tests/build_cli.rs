@@ -422,7 +422,11 @@ fn both_profiles_write_their_own_files() {
     let debug = std::fs::read(dir.join("lingua-out")).unwrap();
     let release = std::fs::read(dir.join("lingua-out-release")).unwrap();
     assert_eq!(&debug[..4], b"\x7fELF");
-    assert_eq!(debug, release);
+    assert_eq!(&release[..4], b"\x7fELF");
+    assert!(
+        release.len() < debug.len(),
+        "release links only what it reaches"
+    );
     assert!(!dir.join("lingua-out.tmp").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
