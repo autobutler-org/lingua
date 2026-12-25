@@ -179,7 +179,7 @@ pub(super) const COMPILE_PROGRAM: &str = "build";
 const COMPILE_PROGRAM_HELP: &str = "build.lf is the compile program; `lingua build` runs it";
 
 // The `*.lf` files directly in `root` except `build.lf`, in lexicographic order
-fn root_files(root: &Path) -> Vec<String> {
+pub(super) fn root_files(root: &Path) -> Vec<String> {
     let mut keys: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
         entries
             .filter_map(Result::ok)

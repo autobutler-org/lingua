@@ -3,21 +3,34 @@
 //! generative types are expanded under the same cache policy as `check`, but it does not run
 //! examples and does not need the file itself to typecheck.
 
+use std::collections::{HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use super::body::effect_text;
 use super::types::show;
 use super::{Checked, Error, Options, decl, finish, package};
 use crate::ast::{Decl, Module, Span, Stmt, TypeExpr, print, quote};
+use crate::lex::{TokenKind, lex_source};
+use crate::parse::parse_source;
 use crate::provider::{self, Generated};
 use crate::tir::{SymbolKind, TirExpr, TirKind, Type};
 
 /// `lingua pack FILE`: the header and the file's bytes, and whether the header is free of
-/// diagnostics (an import that does not resolve).
+/// diagnostics (an import that does not resolve). With `focus` (`--fn NAME`) the header has
+/// only what `NAME` uses and the source is `NAME`'s declaration; `callers` adds each call site
+/// of `NAME` in the source root's modules that import it.
 ///
 /// # Errors
-/// A usage error: no file or several, a directory, or a path that does not exist.
-pub fn pack(paths: &[PathBuf], options: &Options) -> Result<(Vec<u8>, bool), Error> {
+/// A usage error: no file or several, a directory, a path that does not exist, or a `focus`
+/// that `FILE` does not declare.
+pub fn pack(
+    paths: &[PathBuf],
+    options: &Options,
+    focus: Option<&str>,
+    callers: bool,
+) -> Result<(Vec<u8>, bool), Error> {
     let file = match paths {
         [file] => file,
         [] => {
@@ -44,26 +57,31 @@ pub fn pack(paths: &[PathBuf], options: &Options) -> Result<(Vec<u8>, bool), Err
             file.display()
         ))
     })?;
-    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
 
     let name = |p: &Path| p.file_name().map(|s| s.to_string_lossy().into_owned());
     let key = file
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let mut out = format!(
-        "# lingua pack {}\n# module {key}\n# language: lingua1\n\n",
-        name(file).unwrap_or_default(),
-    );
-
     let source = loaded
         .requested
         .first()
         .and_then(|k| loaded.index(k))
         .map(|i| &loaded.sources[i]);
+    let module = source.and_then(|s| s.module.as_ref());
+
+    // `--fn NAME`: the lines of its declaration, and every identifier on them
+    let focused = focus
+        .map(|wanted| focus_on(module, &name(file).unwrap_or_default(), wanted, &bytes))
+        .transpose()?;
+
+    let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
+    let mut out = format!(
+        "# lingua pack {}\n# module {key}\n# language: lingua1\n\n",
+        name(file).unwrap_or_default(),
+    );
+
     let own = source.map_or_else(|| file.display().to_string(), |s| s.path.clone());
-    let imports = source
-        .and_then(|s| s.module.as_ref())
-        .map_or(&[][..], |m| &m.imports[..]);
+    let imports = module.map_or(&[][..], |m| &m.imports[..]);
     let targets: Vec<usize> = imports
         .iter()
         .filter_map(|i| loaded.index(&i.path))
@@ -91,18 +109,110 @@ pub fn pack(paths: &[PathBuf], options: &Options) -> Result<(Vec<u8>, bool), Err
         out.push('\n');
     }
 
+    let own_index = source.and_then(|s| loaded.index(&s.key));
+    let used = focused.as_ref().map(|(.., used)| used);
+    out.push_str(&interfaces(&checked, &loaded, imports, used, own_index));
+
+    if let (true, Some((wanted, ..))) = (callers, &focused) {
+        let sites = call_sites(&loaded.root, &key, wanted);
+        let sites = if sites.is_empty() {
+            "# (none)\n".to_owned()
+        } else {
+            sites
+                .iter()
+                .fold(String::new(), |all, site| format!("{all}# {site}\n"))
+        };
+        let _ = write!(out, "# callers\n{sites}\n");
+    }
+
+    Ok(match focused {
+        None => {
+            out.push_str("# --- source (unchanged) ---\n");
+            ([out.into_bytes(), bytes].concat(), diagnostics.is_empty())
+        }
+        Some((wanted, lines, _)) => {
+            let _ = writeln!(out, "# --- source of {wanted} (unchanged) ---");
+            let text: Vec<u8> = bytes
+                .split_inclusive(|&b| b == b'\n')
+                .skip(lines.start().saturating_sub(1))
+                .take(lines.end() + 1 - lines.start())
+                .flatten()
+                .copied()
+                .collect();
+            ([out.into_bytes(), text].concat(), diagnostics.is_empty())
+        }
+    })
+}
+
+// `--fn NAME`'s declaration lines in `file`, and every identifier on them
+fn focus_on<'a>(
+    module: Option<&Module>,
+    file: &str,
+    wanted: &'a str,
+    bytes: &[u8],
+) -> Result<Focus<'a>, Error> {
+    let decls: Vec<(&str, Span)> = module
+        .map_or(&[][..], |m| &m.decls[..])
+        .iter()
+        .filter_map(declared)
+        .collect();
+    let Some(&(_, span)) = decls.iter().find(|(n, _)| *n == wanted) else {
+        let names: Vec<&str> = decls.iter().map(|(n, _)| *n).collect();
+        return Err(Error::Usage(if names.is_empty() {
+            format!(
+                "`{wanted}` is not a declaration in {file}, which declares none; drop --fn to pack the whole file"
+            )
+        } else {
+            format!(
+                "`{wanted}` is not a declaration in {file}; pick one of {}, or drop --fn to pack the whole file",
+                names.join(", ")
+            )
+        }));
+    };
+    let lines = span.start.line..=span.end.line;
+    let used: HashSet<String> = lex_source(bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| lines.contains(&t.location.line))
+        .filter_map(|t| match t.kind {
+            TokenKind::Identifier(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    Ok((wanted, lines, used))
+}
+
+// `--fn NAME`: the name, its declaration's lines, and the identifiers on them
+type Focus<'a> = (&'a str, RangeInclusive<usize>, HashSet<String>);
+
+// Each imported name's interface (only those in `used`, when given), in import order and
+// definition order within one import, then the types they name from other modules
+fn interfaces(
+    checked: &Checked,
+    loaded: &package::Loaded,
+    imports: &[crate::ast::Import],
+    used: Option<&HashSet<String>>,
+    own_index: Option<usize>,
+) -> String {
+    let mut out = String::new();
+    // Each printed declaration by module and span, and the types it names still to print
+    let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
+    let mut queue: VecDeque<(usize, &str)> = VecDeque::new();
     for import in imports {
         let Some(t) = loaded.index(&import.path) else {
             continue;
         };
-        let Some(module) = &loaded.sources[t].module else {
+        let Some(imported) = &loaded.sources[t].module else {
             continue;
         };
         let mut entries: Vec<((usize, usize), String)> = import
             .names
             .iter()
+            .filter(|n| used.is_none_or(|used| used.contains(*n)))
             .filter_map(|n| {
-                let (at, text) = entry(&checked, &loaded.sources[t].text, t, module, n)?;
+                let (at, text) = entry(checked, &loaded.sources[t].text, t, imported, n)?;
+                seen.insert((t, at.start.line, at.start.column));
+                queue.extend(uses(imported, n).into_iter().map(|u| (t, u)));
                 let path = &loaded.sources[t].path;
                 let head = format!(
                     "# import {n} from \"{}\"\n# defined in {path}\n",
@@ -117,8 +227,177 @@ pub fn pack(paths: &[PathBuf], options: &Options) -> Result<(Vec<u8>, bool), Err
             out.push_str(&text);
         }
     }
-    out.push_str("# --- source (unchanged) ---\n");
-    Ok(([out.into_bytes(), bytes].concat(), diagnostics.is_empty()))
+
+    out.push_str(&closure(checked, loaded, own_index, seen, queue));
+    out
+}
+
+// The transitive closure: a type a printed declaration names, defined in another module
+// (the declaring module or one it imports from) and not printed yet, to a fixed point
+fn closure<'a>(
+    checked: &Checked,
+    loaded: &'a package::Loaded,
+    own_index: Option<usize>,
+    mut seen: HashSet<(usize, usize, usize)>,
+    mut queue: VecDeque<(usize, &'a str)>,
+) -> String {
+    let mut out = String::new();
+    let mut found: Vec<(usize, Span, String)> = Vec::new();
+    while let Some((t, ty)) = queue.pop_front() {
+        let Some(m) = defining(checked, loaded, t, ty).filter(|m| Some(*m) != own_index) else {
+            continue;
+        };
+        let Some(module) = &loaded.sources[m].module else {
+            continue;
+        };
+        let Some((at, text)) = entry(checked, &loaded.sources[m].text, m, module, ty) else {
+            continue;
+        };
+        if seen.insert((m, at.start.line, at.start.column)) {
+            found.push((m, at, text));
+            queue.extend(uses(module, ty).into_iter().map(|u| (m, u)));
+        }
+    }
+    // Grouped by module in the order first reached, definition order within one
+    let rank = |m: usize| found.iter().position(|(f, ..)| *f == m);
+    let mut ordered: Vec<&(usize, Span, String)> = found.iter().collect();
+    ordered.sort_by_key(|(m, at, _)| (rank(*m), at.start.line, at.start.column));
+    for (m, _, text) in ordered {
+        let s = &loaded.sources[*m];
+        let _ = write!(
+            out,
+            "# from \"{}\"\n# defined in {}\n{text}\n",
+            s.key, s.path
+        );
+    }
+    out
+}
+
+// A top-level declaration's name and span, for `--fn`
+fn declared(decl: &Decl) -> Option<(&str, Span)> {
+    match decl {
+        Decl::Alias { span, name, .. }
+        | Decl::Product { span, name, .. }
+        | Decl::Sum { span, name, .. }
+        | Decl::Generative { span, name, .. }
+        | Decl::Resource { span, name, .. }
+        | Decl::Function { span, name, .. }
+        | Decl::Const { span, name, .. } => Some((name, *span)),
+        _ => None,
+    }
+}
+
+// The type names in the interface `entry` prints for `name`: parameters and return, an
+// alias target, fields, payloads, a const's declared type
+// ponytail: an expanded generative type's fields are type text, not walked; parse them with
+// `provider::type_text` if a generated type ever names another module's type
+fn uses<'a>(module: &'a Module, name: &str) -> Vec<&'a str> {
+    fn named<'a>(ty: &'a TypeExpr, out: &mut Vec<&'a str>) {
+        match ty {
+            TypeExpr::Named(_, n) => out.push(n),
+            TypeExpr::Apply(_, n, args) => {
+                out.push(n);
+                for a in args {
+                    named(a, out);
+                }
+            }
+            TypeExpr::AtLeast(_, t, _) | TypeExpr::Range(_, t, ..) => named(t, out),
+            TypeExpr::Unquote(..) => {}
+        }
+    }
+    let types: Vec<&TypeExpr> = module
+        .decls
+        .iter()
+        .flat_map(|decl| match decl {
+            Decl::Function {
+                name: n,
+                params,
+                ret,
+                ..
+            } if n == name => params.iter().map(|p| &p.ty).chain([ret]).collect(),
+            Decl::Alias { name: n, ty, .. } if n == name => vec![ty],
+            Decl::Product {
+                name: n, fields, ..
+            } if n == name => fields.iter().map(|f| &f.ty).collect(),
+            Decl::Sum {
+                name: n, variants, ..
+            } if n == name || variants.iter().any(|v| v.name == name) => {
+                variants.iter().filter_map(|v| v.payload.as_ref()).collect()
+            }
+            Decl::Const {
+                name: n,
+                ty: Some(ty),
+                ..
+            } if n == name => vec![ty],
+            _ => Vec::new(),
+        })
+        .collect();
+    let mut out = Vec::new();
+    for t in types {
+        named(t, &mut out);
+    }
+    out
+}
+
+// The module that defines the type `ty` named in module `t`: `t` itself, or the module `t`
+// imports it from. A prelude type has none.
+fn defining(checked: &Checked, loaded: &package::Loaded, t: usize, ty: &str) -> Option<usize> {
+    let module = loaded.sources[t].module.as_ref()?;
+    let declares = module.decls.iter().any(|d| {
+        matches!(d, Decl::Alias { name, .. } | Decl::Product { name, .. }
+            | Decl::Sum { name, .. } | Decl::Generative { name, .. } if name == ty)
+    }) || checked
+        .generated
+        .iter()
+        .any(|(m, _, g, _)| *m == t && g == ty);
+    if declares {
+        return Some(t);
+    }
+    module
+        .imports
+        .iter()
+        .find(|i| i.names.iter().any(|n| n == ty))
+        .and_then(|i| loaded.index(&i.path))
+}
+
+// `file:line: text` for each line that calls `name` in a module directly in `root` that
+// imports it from module `key`, in path then line order
+fn call_sites(root: &Path, key: &str, name: &str) -> Vec<String> {
+    package::root_files(root)
+        .into_iter()
+        .filter(|k| k != key)
+        .flat_map(|k| {
+            let path = format!("{k}.lf");
+            let bytes = std::fs::read(root.join(&path)).unwrap_or_default();
+            let imports = parse_source(&bytes, &k).is_ok_and(|m| {
+                m.imports
+                    .iter()
+                    .any(|i| i.path == key && i.names.iter().any(|n| n == name))
+            });
+            let tokens = if imports {
+                lex_source(&bytes).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let mut lines: Vec<usize> = tokens
+                .windows(2)
+                .filter(|w| {
+                    w[0].kind == TokenKind::Identifier(name.to_owned())
+                        && w[1].kind == TokenKind::LeftParen
+                })
+                .map(|w| w[0].location.line)
+                .collect();
+            lines.dedup();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            lines
+                .into_iter()
+                .map(|line| {
+                    let call = text.lines().nth(line - 1).unwrap_or_default().trim();
+                    format!("{path}:{line}: {call}")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 // The interface text of `name` from module `t`, and where it is defined
