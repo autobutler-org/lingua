@@ -1,7 +1,7 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
-//! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF linker. The
-//! targets so far are linux/amd64 (what `lingua build` writes) and linux/arm64, each static
-//! or `--dynamic`.
+//! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF or Mach-O
+//! linker. The targets are linux/amd64 (what `lingua build` writes) and linux/arm64, each
+//! static or `--dynamic`, and darwin/arm64, which always links `libSystem`.
 
 pub mod arch;
 mod cache;
@@ -17,6 +17,8 @@ pub mod runtime;
 #[cfg(unix)]
 pub mod serve;
 pub mod target {
+    pub mod c_arm64;
+    pub mod darwin_arm64;
     pub mod linux_amd64;
     pub mod linux_arm64;
 }
@@ -29,10 +31,10 @@ use crate::tir::TirProgram;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
-use link::elf;
+use link::{elf, macho};
 use lir::LirProgram;
 pub use runner::Runner;
-use target::{linux_amd64, linux_arm64};
+use target::{darwin_arm64, linux_amd64, linux_arm64};
 
 /// Why a build wrote nothing.
 #[derive(Debug, PartialEq)]
@@ -113,6 +115,8 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
 pub enum Target {
     LinuxAmd64,
     LinuxArm64,
+    /// Always dynamic: a [`Link::Static`] build is the same image.
+    DarwinArm64,
 }
 
 /// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
@@ -137,7 +141,7 @@ fn encode(function: &lir::LirFn) -> Result<Encoded, String> {
 pub fn build_target(program: &TirProgram, target: Target, link: Link) -> Result<Vec<u8>, Error> {
     match target {
         Target::LinuxAmd64 => build_with(program, target, link, encode),
-        Target::LinuxArm64 => build_with(program, target, link, |function| {
+        Target::LinuxArm64 | Target::DarwinArm64 => build_with(program, target, link, |function| {
             arm64::encode(&arm64::select(function))
         }),
     }
@@ -176,11 +180,15 @@ fn build_with(
                 },
                 linux_arm64::rodata(),
             ),
+            Target::DarwinArm64 => (
+                Arch::Arm64,
+                arm64::encode,
+                darwin_arm64::rt0(),
+                linux_arm64::fault(),
+                darwin_arm64::shims(),
+                darwin_arm64::rodata(),
+            ),
         };
-    let imports = match link {
-        Link::Static => &[][..],
-        Link::Dynamic => &linux_amd64::IMPORTS[..],
-    };
     let program = lower::lower(program).map_err(Error::Internal)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let encoded = std::iter::once(encode_arch(&rt0))
@@ -205,7 +213,13 @@ fn build_with(
         .chain(runtime::rodata())
         .chain(target_rodata)
         .collect();
-    elf::link(arch, &encoded, &rodata, &runtime::bss(), imports).map_err(Error::Internal)
+    let bss = runtime::bss();
+    match (target, link) {
+        (Target::DarwinArm64, _) => macho::link(&encoded, &rodata, &bss, &darwin_arm64::IMPORTS),
+        (_, Link::Static) => elf::link(arch, &encoded, &rodata, &bss, &[]),
+        (_, Link::Dynamic) => elf::link(arch, &encoded, &rodata, &bss, &linux_amd64::IMPORTS),
+    }
+    .map_err(Error::Internal)
 }
 
 /// Writes `image` to `dir/lingua-out.tmp`, makes it executable, and renames it to

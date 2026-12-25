@@ -15,4 +15,5 @@ pub mod parse;
 pub mod playground;
 pub mod provider;
 pub mod report;
+pub mod sha256;
 pub mod tir;
