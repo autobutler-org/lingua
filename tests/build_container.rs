@@ -2,6 +2,10 @@
 //! container back: `EM_AARCH64`, 64 KiB segment alignment, `PT_INTERP`, the
 //! `R_AARCH64_GLOB_DAT` import slots, and resolved `ADRP`/`ADD`/`LDR`/`BL` fields. On a
 //! linux/arm64 host the end-to-end fixtures in `tests/e2e` also run, both link modes.
+//!
+//! The darwin/arm64 Mach-O image is parsed back the same way on every host: load commands,
+//! import bindings, and the code signature's page hashes. On a darwin/arm64 host the fixtures
+//! and `euler/euler.lf` also run and pass `codesign -v`.
 
 use lingua::build::{self, Link, Target};
 
@@ -19,9 +23,13 @@ const DT_RELASZ: u64 = 8;
 const R_AARCH64_GLOB_DAT: u64 = 1025;
 
 fn image(link: Link) -> Vec<u8> {
+    hello(Target::LinuxArm64, link)
+}
+
+fn hello(target: Target, link: Link) -> Vec<u8> {
     let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/hello.lf");
     let program = build::check(&[hello], &lingua::check::Options::default()).unwrap();
-    build::build_target(&program, Target::LinuxArm64, link).unwrap()
+    build::build_target(&program, target, link).unwrap()
 }
 
 fn u16_at(image: &[u8], at: usize) -> u16 {
@@ -234,8 +242,12 @@ fn every_e2e_fixture_builds_for_arm64() {
             &lingua::check::Options::default(),
         )
         .unwrap_or_else(|err| panic!("{}: {err:?}", source.display()));
-        for link in [Link::Static, Link::Dynamic] {
-            build::build_target(&program, Target::LinuxArm64, link)
+        for (target, link) in [
+            (Target::LinuxArm64, Link::Static),
+            (Target::LinuxArm64, Link::Dynamic),
+            (Target::DarwinArm64, Link::Dynamic),
+        ] {
+            build::build_target(&program, target, link)
                 .unwrap_or_else(|err| panic!("{}: {err:?}", source.display()));
         }
     }
@@ -252,12 +264,20 @@ fn fixtures() -> Vec<std::path::PathBuf> {
     found
 }
 
-/// The end-to-end fixtures, built through the library for linux/arm64 and run natively.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+/// The end-to-end fixtures, built through the library for this arm64 host and run natively.
+#[cfg(all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64"))]
 #[test]
 fn every_e2e_fixture_runs_natively_on_arm64() {
     use std::process::Command;
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arm64-e2e");
+    let builds: &[(Target, Link, &str)] = if cfg!(target_os = "macos") {
+        &[(Target::DarwinArm64, Link::Dynamic, "darwin")]
+    } else {
+        &[
+            (Target::LinuxArm64, Link::Static, "static"),
+            (Target::LinuxArm64, Link::Dynamic, "dynamic"),
+        ]
+    };
     let mut failures = Vec::new();
     for source in fixtures() {
         let name = source.file_stem().unwrap().to_string_lossy().into_owned();
@@ -271,26 +291,448 @@ fn every_e2e_fixture_runs_natively_on_arm64() {
             .trim()
             .parse()
             .unwrap_or(0);
-        for (link, suffix) in [(Link::Static, "static"), (Link::Dynamic, "dynamic")] {
-            let image = build::build_target(&program, Target::LinuxArm64, link).unwrap();
+        // The fixtures expect linux/amd64's `Process.os` and `Process.arch`
+        let stderr = String::from_utf8_lossy(&expected("stderr"))
+            .replace("x86_64", "aarch64")
+            .replace("linux", std::env::consts::OS);
+        for &(target, link, suffix) in builds {
+            let image = build::build_target(&program, target, link).unwrap();
             let dir = root.join(suffix).join(&name);
             let _ = std::fs::remove_dir_all(&dir);
             let exe = build::write_output(&dir, &image).unwrap();
             let output = Command::new(&exe).current_dir(&dir).output().unwrap();
-            // The fixtures expect linux/amd64's `Process.arch`
-            let stderr = String::from_utf8_lossy(&expected("stderr")).replace("x86_64", "aarch64");
             if output.stdout != expected("stdout")
                 || output.stderr != stderr.as_bytes()
                 || output.status.code() != Some(exit)
             {
                 failures.push(format!(
-                    "{name} ({suffix}): exit {:?}, stdout {:?}, stderr {:?}",
-                    output.status.code(),
+                    "{name} ({suffix}): {}, stdout {:?}, stderr {:?}",
+                    output.status,
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
+            #[cfg(target_os = "macos")]
+            failures.extend(codesign_error(&exe));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn codesign_error(exe: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/codesign")
+        .args(["-v", "--strict"])
+        .arg(exe)
+        .output()
+        .unwrap();
+    (!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn euler_runs_natively_on_darwin() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("euler/euler.lf");
+    let program = build::check(&[source], &lingua::check::Options::default()).unwrap();
+    let image = build::build_target(&program, Target::DarwinArm64, Link::Dynamic).unwrap();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-euler");
+    let exe = build::write_output(&dir, &image).unwrap();
+    let output = std::process::Command::new(&exe).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {stderr}", output.status);
+    assert!(stderr.contains("233168"), "Problem 1's answer: {stderr}");
+    assert_eq!(codesign_error(&exe), None);
+}
+
+// `process_fields.lf` only checks that `parallelism` is positive, which its fallback of 1 is too
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn darwin_parallelism_is_the_active_cpu_count() {
+    let source = "fn main(process: Process) -> Nothing\n  pure\n\n  log(\"{process.parallelism}\")\n  return nothing\nend fn main\n";
+    let mut job = build::Job::memory("cpus", source);
+    job.stop = build::Stage::Program;
+    let build::Outcome::Program(program) = job.run() else {
+        panic!("the program checks");
+    };
+    let image = build::build_target(&program, Target::DarwinArm64, Link::Dynamic).unwrap();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("darwin-cpus");
+    let exe = build::write_output(&dir, &image).unwrap();
+    let output = std::process::Command::new(&exe).output().unwrap();
+    let cpus = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.activecpu"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&cpus.stdout)
+    );
+}
+
+const IMAGE_BASE: u64 = 0x1_0000_0000;
+const DARWIN_PAGE: u64 = 0x4000;
+const LC_SYMTAB: u32 = 0x2;
+const LC_DYSYMTAB: u32 = 0xb;
+const LC_LOAD_DYLIB: u32 = 0xc;
+const LC_LOAD_DYLINKER: u32 = 0xe;
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_CODE_SIGNATURE: u32 = 0x1d;
+const LC_BUILD_VERSION: u32 = 0x32;
+const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const LC_MAIN: u32 = 0x8000_0028;
+const DARWIN_IMPORTS: [&str; 7] = [
+    "_write",
+    "__exit",
+    "_mmap",
+    "_clock_gettime",
+    "_getpid",
+    "_pthread_threadid_np",
+    "_sysctlbyname",
+];
+
+fn darwin_image() -> Vec<u8> {
+    hello(Target::DarwinArm64, Link::Dynamic)
+}
+
+fn size(value: u32) -> usize {
+    usize::try_from(value).unwrap()
+}
+
+fn text_at(image: &[u8], at: usize) -> &str {
+    let len = image[at..].iter().position(|b| *b == 0).unwrap();
+    std::str::from_utf8(&image[at..at + len]).unwrap()
+}
+
+// (cmd, file offset) of every load command, checked against ncmds and sizeofcmds
+fn load_commands(image: &[u8]) -> Vec<(u32, usize)> {
+    let mut at = 32;
+    let commands = (0..u32_at(image, 16))
+        .map(|_| {
+            let command = (u32_at(image, at), at);
+            assert_eq!(u32_at(image, at + 4) % 8, 0, "cmdsize is a multiple of 8");
+            at += size(u32_at(image, at + 4));
+            command
+        })
+        .collect();
+    assert_eq!(at, 32 + size(u32_at(image, 20)), "sizeofcmds");
+    commands
+}
+
+fn command(image: &[u8], kind: u32) -> usize {
+    let found: Vec<usize> = load_commands(image)
+        .into_iter()
+        .filter(|(cmd, _)| *cmd == kind)
+        .map(|(_, at)| at)
+        .collect();
+    assert_eq!(found.len(), 1, "one {kind:#x}");
+    found[0]
+}
+
+struct Segment {
+    name: String,
+    vmaddr: u64,
+    vmsize: u64,
+    fileoff: u64,
+    filesize: u64,
+    prot: (u32, u32),
+    flags: u32,
+    /// Each section's name, address, size, file offset, flags, and `reserved1`.
+    sections: Vec<(String, u64, u64, u32, u32, u32)>,
+}
+
+fn segments(image: &[u8]) -> Vec<Segment> {
+    load_commands(image)
+        .into_iter()
+        .filter(|(cmd, _)| *cmd == LC_SEGMENT_64)
+        .map(|(_, at)| Segment {
+            name: text_at(image, at + 8).to_owned(),
+            vmaddr: u64_at(image, at + 24),
+            vmsize: u64_at(image, at + 32),
+            fileoff: u64_at(image, at + 40),
+            filesize: u64_at(image, at + 48),
+            prot: (u32_at(image, at + 56), u32_at(image, at + 60)),
+            flags: u32_at(image, at + 68),
+            sections: (0..size(u32_at(image, at + 64)))
+                .map(|i| at + 72 + 80 * i)
+                .map(|s| {
+                    // sectname fills its 16 bytes at most, so no name here runs into segname
+                    (
+                        text_at(image, s).to_owned(),
+                        u64_at(image, s + 32),
+                        u64_at(image, s + 40),
+                        u32_at(image, s + 48),
+                        u32_at(image, s + 64),
+                        u32_at(image, s + 68),
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_darwin_build_is_a_pie_mach_o_with_every_load_command() {
+    let image = darwin_image();
+    let header: Vec<u32> = (0..8).map(|i| u32_at(&image, 4 * i)).collect();
+    // MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, MH_EXECUTE
+    assert_eq!(header[..4], [0xfeed_facf, 0x0100_000c, 0, 2]);
+    // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+    assert_eq!(header[6..], [0x20_0085, 0]);
+    let kinds: Vec<u32> = load_commands(&image).iter().map(|(cmd, _)| *cmd).collect();
+    assert_eq!(
+        kinds,
+        [
+            LC_SEGMENT_64,
+            LC_SEGMENT_64,
+            LC_SEGMENT_64,
+            LC_SEGMENT_64,
+            LC_SEGMENT_64,
+            LC_DYLD_INFO_ONLY,
+            LC_SYMTAB,
+            LC_DYSYMTAB,
+            LC_LOAD_DYLINKER,
+            LC_BUILD_VERSION,
+            LC_MAIN,
+            LC_LOAD_DYLIB,
+            LC_CODE_SIGNATURE,
+        ]
+    );
+
+    let dylinker = command(&image, LC_LOAD_DYLINKER);
+    let name = dylinker + size(u32_at(&image, dylinker + 8));
+    assert_eq!(text_at(&image, name), "/usr/lib/dyld");
+    let dylib = command(&image, LC_LOAD_DYLIB);
+    let name = dylib + size(u32_at(&image, dylib + 8));
+    assert_eq!(text_at(&image, name), "/usr/lib/libSystem.B.dylib");
+    let version = command(&image, LC_BUILD_VERSION);
+    let fields: Vec<u32> = (2..6).map(|i| u32_at(&image, version + 4 * i)).collect();
+    assert_eq!(fields, [1, 0xb_0000, 0xb_0000, 0], "macOS 11.0, no tools");
+
+    // The entry is _main, the first function: SUB $32, RSP
+    let main = command(&image, LC_MAIN);
+    let entry = u64_at(&image, main + 8);
+    assert_eq!(u64_at(&image, main + 16), 0, "default stack size");
+    let text = &segments(&image)[1].sections[0];
+    assert_eq!(entry, u64::from(text.3));
+    assert_eq!(entry % 16, 0);
+    let first = u32_at(&image, usize::try_from(entry).unwrap());
+    assert_eq!(first, 0xd100_83ff, "sub sp, sp, #32");
+}
+
+#[test]
+fn darwin_segments_are_contiguous_16_kib_pages() {
+    let image = darwin_image();
+    let segments = segments(&image);
+    let shape: Vec<_> = segments
+        .iter()
+        .map(|s| {
+            let sections: Vec<&str> = s.sections.iter().map(|s| s.0.as_str()).collect();
+            (s.name.as_str(), s.prot, s.flags, sections)
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("__PAGEZERO", (0, 0), 0, vec![]),
+            ("__TEXT", (5, 5), 0, vec!["__text", "__const"]),
+            ("__DATA_CONST", (3, 3), 0x10, vec!["__got"]), // SG_READ_ONLY
+            ("__DATA", (3, 3), 0, vec!["__bss"]),
+            ("__LINKEDIT", (1, 1), 0, vec![]),
+        ]
+    );
+    assert_eq!((segments[0].vmaddr, segments[0].vmsize), (0, IMAGE_BASE));
+    assert_eq!((segments[1].fileoff, segments[1].vmaddr), (0, IMAGE_BASE));
+    for pair in segments.windows(2) {
+        assert_eq!(pair[0].vmaddr + pair[0].vmsize, pair[1].vmaddr);
+        assert_eq!(pair[0].fileoff + pair[0].filesize, pair[1].fileoff);
+        assert_eq!(pair[1].fileoff % DARWIN_PAGE, 0);
+        assert_eq!(pair[1].vmsize % DARWIN_PAGE, 0);
+    }
+    let linkedit = &segments[4];
+    assert_eq!(linkedit.fileoff + linkedit.filesize, image.len() as u64);
+
+    for segment in &segments {
+        for (name, addr, size, offset, _, _) in &segment.sections {
+            assert!(segment.vmaddr <= *addr, "{name}");
+            assert!(addr + size <= segment.vmaddr + segment.vmsize, "{name}");
+            if name != "__bss" {
+                assert_eq!(
+                    u64::from(*offset) - segment.fileoff,
+                    addr - segment.vmaddr,
+                    "{name}"
+                );
+            }
+        }
+    }
+    let bss = &segments[3].sections[0];
+    assert_eq!((bss.2, bss.4), (32, 1), "four words, S_ZEROFILL");
+    assert_eq!(segments[3].filesize, 0);
+}
+
+fn uleb(image: &[u8], at: &mut usize) -> u64 {
+    let mut value = 0;
+    for shift in (0..).step_by(7) {
+        let byte = image[*at];
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    value
+}
+
+// Runs the bind opcodes: (address, dylib ordinal, symbol) for each slot dyld fills
+fn bindings(image: &[u8]) -> Vec<(u64, u8, String)> {
+    let info = command(image, LC_DYLD_INFO_ONLY);
+    let fields: Vec<usize> = (2..12).map(|i| size(u32_at(image, info + 4 * i))).collect();
+    let [rebase, rebase_size, bind, bind_size, rest @ ..] = &fields[..] else {
+        unreachable!()
+    };
+    assert_eq!((*rebase, *rebase_size), (0, 0), "no rebases");
+    assert_eq!(rest, [0; 6], "no weak or lazy binds and no exports");
+    let segments = segments(image);
+    let (mut at, end) = (*bind, bind + bind_size);
+    let (mut ordinal, mut symbol, mut address) = (0, String::new(), 0);
+    let mut out = Vec::new();
+    while at < end {
+        let (opcode, imm) = (image[at] & 0xf0, image[at] & 0x0f);
+        at += 1;
+        match opcode {
+            0x00 => break,
+            0x10 => ordinal = imm,
+            0x40 => {
+                symbol = text_at(image, at).to_owned();
+                at += symbol.len() + 1;
+            }
+            0x50 => assert_eq!(imm, 1, "BIND_TYPE_POINTER"),
+            0x70 => address = segments[usize::from(imm)].vmaddr + uleb(image, &mut at),
+            0x90 => {
+                out.push((address, ordinal, symbol.clone()));
+                address += 8;
+            }
+            _ => panic!("bind opcode {opcode:#x}"),
+        }
+    }
+    assert!(image[at..end].iter().all(|b| *b == 0), "BIND_OPCODE_DONE");
+    out
+}
+
+#[test]
+fn a_darwin_build_binds_libsystem_through_got_slots() {
+    let image = darwin_image();
+    let segments = segments(&image);
+    let (_, got, got_size, _, flags, first_indirect) = segments[2].sections[0].clone();
+    assert_eq!(flags, 6, "S_NON_LAZY_SYMBOL_POINTERS");
+    assert_eq!(got_size, 8 * DARWIN_IMPORTS.len() as u64);
+    let expected: Vec<_> = (0u64..)
+        .zip(DARWIN_IMPORTS)
+        .map(|(i, name)| (got + 8 * i, 1, name.to_owned()))
+        .collect();
+    assert_eq!(bindings(&image), expected);
+
+    // LC_SYMTAB: the imports, undefined and external, from dylib ordinal 1
+    let symtab = command(&image, LC_SYMTAB);
+    let [symoff, nsyms, stroff, strsize] =
+        [8, 12, 16, 20].map(|at| size(u32_at(&image, symtab + at)));
+    let names: Vec<&str> = (0..nsyms)
+        .map(|i| {
+            let at = symoff + 16 * i;
+            let strx = size(u32_at(&image, at));
+            assert!(0 < strx && strx < strsize);
+            assert_eq!(image[at + 4..at + 6], [1, 0], "N_UNDF | N_EXT, NO_SECT");
+            assert_eq!(u16_at(&image, at + 6), 0x100, "library ordinal 1");
+            assert_eq!(u64_at(&image, at + 8), 0);
+            text_at(&image, stroff + strx)
+        })
+        .collect();
+    assert_eq!(names, DARWIN_IMPORTS);
+
+    // LC_DYSYMTAB: every symbol is undefined, and __got's indirect entries name them in order
+    let dysymtab = command(&image, LC_DYSYMTAB);
+    let fields: Vec<u32> = (2..20).map(|i| u32_at(&image, dysymtab + 4 * i)).collect();
+    assert_eq!(fields[..6], [0, 0, 0, 0, 0, 7]);
+    assert_eq!(fields[13], 7, "nindirectsyms");
+    let indirect: Vec<u32> = (0..7)
+        .map(|i| u32_at(&image, size(fields[12] + 4 * (first_indirect + i))))
+        .collect();
+    assert_eq!(indirect, [0, 1, 2, 3, 4, 5, 6]);
+
+    // Every C shim loads its slot with ADRP + LDR and calls it with BLR X16
+    let load = Phdr {
+        kind: PT_LOAD,
+        flags: 5,
+        offset: 0,
+        vaddr: IMAGE_BASE,
+        filesz: segments[1].filesize,
+        memsz: segments[1].vmsize,
+        align: DARWIN_PAGE,
+    };
+    let phdrs = [load];
+    let (_, text, text_size, ..) = segments[1].sections[0];
+    let mut called: Vec<u64> = (text..text + text_size - 8)
+        .step_by(4)
+        .filter(|pc| insn(&image, &phdrs, pc + 8) == 0xd63f_0200)
+        .filter_map(|pc| adrp_target(&image, &phdrs, pc))
+        .collect();
+    called.sort_unstable();
+    assert_eq!(called, expected.iter().map(|b| b.0).collect::<Vec<_>>());
+    // libSystem is the only kernel interface
+    assert!(
+        (text..text + text_size)
+            .step_by(4)
+            .all(|pc| insn(&image, &phdrs, pc) & 0xffe0_001f != 0xd400_0001),
+        "no svc"
+    );
+}
+
+#[test]
+fn the_darwin_code_directory_hashes_every_page() {
+    let image = darwin_image();
+    let be32 = |at: usize| u32::from_be_bytes(image[at..at + 4].try_into().unwrap());
+    let be64 = |at: usize| u64::from_be_bytes(image[at..at + 8].try_into().unwrap());
+    let signature = command(&image, LC_CODE_SIGNATURE);
+    let start = size(u32_at(&image, signature + 8));
+    let length = size(u32_at(&image, signature + 12));
+    assert_eq!(start % 16, 0);
+    assert_eq!(start + length, image.len(), "the signature ends the file");
+
+    // CS_SuperBlob: one CS_BlobIndex, of type CSSLOT_CODEDIRECTORY
+    assert_eq!(be32(start), 0xfade_0cc0);
+    assert_eq!(size(be32(start + 4)), length);
+    assert_eq!([be32(start + 8), be32(start + 12)], [1, 0]);
+    let directory = start + size(be32(start + 16));
+    assert_eq!(be32(directory), 0xfade_0c02);
+    assert_eq!(directory + size(be32(directory + 4)), image.len());
+    assert_eq!(be32(directory + 8), 0x20400, "version");
+    assert_eq!(be32(directory + 12), 0x20002, "CS_ADHOC | CS_LINKER_SIGNED");
+    assert_eq!(
+        text_at(&image, directory + size(be32(directory + 20))),
+        "lingua-out"
+    );
+    assert_eq!(be32(directory + 24), 0, "nSpecialSlots");
+    assert_eq!(size(be32(directory + 32)), start, "codeLimit");
+    // hashSize, CS_HASHTYPE_SHA256, platform, log2(4096)
+    assert_eq!(image[directory + 36..directory + 40], [32, 2, 0, 12]);
+    let text = &segments(&image)[1];
+    assert_eq!(be64(directory + 64), text.fileoff, "execSegBase");
+    assert_eq!(be64(directory + 72), text.filesize, "execSegLimit");
+    assert_eq!(be64(directory + 80), 1, "CS_EXECSEG_MAIN_BINARY");
+
+    let hashes = directory + size(be32(directory + 16));
+    let pages: Vec<&[u8]> = image[..start].chunks(4096).collect();
+    assert_eq!(size(be32(directory + 28)), pages.len(), "nCodeSlots");
+    assert_eq!(hashes + 32 * pages.len(), image.len());
+    for (i, page) in pages.iter().enumerate() {
+        assert_eq!(
+            image[hashes + 32 * i..][..32],
+            lingua::sha256::digest(page),
+            "page {i}"
+        );
+    }
+}
+
+#[test]
+fn darwin_linking_is_reproducible_and_ignores_the_link_mode() {
+    assert_eq!(darwin_image(), darwin_image());
+    assert_eq!(darwin_image(), hello(Target::DarwinArm64, Link::Static));
 }
