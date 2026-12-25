@@ -98,10 +98,13 @@ const CATALOG: &[(&str, &str)] = &[
         "L045",
         "Example binds a name that is not a parameter or the effect resource",
     ),
-    ("L046", "`split` on an empty separator"),
+    (
+        "L046",
+        "`split` on an empty separator. Compile-time if the separator is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
+    ),
     (
         "L047",
-        "Implementation limit (file size, depth, heap, list length, diagnostic cap)",
+        "Implementation limit (file size, depth, heap, list length, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span",
     ),
     (
         "L049",
@@ -179,6 +182,10 @@ const CATALOG: &[(&str, &str)] = &[
     (
         "L076",
         "Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap",
+    ),
+    (
+        "L077",
+        "Stack overflow: the native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose call did not fit. Native only: the interpreter caps nested calls and reports `L047`",
     ),
     (
         "L078",

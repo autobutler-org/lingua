@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::Profile;
-use super::arch::Encoded;
+use super::arch::{Arch, Encoded};
 use super::lir::LirFn;
 use crate::ast::Module;
 use crate::check::{self, Package, Verdict};
@@ -91,18 +91,19 @@ impl Cache {
         verdict
     }
 
-    /// `function` as machine code. linux/amd64 is the only target, so the key does not name it.
+    /// `function` as machine code. Targets of one architecture share it.
     pub fn encode(
         &self,
         refresh: bool,
+        arch: Arch,
         function: &LirFn,
         profile: Profile,
     ) -> Result<Encoded, String> {
         memo(
             &self.functions,
             refresh,
-            digest(&(function, profile)),
-            || super::encode(function),
+            digest(&(arch, function, profile)),
+            || super::encode(arch, function),
         )
     }
 }
