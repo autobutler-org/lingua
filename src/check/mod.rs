@@ -401,6 +401,7 @@ fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         &checked.fields,
         &|module| runnable.contains(&module.key),
         loaded.costs.as_ref(),
+        loaded.coverage.as_ref(),
     ));
     diagnostics.extend(more);
     (checked, finish(diagnostics))

@@ -224,7 +224,7 @@ impl Names<'_> {
                 span: _,
             } => node("assert", [self.expr(cond), string(message)]),
             TirStmt::Fail { message, span: _ } => node("fail", [string(message)]),
-            TirStmt::If(cond, then, else_) => node(
+            TirStmt::If(cond, then, else_, _) => node(
                 "if",
                 [
                     self.expr(cond),
@@ -254,6 +254,7 @@ impl Names<'_> {
                 variant,
                 payload,
                 body,
+                span: _,
             } => node(
                 "while-is",
                 [
