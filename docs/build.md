@@ -8,7 +8,7 @@
 | **Status** | Draft |
 | **Audience** | Engineers implementing `src/build` |
 
-This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. Changes this design still needs in `lingua1.md` are listed under [Proposed amendments to lingua1.md](#proposed-amendments-to-lingua1md) and are not in force until that document is edited.
+This document specifies how `lingua build` turns a checked package into one executable. It extends [Lingua 1](lingua1.md), which stays normative for the language, the diagnostics, and the CLI. The changes this design needed there are listed under [Amendments to lingua1.md](#amendments-to-lingua1md).
 
 ---
 
@@ -328,7 +328,7 @@ arm64:  ADRP rt.stack_limit, X9
         BLO  stack_fault
 ```
 
-`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is a new code; see [Proposed amendments](#proposed-amendments-to-lingua1md). Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
+`stack_fault` raises the function's stack site, whose report is `fault L077: stack overflow` at the function's header span. `L077` is in the `lingua1.md` catalog. Runtime functions on the fault path (`rt.fault`, the write shims) are nosplit: they have no check and run inside the reserve.
 
 `ponytail:` fixed 64 MiB stack, so very deep recursion that is not a tail call faults with `L077` where Go would grow the stack; segmented or copied stacks are the upgrade and need a stack map, which v1 does not have.
 
@@ -774,7 +774,7 @@ lingua lir PATH
 lingua asm [--target OS/ARCH] PATH
 ```
 
-`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
+`lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program), each for its own target. The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
 
 A standing runner (`lingua build --serve`) keeps parsed modules, check results, and encoded functions in memory between jobs. One-shot builds do not. Each entry is under a hash of its inputs, never a modification time:
 
@@ -782,11 +782,13 @@ A standing runner (`lingua build --serve`) keeps parsed modules, check results, 
 |---|---|
 | parsed module | file bytes, module key |
 | check result, diagnostics included | source root, `--offline`, `lingua.toml`, the requested modules, and the source and `provided/` file of each module in the import closure; the same for `build.lf` |
-| encoded function | its LIR, profile |
+| encoded function | its LIR, architecture, profile |
+
+The runner's messages start with a protocol version, and each job names its target. A runner refuses jobs of another version without reading them, and the client says to stop the runner and start it again. A stop message has the same bytes after the version in every protocol, so any `lingua` can stop a runner of protocol 3 or later.
 
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
-`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
 ### Testing
 
@@ -884,11 +886,11 @@ src/sha256.rs             SHA-256
 
 ---
 
-## Proposed amendments to lingua1.md
+## Amendments to lingua1.md
 
-The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are still proposals and are not in force until `lingua1.md` is edited.
+The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are in force there.
 
-1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
+1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. A compile program's `Job` has a `target`. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
 2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per example and reports that as `L047`, the implementation-limit code.
 3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
 4. **`lingua lir FILE` and `lingua asm [--target OS/ARCH] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.

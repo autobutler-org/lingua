@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use lingua::build::arch::Arch;
 use lingua::build::{self, Error, Job, Outcome, Profile, Runner, Stage};
 use lingua::check::{Cache, Options};
 
@@ -197,13 +198,13 @@ fn a_job_stopped_at_a_stage_returns_its_view_and_writes_nothing() {
         let expected = if stage == Stage::Check {
             String::new()
         } else {
-            build::view(stage, &program).unwrap()
+            build::view(stage, &program, Arch::Amd64).unwrap()
         };
         assert_eq!(job.run(), Outcome::Stopped(expected), "{stage:?}");
         assert!(!output.exists(), "{stage:?} wrote an artifact");
     }
     assert!(
-        build::view(Stage::Tir, &program)
+        build::view(Stage::Tir, &program, Arch::Amd64)
             .unwrap()
             .contains("hello.lf")
     );
@@ -243,12 +244,12 @@ fn an_in_memory_job_hands_back_its_checked_program() {
     let Outcome::Program(program) = job(Stage::Program).run() else {
         panic!("a program job hands back the checked program");
     };
-    let tir = build::view(Stage::Tir, &program).unwrap();
+    let tir = build::view(Stage::Tir, &program, Arch::Amd64).unwrap();
     assert!(tir.contains("hello.lf"), "{tir}");
     for stage in [Stage::Tir, Stage::Lir, Stage::Asm] {
         assert_eq!(
             job(stage).run(),
-            Outcome::Stopped(build::view(stage, &program).unwrap()),
+            Outcome::Stopped(build::view(stage, &program, Arch::Amd64).unwrap()),
             "{stage:?}"
         );
     }

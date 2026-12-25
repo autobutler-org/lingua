@@ -12,14 +12,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Input, Job, Link, Outcome, Profile, Runner, Stage};
+use super::{Error, Input, Job, Link, Outcome, Profile, Runner, Stage, Target};
 use crate::check::{Cache, Options};
 
-const VERSION: u8 = 2;
+// Every message starts with the sender's version and a kind. `STOP` and `STOPPED` keep this shape
+// and these numbers in every version, so any lingua can stop any runner.
+const VERSION: u8 = 3;
 const JOBS: u8 = 1;
 const STOP: u8 = 2;
 const OUTCOMES: u8 = 3;
 const STOPPED: u8 = 4;
+const REFUSED: u8 = 5;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 /// Why a standing runner could not bind, submit, or stop.
@@ -156,9 +159,16 @@ pub fn submit(root: &Path, jobs: &[Job]) -> Result<Option<Vec<Outcome>>, ServeEr
     })?;
     let body = read_message(&mut stream).map_err(|err| {
         ServeError::Broken(format!(
-            "the standing runner accepted the job but the response did not arrive: {err}\nthe executable may already have been written; check the output path. If this keeps happening, `lingua build --stop` and start the runner again"
+            "the standing runner accepted the job but the response did not arrive: {err}\nthe executable may already have been written; check the output path. If this keeps happening, `lingua build --stop` and start the runner again; a runner started by an older lingua drops jobs this way"
         ))
     })?;
+    if let Some(&version) = body.first()
+        && version != VERSION
+    {
+        return Err(ServeError::Broken(format!(
+            "the standing runner speaks protocol {version} and this lingua speaks {VERSION}, so no job ran; stop the runner with `lingua build --stop` and start it again"
+        )));
+    }
     decode_outcomes(&body).map(Some).map_err(|err| {
         ServeError::Broken(format!(
             "the standing runner sent a response lingua does not understand ({err}); stop it with `lingua build --stop` and start it again"
@@ -194,12 +204,21 @@ pub fn stop(root: &Path) -> Result<bool, ServeError> {
         ))
     })?;
     match read_message(&mut stream) {
-        Ok(body) if body.first() == Some(&VERSION) && body.get(1) == Some(&STOPPED) => Ok(true),
+        Ok(body) if body.get(1) == Some(&STOPPED) => Ok(true),
         Ok(_) => Err(ServeError::Broken(
             "the standing runner sent a response lingua does not understand; stop it with `lingua build --stop` and start it again"
                 .to_owned(),
         )),
-        Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(true),
+        // A runner before protocol 3 drops a stop from another version and keeps listening
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => {
+            if UnixStream::connect(&path).is_err() {
+                return Ok(true);
+            }
+            Err(ServeError::Broken(format!(
+                "the runner at `{}` ignored the stop, so another version of lingua started it; stop it with that version, or end its process",
+                path.display()
+            )))
+        }
         Err(err) => Err(ServeError::Broken(format!(
             "the runner at `{}` did not confirm it stopped: {err}",
             path.display()
@@ -233,6 +252,18 @@ fn accept(listener: &UnixListener) -> Result<UnixStream, ServeError> {
 /// `Ok(true)` is a stop. A client error does not stop the runner.
 fn exchange(stream: &mut UnixStream, runner: &mut Runner) -> Result<bool, ()> {
     let body = read_message(stream).map_err(|_| ())?;
+    if let [version, kind, ..] = body[..]
+        && version != VERSION
+    {
+        // The jobs' layout is unknown, so none is read. A stop is answered in its own version
+        let reply = if kind == STOP {
+            vec![version, STOPPED]
+        } else {
+            encode_simple(REFUSED)
+        };
+        let _ = write_frame(stream, &reply);
+        return Ok(kind == STOP);
+    }
     match decode_request(&body) {
         Ok(Request::Stop) => {
             let _ = write_frame(stream, &encode_simple(STOPPED));
@@ -330,6 +361,11 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
         body.push(match job.link {
             Link::Static => 0,
             Link::Dynamic => 1,
+        });
+        body.push(match job.target {
+            Target::LinuxAmd64 => 0,
+            Target::LinuxArm64 => 1,
+            Target::DarwinArm64 => 2,
         });
         body.push(match job.options.cache {
             Cache::Default => 0,
@@ -521,6 +557,12 @@ impl<'a> Reader<'a> {
             1 => Link::Dynamic,
             _ => return None,
         };
+        let target = match self.u8()? {
+            0 => Target::LinuxAmd64,
+            1 => Target::LinuxArm64,
+            2 => Target::DarwinArm64,
+            _ => return None,
+        };
         let cache = match self.u8()? {
             0 => Cache::Default,
             1 => Cache::Refresh,
@@ -555,6 +597,7 @@ impl<'a> Reader<'a> {
         };
         Some(Job {
             link,
+            target,
             stop,
             ..Job::new(paths, options, profile, output)
         })
@@ -644,8 +687,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ErrorKind, Input, Job, Link, MAX_MESSAGE, Outcome, Profile, Request, ServeError, Stage,
-        bind, decode_outcomes, decode_request, encode_jobs, encode_outcomes, read_message,
+        ErrorKind, Input, JOBS, Job, Link, MAX_MESSAGE, Outcome, Profile, REFUSED, Request, STOP,
+        STOPPED, ServeError, Stage, Target, UnixListener, UnixStream, VERSION, bind,
+        decode_outcomes, decode_request, encode_jobs, encode_outcomes, exchange, read_message,
         socket_path, stop, submit, write_frame,
     };
     use crate::build::Error;
@@ -679,19 +723,29 @@ mod tests {
         );
         let job = Job {
             link: Link::Dynamic,
+            target: Target::DarwinArm64,
             ..job
         };
         let lir = Job {
             stop: Stage::Lir,
             link: Link::Static,
+            target: Target::LinuxArm64,
             ..job.clone()
         };
-        let body = encode_jobs("/tmp/work", &[job, lir]).unwrap();
+        let amd64 = Job {
+            target: Target::LinuxAmd64,
+            ..job.clone()
+        };
+        let body = encode_jobs("/tmp/work", &[job, lir, amd64]).unwrap();
         let Request::Jobs { cwd, jobs } = decode_request(&body).unwrap() else {
             panic!("not a job request");
         };
         assert_eq!(cwd, "/tmp/work");
-        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs.len(), 3);
+        assert_eq!(
+            [jobs[0].target, jobs[1].target, jobs[2].target],
+            [Target::DarwinArm64, Target::LinuxArm64, Target::LinuxAmd64]
+        );
         assert_eq!(jobs[0].stop, Stage::Write);
         assert_eq!(jobs[1].stop, Stage::Lir);
         assert_eq!(jobs[0].profile, Profile::Release);
@@ -733,6 +787,62 @@ mod tests {
                 Outcome::Stopped("(fn main)\n".to_owned()),
             ]
         );
+    }
+
+    // What this runner answers to `request`, and whether it stops
+    fn answer(request: &[u8]) -> (Vec<u8>, bool) {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        write_frame(&mut client, request).unwrap();
+        let stopped = exchange(&mut server, &mut crate::build::Runner::new()).unwrap();
+        (read_message(&mut client).unwrap(), stopped)
+    }
+
+    #[test]
+    fn a_runner_refuses_jobs_of_another_version_and_still_stops() {
+        assert_eq!(VERSION, 3);
+        assert_eq!(answer(&[2, JOBS, 9, 9, 9]), (vec![VERSION, REFUSED], false));
+        assert_eq!(answer(&[2, STOP]), (vec![2, STOPPED], true));
+        assert_eq!(answer(&[VERSION, STOP]), (vec![VERSION, STOPPED], true));
+    }
+
+    // Accepts one client and answers with `reply`, or hangs up without one
+    fn other_runner(root: &std::path::Path, reply: Option<Vec<u8>>) -> UnixListener {
+        let path = socket_path(root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(path).unwrap();
+        let socket = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            read_message(&mut stream).unwrap();
+            if let Some(reply) = reply {
+                write_frame(&mut stream, &reply).unwrap();
+            }
+        });
+        listener
+    }
+
+    #[test]
+    fn a_client_names_a_runner_of_another_version() {
+        let dir = temp("newer");
+        let job = Job::new(
+            vec![dir.0.join("hello.lf")],
+            Options::default(),
+            Profile::Debug,
+            "lingua-out",
+        );
+        let _runner = other_runner(&dir.0, Some(vec![4, REFUSED]));
+        let Err(ServeError::Broken(message)) = submit(&dir.0, &[job]) else {
+            panic!("expected a version error");
+        };
+        assert!(message.contains("protocol 4"), "{message}");
+        assert!(message.contains("lingua build --stop"), "{message}");
+
+        let dir = temp("older");
+        let _runner = other_runner(&dir.0, None);
+        let Err(ServeError::Broken(message)) = stop(&dir.0) else {
+            panic!("the runner is still listening");
+        };
+        assert!(message.contains("another version"), "{message}");
     }
 
     #[test]

@@ -246,7 +246,7 @@ fn l016_build_lf_is_the_compile_program() {
 // A `build.lf` whose `main` starts with `head`, its signature and effect, and submits one job
 fn compile(head: &str) -> String {
     format!(
-        "{head}\n\n  build.submit(Job([\"main.lf\"], Release, \"app\"))\n  return nothing\nend fn main\n"
+        "{head}\n\n  build.submit(Job([\"main.lf\"], Release, Default, \"app\"))\n  return nothing\nend fn main\n"
     )
 }
 
@@ -300,7 +300,7 @@ fn the_compile_program_entry_rules() {
     );
     assert_eq!(
         program(
-            "fn main() -> Int\n  writes build\n\n  build.submit(Job([], Debug, \"app\"))\n  return 1\nend fn main\n"
+            "fn main() -> Int\n  writes build\n\n  build.submit(Job([], Debug, Default, \"app\"))\n  return 1\nend fn main\n"
         ),
         ["L075"]
     );

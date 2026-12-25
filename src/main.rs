@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lingua::ast::dump;
-use lingua::build::{self, Stage};
+use lingua::build::{self, Stage, Target};
 use lingua::check::{self, Cache, Diagnostic, Options};
 use lingua::lex::{TokenKind, lex_source};
 use lingua::parse::parse_source;
@@ -27,13 +27,15 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
-  build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
+  build [PATH ...]    check, then build an executable for this host at ./lingua-out
   run [PATH] [-- ARGS...]
                       check like build, then run `main` on the interpreter on this host;
                       ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
-  asm PATH            print the amd64 instructions that `build` selects for PATH
+  asm [--target OS/ARCH] PATH
+                      print the instructions that `build` selects for PATH; the target defaults
+                      to this host, or linux/amd64 when this host is not a supported target
 
 PATH is a `.lf` file directly in the source root, or the source root itself (every module
 in it); it defaults to `.`. The source root is the nearest directory upward with a
@@ -50,8 +52,11 @@ flags for run:
                       the host clock, and an exception or fault is exit 1
 
 flags for build:
-  --dynamic           link the system C library (libc.so.6 through /lib64/ld-linux-x86-64.so.2)
-                      instead of making raw system calls; the default is a static executable
+  --target OS/ARCH    build for linux/amd64, linux/arm64, or darwin/arm64, from any host;
+                      the default is this host
+  --dynamic           on linux, link the system C library (libc.so.6) instead of making raw
+                      system calls; the default is a static executable. darwin/arm64 always
+                      links libSystem, so this changes nothing there
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.
                       Name each once. Omit the flag for one debug job at ./lingua-out.
@@ -60,8 +65,8 @@ flags for build:
 
 In a source root with `build.lf`, `lingua build` (no path, or the root) checks and runs its
 `main` and builds each job it passes to `build.submit`; it takes no other path and no
-`--profile`, and `--dynamic` applies to every job. `lingua build FILE.lf` still builds that
-file alone.
+`--profile`. `--dynamic` applies to every job, and `--target` to each job whose target is
+`Default`. `lingua build FILE.lf` still builds that file alone.
 
 A build in a source root where `--serve` is listening submits its jobs there. With no
 runner, it builds in this process. A failed job does not stop the runner.
@@ -109,32 +114,34 @@ fn main() -> ExitCode {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
         ["check", rest @ ..] => match json_flag(rest) {
-            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _, _| {
+            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _| {
                 if json {
                     check_json(&paths, &options)
                 } else {
-                    run_stopped(paths, options, Stage::Check)
+                    run_stopped(paths, options, Stage::Check, Target::LinuxAmd64)
                 }
             }),
             Err(code) => code,
         },
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
-        ["expand", rest @ ..] => with_flags(
-            "expand",
-            rest,
-            false,
-            |paths, options, _profiles, _link| match check::expand(&paths, &options) {
-                Ok((text, diagnostics)) => {
-                    print!("{text}");
-                    if diagnostics.is_empty() {
-                        ExitCode::SUCCESS
-                    } else {
-                        report(&diagnostics)
+        ["expand", rest @ ..] => {
+            with_flags(
+                "expand",
+                rest,
+                false,
+                |paths, options, _| match check::expand(&paths, &options) {
+                    Ok((text, diagnostics)) => {
+                        print!("{text}");
+                        if diagnostics.is_empty() {
+                            ExitCode::SUCCESS
+                        } else {
+                            report(&diagnostics)
+                        }
                     }
-                }
-                Err(err) => build_error(err.into()),
-            },
-        ),
+                    Err(err) => build_error(err.into()),
+                },
+            )
+        }
         ["pack", rest @ ..] => {
             // `--fn NAME` and `--callers` are pack's own; the rest are the shared flags
             let focus = rest
@@ -166,36 +173,30 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
-        ["build", rest @ ..] => {
-            with_flags("build", rest, true, |paths, options, profiles, link| {
-                build_paths(&paths, &options, &profiles, link)
-            })
-        }
+        ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, flags| {
+            build_paths(&paths, &options, &flags)
+        }),
         ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
         ["lir", path] => view(path, Stage::Lir),
         ["lir"] => usage_error("lir needs a path, e.g. `lingua lir tests/e2e/hello.lf`"),
-        ["asm", path] => view(path, Stage::Asm),
-        ["asm"] => usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`"),
+        ["asm", rest @ ..] => asm(rest),
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
     }
 }
 
 fn pack(args: &[&str], focus: Option<&str>, callers: bool) -> ExitCode {
-    with_flags(
-        "pack",
-        args,
-        false,
-        |paths, options, _profiles, _link| match check::pack(&paths, &options, focus, callers) {
+    with_flags("pack", args, false, |paths, options, _| {
+        match check::pack(&paths, &options, focus, callers) {
             Ok((out, clean)) => match std::io::Write::write_all(&mut std::io::stdout(), &out) {
                 Ok(()) if clean => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,
             },
             Err(err) => build_error(err.into()),
-        },
-    )
+        }
+    })
 }
 
 fn usage_error(message: &str) -> ExitCode {
@@ -203,18 +204,76 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--dynamic`,
-// `--profile`, `--serve`, and `--stop`.
+// The value of `--target`, after any earlier one
+fn target_flag(earlier: Option<Target>, value: Option<&&str>) -> Result<Target, ExitCode> {
+    let Some(name) = value else {
+        return Err(usage_error(&format!("`--target` needs {}", Target::LIST)));
+    };
+    if earlier.is_some() {
+        return Err(usage_error(
+            "`--target` was given twice; build one target at a time, or submit a job per target from `build.lf`",
+        ));
+    }
+    Target::parse(name).ok_or_else(|| {
+        usage_error(&format!(
+            "`--target {name}` is not a supported target; use {}",
+            Target::LIST
+        ))
+    })
+}
+
+// `lingua asm [--target OS/ARCH] PATH`
+fn asm(args: &[&str]) -> ExitCode {
+    let mut target = None;
+    let mut path = None;
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "--target" => match target_flag(target, args.next()) {
+                Ok(named) => target = Some(named),
+                Err(code) => return code,
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!("unknown flag `{flag}` for asm"));
+            }
+            name if path.is_none() => path = Some(name),
+            name => {
+                return usage_error(&format!("asm takes one path, and `{name}` is a second"));
+            }
+        }
+    }
+    let Some(path) = path else {
+        return usage_error("asm needs a path, e.g. `lingua asm tests/e2e/hello.lf`");
+    };
+    let target = target.or_else(Target::host).unwrap_or(Target::LinuxAmd64);
+    run_stopped(
+        vec![PathBuf::from(path)],
+        Options::default(),
+        Stage::Asm,
+        target,
+    )
+}
+
+// The flags only `build` takes, besides `--serve` and `--stop`
+struct BuildFlags {
+    profiles: Vec<build::Profile>,
+    link: build::Link,
+    target: Option<Target>,
+}
+
+// Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--target`,
+// `--dynamic`, `--profile`, `--serve`, and `--stop`.
 fn with_flags(
     command: &str,
     args: &[&str],
     build: bool,
-    run: impl FnOnce(Vec<PathBuf>, Options, Vec<build::Profile>, build::Link) -> ExitCode,
+    run: impl FnOnce(Vec<PathBuf>, Options, BuildFlags) -> ExitCode,
 ) -> ExitCode {
     let mut options = Options::default();
     let mut paths = Vec::new();
     let mut profiles = Vec::new();
     let mut link = build::Link::Static;
+    let mut target = None;
     let (mut refresh, mut offline) = (false, false);
     let (mut serve, mut stop) = (false, false);
     let mut args = args.iter();
@@ -226,6 +285,10 @@ fn with_flags(
             },
             "--refresh" => refresh = true,
             "--offline" => offline = true,
+            "--target" if build => match target_flag(target, args.next()) {
+                Ok(named) => target = Some(named),
+                Err(code) => return code,
+            },
             "--dynamic" if build => link = build::Link::Dynamic,
             "--static" if build => {
                 return usage_error(
@@ -273,13 +336,24 @@ fn with_flags(
             "`{which}` does not take `--dynamic`; the submitted job names its link mode"
         ));
     }
+    if target.is_some() && (serve || stop) {
+        let which = if serve { "--serve" } else { "--stop" };
+        return usage_error(&format!(
+            "`{which}` does not take `--target`; the submitted job names its target"
+        ));
+    }
     if serve {
         return serve_command(&paths, &options, &profiles);
     }
     if stop {
         return stop_command(&paths, &options, &profiles);
     }
-    run(paths, options, profiles, link)
+    let flags = BuildFlags {
+        profiles,
+        link,
+        target,
+    };
+    run(paths, options, flags)
 }
 
 // Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
@@ -371,8 +445,6 @@ fn parse(path: &str) -> ExitCode {
         ),
     }
 }
-
-const HOST_IS_LINUX_AMD64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
 
 fn build_error(err: build::Error) -> ExitCode {
     match err {
@@ -499,15 +571,15 @@ fn take_standing(
     build::serve::submit(&root, jobs)
 }
 
-fn build_paths(
-    paths: &[PathBuf],
-    options: &Options,
-    profiles: &[build::Profile],
-    link: build::Link,
-) -> ExitCode {
-    let jobs = match build::compile_jobs(paths, options, profiles) {
+fn build_paths(paths: &[PathBuf], options: &Options, flags: &BuildFlags) -> ExitCode {
+    let profiles = &flags.profiles[..];
+    let jobs = match build::compile_jobs(paths, options, profiles, flags.target) {
         Ok(Some(jobs)) => jobs,
         Ok(None) => {
+            let target = match Target::or_host(flags.target) {
+                Ok(target) => target,
+                Err(err) => return build_error(err),
+            };
             let profiles = if profiles.is_empty() {
                 &[build::Profile::Debug][..]
             } else {
@@ -515,8 +587,9 @@ fn build_paths(
             };
             profiles
                 .iter()
-                .map(|profile| {
-                    build::Job::new(
+                .map(|profile| build::Job {
+                    target,
+                    ..build::Job::new(
                         paths.to_vec(),
                         options.clone(),
                         *profile,
@@ -530,9 +603,15 @@ fn build_paths(
     // `--dynamic` applies to every job, including those a compile program submits
     let jobs: Vec<build::Job> = jobs
         .into_iter()
-        .map(|job| build::Job { link, ..job })
+        .map(|job| build::Job {
+            link: flags.link,
+            ..job
+        })
         .collect();
-    let outputs: Vec<PathBuf> = jobs.iter().map(|job| job.output.clone()).collect();
+    let outputs: Vec<(PathBuf, Target)> = jobs
+        .iter()
+        .map(|job| (job.output.clone(), job.target))
+        .collect();
     match take_standing(&jobs) {
         Ok(Some(outcomes)) => report_outcomes(&outputs, outcomes),
         Ok(None) => {
@@ -546,7 +625,7 @@ fn build_paths(
     }
 }
 
-fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCode {
+fn report_outcomes(outputs: &[(PathBuf, Target)], outcomes: Vec<build::Outcome>) -> ExitCode {
     if outcomes.is_empty() {
         eprintln!(
             "error: lingua build submitted no job\nthis is a bug in lingua; please report it"
@@ -563,14 +642,20 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
     // 0 success, 1 a job failed, 2 usage. Usage outranks a diagnostic.
     let mut worst = 0u8;
     let mut reported_usage = false;
-    for (output, outcome) in outputs.iter().zip(outcomes) {
+    for ((output, target), outcome) in outputs.iter().zip(outcomes) {
         match outcome {
             build::Outcome::Wrote(path) => {
-                if !HOST_IS_LINUX_AMD64 {
-                    let shown = shown_output(&path);
-                    eprintln!(
-                        "note: {shown} is a linux/amd64 executable; run it here with `docker run --rm --platform linux/amd64 -v \"$PWD\":/w -w /w debian:bookworm-slim {shown}`"
-                    );
+                if Target::host() != Some(*target) {
+                    let (shown, target) = (shown_output(&path), target.as_str());
+                    if target.starts_with("linux/") {
+                        eprintln!(
+                            "note: {shown} is a {target} executable; run it here with `docker run --rm --platform {target} -v \"$PWD\":/w -w /w debian:bookworm-slim {shown}`"
+                        );
+                    } else {
+                        eprintln!(
+                            "note: {shown} is a {target} executable; copy it to an Apple silicon Mac to run it"
+                        );
+                    }
                 }
             }
             build::Outcome::Stopped(text) => print!("{text}"),
@@ -610,18 +695,26 @@ fn report_outcomes(outputs: &[PathBuf], outcomes: Vec<build::Outcome>) -> ExitCo
     }
 }
 
-// Checks `path` as a build would, with the default options, and prints its view at `stage`
+// Checks `path` as a build would, with the default options, and prints its view at `stage`,
+// which is the same for every target
 fn view(path: &str, stage: Stage) -> ExitCode {
-    run_stopped(vec![PathBuf::from(path)], Options::default(), stage)
+    run_stopped(
+        vec![PathBuf::from(path)],
+        Options::default(),
+        stage,
+        Target::LinuxAmd64,
+    )
 }
 
-// Runs one job in this process that stops at `stage` and writes no artifact
-fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode {
+// Runs one job in this process that stops at `stage` and writes no artifact. Only
+// `Stage::Asm` reads `target`
+fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage, target: Target) -> ExitCode {
     let job = build::Job {
         stop: stage,
+        target,
         ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
     };
-    report_outcomes(&[PathBuf::new()], vec![job.run()])
+    report_outcomes(&[(PathBuf::new(), target)], vec![job.run()])
 }
 
 // `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]`

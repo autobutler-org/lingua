@@ -193,6 +193,8 @@ Formatter input is the parse tree before splice. It does not need types. A file 
 | Lex | `lingua lex FILE` | `.tokens` | One token per line: `line:col Kind(payload)`. The `Eof` token is omitted. |
 | Parse | `lingua parse FILE` | `.ast` | One S-expression for the untyped AST of the file, in the form below. Spans are omitted. |
 | Typed IR | `lingua tir PATH` | `.tir` | One S-expression for the checked link set, in the form below. Spans are omitted. |
+| LIR | `lingua lir PATH` | `.lir` | The lowered functions of the link set and their fault sites. Not lossless, and there is no reader. The form is in [build.md](build.md#lir-dump). |
+| Assembly | `lingua asm [--target OS/ARCH] PATH` | `.<arch>.asm` | The instructions selected for each user function, in Go assembler syntax. Not lossless, and there is no reader. The form is in [build.md](build.md#prog). |
 
 The `.ast` form:
 
@@ -295,9 +297,17 @@ type Profile
   Release
 end type Profile
 
+type Target
+  Default
+  LinuxAmd64
+  LinuxArm64
+  DarwinArm64
+end type Target
+
 type Job
   paths: List<Text>
   profile: Profile
+  target: Target
   output: Text
 end type Job
 
@@ -307,21 +317,23 @@ resource build
 end resource build
 ```
 
-They are ordinary declarations of that file. Declaring `Profile`, `Job`, or `build` again in `build.lf` is `L017`. No other module sees them, so `writes build` in a module is `L011`. There is no new keyword and no new grammar. `Job` has no target field.
+They are ordinary declarations of that file. Declaring `Profile`, `Target`, `Job`, or `build` again in `build.lf` is `L017`. No other module sees them, so `writes build` in a module is `L011`. There is no new keyword and no new grammar.
+
+`target` is required, because a record has no optional fields. A `build.lf` written before `Job` had it (`Job(paths, profile, output)`) is `L028`. Add `Default` before the output to keep what it built: `Job(paths, profile, Default, output)`.
 
 **Entry.** The compile program's entry is `fn main() -> Nothing` with `writes build`. It may have zero examples, like any `main`. `build.lf` with no `main` is `L074`. A parameter, `Process` included, is `L075`, and so is a return type other than `Nothing`. Any effect other than `writes build` is `L025`. A second `main` in `build.lf` is a duplicate declaration, `L017`. `lingua check` of the source root checks `build.lf` and applies these rules. `check` of a file does not read it.
 
-**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile`, written to its `output`. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
+**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile` for its `target`, written to its `output`. `Default` is the `--target` flag, or the host without one. `LinuxAmd64`, `LinuxArm64`, and `DarwinArm64` are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, whatever the flag says. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
 
 A program that records no job is `L078`, and so are two jobs whose `output` texts are equal. Either builds nothing and points at `main`.
 
-**Default program.** Without `build.lf`, and for `lingua build FILE.lf` even when the root has one, `lingua build` runs the default program. It submits one job: the given `PATH`s, `Debug`, and `lingua-out`. With `--profile`, it submits one job per named profile instead, written to `lingua-out` or `lingua-out-release`. For `lingua build` of a root, the default program is this `build.lf`:
+**Default program.** Without `build.lf`, and for `lingua build FILE.lf` even when the root has one, `lingua build` runs the default program. It submits one job: the given `PATH`s, `Debug`, `Default`, and `lingua-out`. With `--profile`, it submits one job per named profile instead, written to `lingua-out` or `lingua-out-release`. For `lingua build` of a root, the default program is this `build.lf`:
 
 ```lingua
 fn main() -> Nothing
   writes build
 
-  build.submit(Job([], Debug, "lingua-out"))
+  build.submit(Job([], Debug, Default, "lingua-out"))
   return nothing
 end fn main
 ```
@@ -332,10 +344,23 @@ end fn main
 fn main() -> Nothing
   writes build
 
-  build.submit(Job(["cli.lf"], Debug, "cli"))
-  build.submit(Job(["cli.lf"], Release, "cli-release"))
-  build.submit(Job(["server.lf"], Debug, "server"))
-  build.submit(Job(["server.lf"], Release, "server-release"))
+  build.submit(Job(["cli.lf"], Debug, Default, "cli"))
+  build.submit(Job(["cli.lf"], Release, Default, "cli-release"))
+  build.submit(Job(["server.lf"], Debug, Default, "server"))
+  build.submit(Job(["server.lf"], Release, Default, "server-release"))
+  return nothing
+end fn main
+```
+
+A cross-build matrix names each job's target. This one builds one file for every target, from any host:
+
+```lingua
+fn main() -> Nothing
+  writes build
+
+  build.submit(Job(["cli.lf"], Release, LinuxAmd64, "out/cli-linux-amd64"))
+  build.submit(Job(["cli.lf"], Release, LinuxArm64, "out/cli-linux-arm64"))
+  build.submit(Job(["cli.lf"], Release, DarwinArm64, "out/cli-darwin-arm64"))
   return nothing
 end fn main
 ```
@@ -974,7 +999,19 @@ fault L040: arithmetic overflow
    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
-A zero divisor uses the same block with the header `fault L076: division by zero`.
+A zero divisor uses the same block with the header `fault L076: division by zero`. An empty `split` separator at run time uses it with the header `fault L046: split on an empty separator`, and the caret covers the `split` call.
+
+Two faults in the native binary come from its own limits. Stack exhaustion is `fault L077: stack overflow`, and the caret covers the header of the function whose call did not fit, `fn` through the return type:
+
+```text
+fault L077: stack overflow
+  --> deep_recursion.lf:1:1
+   |
+ 1 | fn depth(n: Int) -> Int
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+Heap exhaustion is one line with no span: `fault L047: out of memory`. Both are exit 1. The interpreter has no `L077`. It caps nested calls at 10 000 and reports `L047`.
 
 `L042` is interpreter-only. The native binary does not apply the 100_000 fuel cap. Overflow, a zero divisor, and exceptions do apply to the binary.
 
@@ -1617,8 +1654,8 @@ L031: match on Discount is missing a variant
 | `L043` | Example value mismatch, including `-> Err(...)` versus a different value |
 | `L044` | Example missing a parameter or resource binding |
 | `L045` | Example binds a name that is not a parameter or the effect resource |
-| `L046` | `split` on an empty separator |
-| `L047` | Implementation limit (file size, depth, heap, list length, diagnostic cap) |
+| `L046` | `split` on an empty separator. Compile-time if the separator is the literal `""`, otherwise a fault in an example, a comptime root, or the native binary |
+| `L047` | Implementation limit (file size, depth, heap, list length, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span |
 | `L049` | `primitive` is not the allowlisted `money.percent` signature |
 | `L050` | `lingua.toml` `version` is not `lingua1`, or the file contains a key other than `version`, `[db] url`, and `[net] allow_non_public` |
 | `L055` | Package-example `->` expression is not `Bool` |
@@ -1642,6 +1679,7 @@ L031: match on Discount is missing a variant
 | `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code |
 | `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
 | `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap |
+| `L077` | Stack overflow: the native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose call did not fit. Native only: the interpreter caps nested calls and reports `L047` |
 | `L078` | The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main` |
 | `L079` | A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible |
 
@@ -2363,25 +2401,31 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, `build`, and `run`. T
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. `lingua run` exits as the program would: 0 when `main` returns, 1 on an exception or fault. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
 | 1 | One or more Lingua diagnostics, or `fmt --check` would change a file. |
-| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
+| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--target` that is not supported or is given twice, no `--target` on a host that is not a supported target, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, a target, `--dynamic`, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
 lingua --version
 lingua lex FILE
 lingua parse FILE
 lingua tir PATH
+lingua lir PATH
+lingua asm [--target OS/ARCH] PATH
 lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
 lingua expand [--source-root PATH] [--refresh | --offline] [PATH ...]
-lingua build [--source-root PATH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
 lingua build --serve [--source-root PATH]
 lingua build --stop [--source-root PATH]
 lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]
 ```
 
 `--version` prints `lingua1` and nothing else.
+
+`--target` is `linux/amd64`, `linux/arm64`, or `darwin/arm64`. `build` writes an executable for any of them from any host, with no tool or SDK from the target. The default is the host. On a host that is not one of the three, `build` without `--target` is exit 2 and `asm` prints `linux/amd64`. Any other value is exit 2, and the message lists the three. There is no `--static` flag: `lingua build --static` is exit 2, because static is already the default on Linux and darwin binaries always link `libSystem`. With a [compile program](#compile-program), `--target` applies to each job whose target is `Default`.
+
+`tir`, `lir`, and `asm` check and link `PATH` as `build` does, print one stage, and write nothing. A failed check is exit 1 with its diagnostics.
 
 `check --format json` prints the diagnostics to stdout as one JSON array, `[]` when clean, with the same exit codes as text. Each object has `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (`start_line`, `start_col`, `end_line`, `end_col`, or `null`), `help` (or `null`), and `edits`. Lines and columns are 1-based and an end column is exclusive. An edit is `path`, the same four positions, `replacement`, and `title`; an empty range inserts. Edits are given only for unambiguous fixes: `L079` inserts the import on line 1, `L031` on a closed type inserts an arm skeleton (`Variant(_) -> ...`) per missing variant before the `match`'s `end`, and `L032` replaces the `_` arm with a copy for each missing variant. The default, `--format text`, is the report above on stderr.
 
@@ -2414,9 +2458,11 @@ The parameter list is empty, or one parameter of type `Process` with any name. T
 | `thread` | The thread running `main`: `id` is its OS thread id, and `name` is always `"main"` |
 | `parallelism` | Hardware threads available to the process, at least 1 |
 
-`os` and `arch` are `Text` because lingua1 has no closed list of targets. lingua1 has no concurrency, so the whole program runs on that one thread. `Process` is an ordinary value. It is not global, not an effect, and not a keyword. `main` passes the fields a function needs as arguments, so that function stays `pure` and its examples bind plain values. An example on `main(process: Process)` binds `process` like any parameter, with a `Process(...)` constructor. `main` may still have zero examples.
+An argv entry need not be valid UTF-8, and `Text` is. In `program` and `args`, each invalid sequence is replaced with U+FFFD.
 
-stdin is ignored in v1. `log` writes its text and a newline to stderr and returns `nothing`. `main` returning `Nothing` is process exit 0. An exception is exit 1 and the exception shape. Overflow is exit 1 and `fault L040`. A zero divisor is exit 1 and `fault L076`. Native `clock.now()` returns Unix seconds since 1970-01-01 00:00:00 UTC as `Int`. It is not scripted and it is not `L072`. Example-time `clock.now` still pops the script, and example-time `log` is still discarded.
+`os` and `arch` are the target's values, not those of the host that built the binary. They are `Text` because lingua1 has no closed list of targets. lingua1 has no concurrency, so the whole program runs on that one thread. `Process` is an ordinary value. It is not global, not an effect, and not a keyword. `main` passes the fields a function needs as arguments, so that function stays `pure` and its examples bind plain values. An example on `main(process: Process)` binds `process` like any parameter, with a `Process(...)` constructor. `main` may still have zero examples.
+
+stdin is ignored in v1. `log` writes its text and a newline to stderr and returns `nothing`. `main` returning `Nothing` is process exit 0. An exception is exit 1 and the exception shape. Overflow is exit 1 and `fault L040`. A zero divisor is exit 1 and `fault L076`. Stack exhaustion is exit 1 and `fault L077`. Native `clock.now()` returns Unix seconds since 1970-01-01 00:00:00 UTC as `Int`. It is not scripted and it is not `L072`. Example-time `clock.now` still pops the script, and example-time `log` is still discarded.
 
 The PR 18 smoke program is `main.lf`. It is not a fifth acceptance-corpus behavior file. Its import closure is `order.lf` and `money.lf`. `lingua build main.lf` succeeds. `lingua build` of the directory that contains `fulfillment.lf` is `L072`.
 
@@ -2586,7 +2632,7 @@ Symbol {
 
 SymbolKind =
   | Type { kind: TypeKind }
-  | Variant { parent: SymbolId, payload: Option<Type> }
+  | Variant { parent: SymbolId, tag: u32, payload: Option<Type> }   (* tag: declaration index *)
   | Field { parent: SymbolId, index: u32 }
   | Function
   | Const
@@ -2619,8 +2665,23 @@ User functions have no type parameters. Prelude instantiations (`join`, `length`
 The typechecker lowers sugar and drops source-only nodes. The runner executes only TIR. A TIR expression's type is stored on the node; the runner trusts it and still checks overflow, fuel, and scripts dynamically.
 
 ```text
+TirProgram {                    (* the link set *)
+  symbols: List<Symbol>
+  modules: List<TirModule>      (* import closure first, the entry's module last *)
+  main: SymbolId
+}
+
+TirModule {
+  key: String
+  path: String                  (* as diagnostics print it, such as order.lf *)
+  source: String                (* for the source line of a report *)
+  functions: List<TirFn>
+  examples: List<TirExample>    (* package examples *)
+}
+
 TirFn {
   id: SymbolId
+  span: Span                    (* the function header, for L077 *)
   effect: Effect
   params: List<SymbolId>
   ret: Type
@@ -2645,8 +2706,8 @@ TirStmt =
   | Let(SymbolId, TirExpr)
   | Set(SymbolId, TirExpr)       (* += already lowered to Set(x, Add(x, e)) *)
   | Return(TirExpr)
-  | Assert(TirExpr, String)        (* message already checked as a hole-free literal *)
-  | Fail(String)
+  | Assert(TirExpr, String, Span)  (* message already checked as a hole-free literal *)
+  | Fail(String, Span)
   | If(TirExpr, List<TirStmt>, List<TirStmt>)
   | ForList(SymbolId, TirExpr, List<TirStmt>)
   | ForRange(SymbolId, TirExpr, TirExpr, List<TirStmt>)
@@ -2659,6 +2720,7 @@ TirExpr { ty: Type, span: Span, kind: TirKind }
 
 TirKind =
   | Int(i64) | Text(String) | Bool(bool) | Nothing
+  | Concat(List<TirExpr>)          (* text with holes *)
   | Local(SymbolId)
   | List(List<TirExpr>)
   | Record(SymbolId, List<TirExpr>)
@@ -2703,7 +2765,7 @@ TirPat =
 
 - `e or return` is `Match` of `e`. The `Ok` arm is `Variant(Ok, Some(Bind(v)))` with body `Expr(Local(v))`. The `Err` arm is `Variant(Err, Some(Bind(err)))` with body `Stmts([Return(Variant(Err, Some(Local(err))))])`. `v` and `err` are fresh symbols, not source bindings.
 - `e or return m` uses the same arms, except the `Err` body is `Stmts([Return(m)])` and the `Err` payload is `Wild`.
-- `e or fail "message"` uses the same `Ok` arm. The `Err` arm is `Variant(Err, Some(Wild))` and the body is `Stmts([Fail("message")])`. The payload is discarded.
+- `e or fail "message"` uses the same `Ok` arm. The `Err` arm is `Variant(Err, Some(Wild))` and the body is `Stmts([Fail("message", span)])`. The payload is discarded.
 
 Lowering rules:
 
