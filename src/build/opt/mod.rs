@@ -1,7 +1,9 @@
 //! LIR optimization for [`Profile::Release`](super::Profile::Release). Debug never runs it.
 //!
-//! Each function is simplified to a fixed point and given its heap watermark, then small
-//! functions are inlined and their callers simplified again. `tests.rs` is the differential oracle each pass must keep green.
+//! Each function is simplified to a fixed point, loses the checks its ranges prove redundant,
+//! and is given its heap watermark. Then small functions are inlined, their callers simplified
+//! and range-checked again, and constant divisors reduced. `tests.rs` is the differential oracle
+//! each pass must keep green.
 //! The passes rely on two facts about lowered LIR: no path reads a register before defining
 //! it, and a `TailCall` reads the parameters.
 
@@ -9,7 +11,9 @@ mod arena;
 mod cfg;
 mod constprop;
 mod dce;
+mod div;
 mod inline;
+mod range;
 mod sroa;
 
 use super::lir::{LirFn, LirProgram};
@@ -27,6 +31,11 @@ pub fn optimize(program: &mut LirProgram) {
     };
     simplify_all(&mut program.functions);
     simplify(&mut program.entry, &words);
+    // Before inlining, while the parameters still have the ranges of their types, and before the
+    // watermark adds an entry block
+    for function in &mut program.functions {
+        range::run(function, &program.sites);
+    }
     // Before inlining, so that a function inlined into a loop still resets on every iteration
     arena::run(program);
     simplify_all(&mut program.functions);
@@ -36,6 +45,12 @@ pub fn optimize(program: &mut LirProgram) {
             break;
         }
         simplify_all(&mut program.functions);
+    }
+    // Last, since the longer code would keep functions from being inlined
+    for function in &mut program.functions {
+        range::run(function, &program.sites);
+        div::run(function, &program.sites);
+        simplify(function, &words);
     }
 }
 
