@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, and `L079`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -987,7 +987,7 @@ type Customers
   reads net
   comptime
     const body = http_get("https://api.example.com/openapi.json") or fail "schema unavailable"
-    return schema(body: body, name: "Customer")
+    return schema(types_from_openapi(body), "Customer")
   end
 end type Customers
 ```
@@ -1008,14 +1008,15 @@ A cache file that does not parse, or that holds anything but records and sums, i
 
 `L071` is one diagnostic per generated declaration whose effect is `reads net`, `reads fs`, or `reads catalog` and whose name is absent from that module's cache file. The span is the type name or the `provide` name. A pure generative type has no effect to skip, so `--offline` still requires its cache entry too: the declaration is missing from the cache file. The summary names the declaration and the cache path.
 
-A generative `type Name` must return one record or one sum. `types_from_openapi` of a document with several schemas returns a module `Type`, and using that as the body result is `L073`. One named schema is `schema(body: body, name: name)`. Both parameters are `Text`, so the call is named. Several generated types from one query use `provide` inside a package-level comptime block. Each name is then an ordinary exported type. `provide` parses as a statement anywhere. Outside a package `comptime` block that is `L067`, not `L001`.
+A generative `type Name` must return one record or one sum. `types_from_openapi` returns a module `Type`, and using that as the body result, or as a `provide`, is `L073`. One named schema is `schema(types_from_openapi(body), "Customer")`. Several generated types from one query use `provide` inside a package-level comptime block. Each name is then an ordinary exported type. `provide` parses as a statement anywhere. Outside a package `comptime` block that is `L067`, not `L001`.
 
 ```lingua
 comptime
   reads net
   const body = http_get("https://api.example.com/openapi.json") or fail "schema unavailable"
-  provide Customer = schema(body: body, name: "Customer")
-  provide Invoice = schema(body: body, name: "Invoice")
+  const types = types_from_openapi(body)
+  provide Customer = schema(types, "Customer")
+  provide Invoice = schema(types, "Invoice")
 end
 ```
 
@@ -1040,7 +1041,7 @@ end
 }
 ```
 
-`schema` of that document and the name `Customer`, returned from `type Customer`, expands to exactly:
+`schema` of that document's `types_from_openapi` and the name `Customer`, returned from `type Customer`, expands to exactly:
 
 ```lingua
 type Customer
@@ -1496,8 +1497,8 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `NetError` | `NetUnavailable(Text)`, `BadStatus(Int)` | | closed sum. `NetUnavailable` is not `DbError.Unavailable` |
 | `fs.read` | `(path: Text) -> Result<Text, FsError>` | `reads fs` | keyword call `fs.read(path)`. Path must stay under the source root |
 | `FsError` | `NotFound(Text)`, `EscapesRoot(Text)`, `BadEncoding(Text)` | | closed sum |
-| `types_from_openapi` | `(body: Text) -> Type` | `pure` | see OpenAPI subset below. One schema: that product or sum. Several: a module `Type` |
-| `schema` | `(body: Text, name: Text) -> Type` | `pure` | one named schema as a product or sum. Unknown name: `fail "unknown schema"` |
+| `types_from_openapi` | `(spec: Text) -> Type` | `pure` | a module `Type` of every schema in the document. See OpenAPI subset below |
+| `schema` | `(module_type: Type, name: Text) -> Type` | `pure` | one named product or sum of a module `Type`. Unknown name, or a `Type` that is not a module: `fail "unknown schema"` |
 | `Column` | `name: Text`, `sql_type: Text` | | prelude product |
 | `SumVariant` | `name: Text`, `payload: TypeExpr` | | prelude product, comptime only (`L063`). `payload: Nothing` is a zero-payload variant |
 | `RecordField` | `name: Text`, `field_type: TypeExpr` | | prelude product, comptime only (`L063`) |
@@ -1518,13 +1519,30 @@ Ambient in every module. Not imported. Not exported by user modules.
 
 **`catalog.columns`.** Reads `lingua.toml` key `[db] url`. Absence is `Err(NotConfigured)`. The server is PostgreSQL (`postgres` or `postgresql` URL schemes). Connect timeout is 5 seconds. The metadata query timeout is 30 seconds. A timeout is `Err(DbUnavailable("timeout"))`, not `L072` and not a hang. The host may be localhost: the URL is the user's explicit database, and the non-public ban on `http_get` does not apply. The call does not read rows and does not run `open_orders`. `sql_type` is PostgreSQL's lowercase `typname` (`integer`, `bigint`, `boolean`, `text`, not `int` or `bool`). If the interpreter was built with no database client at all, the check fails with `L072` before a `Result` is produced.
 
-**OpenAPI subset.** `types_from_openapi` and `schema` accept one JSON object. The only object they read is `components.schemas`, a JSON object of schema objects. Any other JSON is `fail "unsupported schema"`. Each schema is one of:
+**OpenAPI subset.** `types_from_openapi` accepts one OpenAPI 3 document as JSON. The only object it reads is `components.schemas`, a JSON object of schema objects. Each schema is one of:
 
-- `{ "type": "object", "properties": { "<field>": { "type": "string" | "integer" | "boolean" } }, "required": ["<field>", ...] }`. Every property appears in `required`. A missing `required` entry is `fail "optional property"`. Field types map string to `Text`, integer to `Int`, boolean to `Bool`.
-- `{ "type": "string", "enum": ["A", "B"] }`. A sum of zero-payload variants, one per enum string. A string that is not an identifier is `fail "bad variant name"`.
-- `{ "$ref": "#/components/schemas/<Name>" }` used as a field type. `Name` must be a schema in the same document. A cycle through `$ref` is `L061`.
+- `{ "type": "object", "properties": { "<field>": <field type> }, "required": ["<field>", ...] }`. A product. Every property appears in `required`. `"additionalProperties": false` is accepted, since a product is closed; any other value is not.
+- `{ "type": "string", "enum": ["A", "B"] }`. A sum of zero-payload variants, one per enum string.
 
-No `allOf`, `oneOf`, arrays, or numeric formats. Those are `fail "unsupported schema"`. `schema(body: body, name: name)` returns that one product or sum. Both parameters are `Text`, so a positional call is `L021`. Unknown `name` is `fail "unknown schema"`. `types_from_openapi` returns that product or sum when `components.schemas` has one entry, and a module `Type` (the named products and sums in key order) when it has several. A generative `type` body that returns the module is `L073`.
+A field type is one of:
+
+- `{ "type": "string" }` is `Text`, with or without a `format`. `{ "type": "boolean" }` is `Bool`.
+- `{ "type": "integer" }` is `Int`. With `minimum` M it is `Int at least M`, and with `maximum` N as well it is `Int in M through N`. Each bound is an integer literal that fits `Int`: `1.5` and `1e3` are rejected, not rounded. A `maximum` alone is rejected.
+- `{ "type": "array", "items": <field type> }` is `List<T>`.
+- `{ "$ref": "#/components/schemas/<Name>" }` is the type `<Name>`, a schema in the same document. The name resolves where the declaration is generated, as text does in `type_from_text`, so the module declares, provides, or imports it (`L011`). Schemas may refer to each other or themselves. Each is a recursive type, as a written declaration is.
+
+A schema may also carry keys that constrain nothing: `title`, `description`, `example`, `examples`, `default`, `deprecated`, `externalDocs`, `$comment`, and any `x-` key. Every other key or type, such as `allOf`, `oneOf`, `nullable`, or a numeric `format`, is rejected, because the generated type would drop it. One rejected schema rejects the document.
+
+`types_from_openapi` returns a module `Type`, the named products and sums in key order, even for a document with one schema. `schema(module_type, name)` returns one of them. The parameter types are distinct, so a positional call is legal. A generative `type` body that returns the module is `L073`. The messages, which are `L058`, name the place:
+
+| Document | `fail` message |
+|---|---|
+| Not JSON (RFC 8259), or nested deeper than 128 | `invalid JSON at <line>:<column>: <reason>` |
+| Outside the subset | `unsupported schema at <Schema>.<field>: <reason>` |
+| A property not in `required` | `optional property <Schema>.<field>` |
+| A name that is not an `ident`, including a keyword | ``bad schema name `<name>` ``, ``bad field name `<name>` in <Schema>``, `bad variant name in <Schema>` |
+| A repeated name | `duplicate schema <Schema>`, `duplicate field in <Schema>`, `duplicate variant in <Schema>` |
+| Nothing to build | `no schemas in components.schemas`, `no fields in <Schema>`, `no variants in <Schema>` |
 
 **Column mapping.** `record_from_columns` builds one product. PostgreSQL `typname` values normalize before the product is built: `smallint`, `integer`, `bigint`, `int2`, `int4`, and `int8` become `Int`; `boolean` and `bool` become `Bool`; `text`, `varchar`, `character varying`, and `bpchar` become `Text`. Anything else is `fail "unknown sql type"`. An empty list is `fail "no columns"`. A `name` that is not an identifier is `fail "bad column name"`. A repeated name is `fail "duplicate column"`. Field order is list order. The orders fixture above is the normative input and output.
 
@@ -1683,7 +1701,19 @@ L043: example "two cups" expected 1000 got 500
    |     ^^^^^^^
 ```
 
-No `help:` line. Rendering is decimal for integers, double-quoted for text, `Name` / `Name(...)` for variants, `[...]` for lists, `Ok` / `Err` for results.
+No `help:` line for a scalar. Rendering is decimal for integers, double-quoted for text, `Name` / `Name(...)` for variants, `[...]` for lists, `Ok` / `Err` for results.
+
+When the values are records, lists, or the same variant, `help:` names where they first differ: `.field` for a record field, `[i]` for a list element, `Variant` for a payload, then `expected X, got Y`. Lists of different lengths report the length. Different variants at the top have no path and no `help:`.
+
+```text
+L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box(1)]))
+  --> shapes.lf:15:5
+   |
+15 |     -> Ok(Pair("b", [Dot]))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: at Ok.name: expected "b", got "a"
+```
 
 ### Risks
 
@@ -2333,14 +2363,14 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, `build`, and `run`. T
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. `lingua run` exits as the program would: 0 when `main` returns, 1 on an exception or fault. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
 | 1 | One or more Lingua diagnostics, or `fmt --check` would change a file. |
-| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--profile` other than `debug` or `release`, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
+| 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
 lingua --version
 lingua lex FILE
 lingua parse FILE
 lingua tir PATH
-lingua check [--source-root PATH] [--refresh | --offline] [PATH ...]
+lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
@@ -2352,6 +2382,8 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- AR
 ```
 
 `--version` prints `lingua1` and nothing else.
+
+`check --format json` prints the diagnostics to stdout as one JSON array, `[]` when clean, with the same exit codes as text. Each object has `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (`start_line`, `start_col`, `end_line`, `end_col`, or `null`), `help` (or `null`), and `edits`. Lines and columns are 1-based and an end column is exclusive. An edit is `path`, the same four positions, `replacement`, and `title`; an empty range inserts. Edits are given only for unambiguous fixes: `L079` inserts the import on line 1, `L031` on a closed type inserts an arm skeleton (`Variant(_) -> ...`) per missing variant before the `match`'s `end`, and `L032` replaces the `_` arm with a copy for each missing variant. The default, `--format text`, is the report above on stderr.
 
 `PATH` defaults to `.` for `check`, `fmt`, `expand`, and `build`. The source-root rule in [Module and file model](#module-and-file-model) decides the root: the upward `lingua.toml` walk, or `--source-root`. A directory argument is legal only when it is that root, and then it means every `*.lf` file directly in the root, in lexicographic path order. It does not recurse, and it does not treat `provided/` as modules. A path outside that root is `L016`. `fmt` rewrites `.lf` files in place unless `--check`. `pack` writes the prompt to stdout and never writes the source `.lf` file. It does write the provider cache when it runs an effect.
 

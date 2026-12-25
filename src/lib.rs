@@ -9,6 +9,7 @@ pub mod build;
 pub mod check;
 pub mod eval;
 pub mod fmt;
+pub mod json;
 pub mod lex;
 pub mod parse;
 pub mod playground;

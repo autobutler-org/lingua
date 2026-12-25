@@ -255,6 +255,25 @@ fn imported_generative_types_print_expanded_and_share_the_cache_policy() {
 }
 
 #[test]
+fn an_imported_openapi_schema_prints_expanded() {
+    let source =
+        "import Customer from \"customer\"\n\nconst c = Customer(id: \"1\", name: \"a\")\n";
+    let files = [
+        ("customer.lf", read("tests/providers", "customer.lf")),
+        ("openapi.json", read("tests/providers", "openapi.json")),
+        ("use.lf", source.to_owned()),
+    ];
+    let dir = workdir("openapi", &files);
+    let output = lingua(&dir, &["pack", "use.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = format!(
+        "# defined in customer.lf\n# expanded\n{}",
+        read("tests/providers", "customer.expanded")
+    );
+    assert!(stdout(&output).contains(&expected), "{}", stdout(&output));
+}
+
+#[test]
 fn pack_usage_is_self_guiding() {
     let dir = workdir(
         "usage",

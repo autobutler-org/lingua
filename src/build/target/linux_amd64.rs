@@ -18,10 +18,11 @@ const SYS_SCHED_GETAFFINITY: i64 = 204;
 const SYS_CLOCK_GETTIME: i64 = 228;
 const SYS_EXIT_GROUP: i64 = 231;
 
-const PROT_READ_WRITE: i64 = 3;
-const MAP_PRIVATE_ANONYMOUS: i64 = 0x22;
-const CLOCK_REALTIME: i64 = 0;
-const AFFINITY_BYTES: i64 = 128;
+// Linux constants, shared with linux/arm64
+pub const PROT_READ_WRITE: i64 = 3;
+pub const MAP_PRIVATE_ANONYMOUS: i64 = 0x22;
+pub const CLOCK_REALTIME: i64 = 0;
+pub const AFFINITY_BYTES: i64 = 128;
 
 /// The Lingua stack rt0 maps, and the reserve below `rt.stack_limit` for nosplit routines.
 pub const STACK_SIZE: i64 = 64 << 20;
@@ -183,7 +184,8 @@ pub fn shims() -> Vec<Vec<Prog>> {
     ]
 }
 
-/// The `libc.so.6` functions the C shims call, one import slot ([`slot`]) each.
+/// The `libc.so.6` functions the C shims call, one import slot ([`slot`]) each. linux/arm64
+/// imports the same ones.
 pub const IMPORTS: [&str; 7] = [
     "write",
     "_exit",

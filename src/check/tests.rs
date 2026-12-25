@@ -503,6 +503,115 @@ fn l031_l032_l033_closed_and_open_matches() {
     ));
 }
 
+// `source` with `edit` applied
+fn apply(source: &str, edit: &super::Edit) -> String {
+    let at = |l| crate::report::offset(source, l);
+    format!(
+        "{}{}{}",
+        &source[..at(edit.span.start)],
+        edit.replacement,
+        &source[at(edit.span.end)..]
+    )
+}
+
+#[test]
+fn l031_edit_inserts_arm_skeletons_before_end() {
+    let d = "type D\n  A\n  B(Int)\n  C\nend type D\n\n";
+    let source = with(d, "  let d: D = A\n  let x = match d\n    A -> 1\n  end");
+    let found = only(&source);
+    assert_eq!(found.code, "L031");
+    assert_eq!(found.edits.len(), 1);
+    assert_eq!(found.edits[0].path, "m.lf");
+    assert_eq!(
+        apply(&source, &found.edits[0]),
+        with(
+            d,
+            "  let d: D = A\n  let x = match d\n    A -> 1\n    B(_) -> ...\n    C -> ...\n  end"
+        )
+    );
+    // An open scrutinee has no mechanical fix
+    let open = main("  let n = 1\n  let x = match n\n    1 -> 1\n  end");
+    assert_eq!(only(&open).edits, []);
+}
+
+#[test]
+fn l032_edit_replaces_the_wildcard_arm_with_the_missing_variants() {
+    let d = "type D\n  A\n  B(Int)\n  C\nend type D\n\n";
+    let source = with(
+        d,
+        "  let d: D = A\n  let x = match d\n    A -> 1\n    _ -> 2\n  end",
+    );
+    let found = only(&source);
+    assert_eq!(found.code, "L032");
+    let fixed = apply(&source, &found.edits[0]);
+    assert_eq!(
+        fixed,
+        with(
+            d,
+            "  let d: D = A\n  let x = match d\n    A -> 1\n    B(_) -> 2\n    C -> 2\n  end"
+        )
+    );
+    accepts(&fixed);
+    // A `_` that covers nothing goes, line and all
+    let covered = with(
+        d,
+        "  let d: D = A\n  let x = match d\n    A -> 1\n    B(_) -> 2\n    C -> 3\n    _ -> 4\n  end",
+    );
+    let fixed = apply(&covered, &only(&covered).edits[0]);
+    assert_eq!(fixed, covered.replace("    _ -> 4\n", ""));
+    accepts(&fixed);
+    // A statement arm keeps its whole body in each copy
+    let stmts = format!(
+        "{d}fn f(d: D) -> Int\n  pure\n  example \"a\"\n    d: A\n    -> 1\n  end\n\n  match d\n    A -> return 1\n    _ ->\n      let y = 2\n      return y\n  end\nend fn f\n"
+    );
+    let found = only(&stmts);
+    assert_eq!(found.code, "L032");
+    let fixed = apply(&stmts, &found.edits[0]);
+    assert!(
+        fixed.contains("    B(_) ->\n      let y = 2\n      return y\n    C ->\n      let y = 2\n      return y\n  end\n"),
+        "{fixed}"
+    );
+    accepts(&fixed);
+}
+
+#[test]
+fn json_renders_every_field_and_escapes_text() {
+    assert_eq!(super::json(&[]), "[]");
+    let source = "  match \"x\"\n";
+    let span = |line, start, end| crate::ast::Span {
+        start: crate::lex::Location {
+            line,
+            column: start,
+        },
+        end: crate::lex::Location { line, column: end },
+    };
+    let d = Diagnostic::new("L031", "a \"quoted\"\tthing", "m.lf")
+        .at(source, span(1, 3, 8))
+        .help("legal\\alternatives")
+        .edit(super::Edit {
+            path: "m.lf".to_owned(),
+            span: span(2, 1, 1),
+            replacement: "    A -> ...\n".to_owned(),
+            title: "add the missing arms".to_owned(),
+        });
+    let fault = Diagnostic {
+        fault: true,
+        ..Diagnostic::new("L047", "out of memory", "m.lf")
+    };
+    assert_eq!(
+        super::json(&[d, fault]),
+        concat!(
+            "[{\"code\":\"L031\",\"kind\":\"error\",\"summary\":\"a \\\"quoted\\\"\\tthing\",\"path\":\"m.lf\",",
+            "\"span\":{\"start_line\":1,\"start_col\":3,\"end_line\":1,\"end_col\":8},",
+            "\"help\":\"legal\\\\alternatives\",",
+            "\"edits\":[{\"path\":\"m.lf\",\"start_line\":2,\"start_col\":1,\"end_line\":2,\"end_col\":1,",
+            "\"replacement\":\"    A -> ...\\n\",\"title\":\"add the missing arms\"}]},\n",
+            "{\"code\":\"L047\",\"kind\":\"fault\",\"summary\":\"out of memory\",\"path\":\"m.lf\",",
+            "\"span\":null,\"help\":null,\"edits\":[]}]"
+        )
+    );
+}
+
 #[test]
 fn l031_help_names_nested_missing_variants() {
     let root = package(&[(
@@ -1350,6 +1459,14 @@ fn l079_a_generated_declaration_names_a_type_its_module_cannot_see() {
     assert!(
         text.ends_with("= help: import Cents from \"money\"\n"),
         "{text}"
+    );
+    let shop_source = std::fs::read_to_string(root.join("shop.lf")).unwrap();
+    assert_eq!(d[0].edits.len(), 1);
+    assert_eq!(d[0].edits[0].path, "shop.lf");
+    assert_eq!(d[0].edits[0].title, "import Cents from \"money\"");
+    assert_eq!(
+        apply(&shop_source, &d[0].edits[0]),
+        format!("import Cents from \"money\"\n{shop_source}")
     );
     assert_eq!(cache_of(&root, "shop"), None);
     // With the import, it expands under the module's spelling
@@ -2252,6 +2369,64 @@ fn the_tir_dump_and_expand_print_a_type_quote() {
     ] {
         assert!(text.contains(want), "{want}\n{text}");
     }
+}
+
+// ---- `types_from_openapi` and `schema`
+
+// `types_from_openapi` of an object `T` whose field `x` has the schema `x`, as Lingua source
+fn openapi_of(x: &str) -> String {
+    let spec = format!(
+        r#"{{"components": {{"schemas": {{"T": {{"type": "object", "properties": {{"x": {x}}}, "required": ["x"]}}}}}}}}"#
+    );
+    format!("types_from_openapi({})", crate::eval::quote(&spec))
+}
+
+#[test]
+fn schema_takes_one_type_of_a_module_type() {
+    let int = openapi_of(r#"{"type": "integer"}"#);
+    accepts(&generative(
+        "pure",
+        &format!("    return schema({int}, \"T\")"),
+    ));
+    // A module may be a const, and its value prints
+    let module = format!("const spec = {int}\n\n");
+    accepts(&format!(
+        "{module}{}",
+        generative("pure", "    return schema(spec, \"T\")")
+    ));
+    rejects(
+        &generative("pure", &format!("    return schema({int}, \"U\")")),
+        "L058",
+    );
+    // One type has no schemas to take
+    rejects(
+        &generative(
+            "pure",
+            &format!("    return schema(schema({int}, \"T\"), \"T\")"),
+        ),
+        "L058",
+    );
+    at_the_generated_name(&generative("pure", &format!("    return {int}")), "L073");
+    rejects(&format!("comptime\n  provide A = {int}\nend\n"), "L073");
+    // The document is text, and a `Type` is comptime only
+    rejects(
+        &generative("pure", "    return schema(\"{{}}\", \"T\")"),
+        "L020",
+    );
+    rejects(&main(&format!("  let t = {int}")), "L063");
+}
+
+#[test]
+fn a_ref_resolves_where_the_type_is_generated() {
+    let own = openapi_of(r##"{"$ref": "#/components/schemas/T"}"##);
+    // A schema the module does not declare, then a recursive type, legal as a written one is
+    rejects(
+        &generative("pure", &format!("    return schema({own}, \"T\")")),
+        "L011",
+    );
+    accepts(&format!(
+        "comptime\n  provide T = schema({own}, \"T\")\nend\n"
+    ));
 }
 
 // ---- `type_from_text`: pending `TypeExpr` values

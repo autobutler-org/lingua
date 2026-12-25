@@ -1,0 +1,7 @@
+type Customer
+  reads fs
+  comptime
+    const spec = fs.read("openapi.json") or fail "schema unavailable"
+    return schema(types_from_openapi(spec), "Customer")
+  end
+end type Customer

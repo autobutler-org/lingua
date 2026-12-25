@@ -12,7 +12,10 @@ const USAGE: &str = "usage: lingua <command> [args]
 commands:
   lex <file.lf>       print the tokens in a source file, one per line
   parse <file.lf>     print the untyped AST of a source file as an S-expression
-  check [PATH ...]    typecheck modules and their imports; silent when clean
+  check [--format text|json] [PATH ...]
+                      typecheck modules and their imports; silent when clean. `--format json`
+                      prints the diagnostics as a JSON array on stdout (`[]` when clean), with
+                      machine-applicable `edits` for L031, L032, and L079
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -70,10 +73,12 @@ interpreter. A generative type (`type Name` whose body starts with an effect) an
 `provided/<module>.lf` under the source root and reused on later runs. `record_from_columns`
 builds a record type from a `List<Column>`; `record_from_fields` and `sum_from_variants` build
 a record or a sum whose field and payload types are type text, such as \"Int in 1 through 100\".
+`types_from_openapi` turns an OpenAPI 3 JSON document into a module of types, and
+`schema(module, \"Customer\")` takes one of them.
 A macro is a function that returns `Expr`, built with `quote` and `unquote`; `comptime f(...)`
 splices its tree into the caller before the caller is checked. `fs.read` reads under the
-source root in a `reads fs` provider or const. `http_get`, `catalog.columns`, `schema`, and
-`types_from_openapi` are reported as not supported yet.";
+source root in a `reads fs` provider or const. `http_get` and `catalog.columns`
+are reported as not supported yet.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -103,11 +108,16 @@ fn main() -> ExitCode {
         ["check", "--explain"] => {
             usage_error("--explain needs a code, e.g. `lingua check --explain L031`")
         }
-        ["check", rest @ ..] => {
-            with_flags("check", rest, false, |paths, options, _profiles, _link| {
-                run_stopped(paths, options, Stage::Check)
-            })
-        }
+        ["check", rest @ ..] => match json_flag(rest) {
+            Ok((json, rest)) => with_flags("check", &rest, false, |paths, options, _, _| {
+                if json {
+                    check_json(&paths, &options)
+                } else {
+                    run_stopped(paths, options, Stage::Check)
+                }
+            }),
+            Err(code) => code,
+        },
         ["fmt", rest @ ..] => lingua::fmt::command(rest),
         ["expand", rest @ ..] => with_flags(
             "expand",
@@ -270,6 +280,40 @@ fn with_flags(
         return stop_command(&paths, &options, &profiles);
     }
     run(paths, options, profiles, link)
+}
+
+// Takes `--format text|json` out of `check`'s arguments: whether it is `json`, and the rest
+fn json_flag<'a>(args: &[&'a str]) -> Result<(bool, Vec<&'a str>), ExitCode> {
+    let Some(i) = args.iter().position(|arg| *arg == "--format") else {
+        return Ok((false, args.to_vec()));
+    };
+    let json = match args.get(i + 1) {
+        Some(&"text") => false,
+        Some(&"json") => true,
+        Some(other) => {
+            return Err(usage_error(&format!(
+                "`--format {other}` is not a format; use `text` or `json`"
+            )));
+        }
+        None => return Err(usage_error("`--format` needs `text` or `json`")),
+    };
+    let rest = args[..i].iter().chain(&args[i + 2..]).copied().collect();
+    Ok((json, rest))
+}
+
+// `lingua check --format json`: every diagnostic as one JSON array on stdout, `[]` when clean
+fn check_json(paths: &[PathBuf], options: &Options) -> ExitCode {
+    match check::check(paths, options) {
+        Ok(_) => {
+            println!("[]");
+            ExitCode::SUCCESS
+        }
+        Err(check::Error::Diagnostics(diagnostics)) => {
+            println!("{}", check::json(&diagnostics));
+            ExitCode::FAILURE
+        }
+        Err(check::Error::Usage(message)) => usage_error(&message),
+    }
 }
 
 fn read(path: &str) -> Option<Vec<u8>> {

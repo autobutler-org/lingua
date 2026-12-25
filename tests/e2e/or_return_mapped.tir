@@ -4,34 +4,34 @@
     (types (type "OrderError" sum) (variant "BadQuantity" "OrderError" 0 nil))
     (functions
       (fn "parse_quantity"
-        (params (param "raw#45" text))
+        (params (param "raw#47" text))
         (result int (nominal "OrderError"))
         pure
         (examples
           (example "three" function
-            (inputs (input "raw#45" (text "3" : text)))
+            (inputs (input "raw#47" (text "3" : text)))
             (value
               (variant "Ok" (int 3 : int) : (result int (nominal "OrderError")))))
           (example "zero" function
-            (inputs (input "raw#45" (text "0" : text)))
+            (inputs (input "raw#47" (text "0" : text)))
             (value
               (variant "Err"
                 (variant "BadQuantity" : (nominal "OrderError"))
                 :
                 (result int (nominal "OrderError"))))))
         (statements
-          (let "n#48"
+          (let "n#50"
             (match
               (int-in
-                (local "raw#45" : text)
+                (local "raw#47" : text)
                 1
                 99
                 :
                 (result (bound 1 99) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#47"))
-                  (expr (local "ok#47" : (bound 1 99))))
+                  (variant "Ok" (bind "ok#49"))
+                  (expr (local "ok#49" : (bound 1 99))))
                 (arm
                   (variant "Err" wild)
                   (statements
@@ -44,39 +44,39 @@
               (bound 1 99)))
           (return
             (variant "Ok"
-              (local "n#48" : (bound 1 99))
+              (local "n#50" : (bound 1 99))
               :
               (result int (nominal "OrderError"))))))
       (fn "render"
-        (params (param "raw#46" text))
+        (params (param "raw#48" text))
         text
         pure
         (examples
           (example "ok" function
-            (inputs (input "raw#46" (text "3" : text)))
+            (inputs (input "raw#48" (text "3" : text)))
             (value (text "3 -> 3" : text))))
         (statements
           (return
             (match
               (call "parse_quantity"
-                (local "raw#46" : text)
+                (local "raw#48" : text)
                 :
                 (result int (nominal "OrderError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "n#49"))
+                  (variant "Ok" (bind "n#51"))
                   (expr
                     (concat
-                      (local "raw#46" : text)
+                      (local "raw#48" : text)
                       (text " -> " : text)
-                      (local "n#49" : int)
+                      (local "n#51" : int)
                       :
                       text)))
                 (arm
                   (variant "Err" (variant "BadQuantity"))
                   (expr
                     (concat
-                      (local "raw#46" : text)
+                      (local "raw#48" : text)
                       (text " -> bad quantity" : text)
                       :
                       text))))
@@ -100,7 +100,7 @@
                 :
                 (result int (nominal "OrderError")))
               (arms
-                (arm (variant "Ok" (bind "ok#50")) (expr (local "ok#50" : int)))
+                (arm (variant "Ok" (bind "ok#52")) (expr (local "ok#52" : int)))
                 (arm
                   (variant "Err" wild)
                   (statements (return (nothing : nothing)))))
@@ -118,7 +118,7 @@
                 :
                 (result int (nominal "OrderError")))
               (arms
-                (arm (variant "Ok" (bind "ok#52")) (expr (local "ok#52" : int)))
+                (arm (variant "Ok" (bind "ok#54")) (expr (local "ok#54" : int)))
                 (arm
                   (variant "Err" wild)
                   (statements (return (nothing : nothing)))))

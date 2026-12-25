@@ -38,6 +38,22 @@ pub enum Addr {
         base: Reg,
         off: i32,
     },
+    /// arm64 pre-index: `base += off`, then the word at `base`.
+    MemPre {
+        base: Reg,
+        off: i32,
+    },
+    /// arm64 post-index: the word at `base`, then `base += off`.
+    MemPost {
+        base: Reg,
+        off: i32,
+    },
+    /// arm64 shifted register operand: `reg` shifted by `amount` bits.
+    Shifted {
+        reg: Reg,
+        op: Shift,
+        amount: u8,
+    },
     /// PC-relative reference to `name + off`.
     Sym {
         name: SymName,
@@ -45,6 +61,14 @@ pub enum Addr {
     },
     /// A branch target in this function, defined by a `LABEL` Prog.
     Label(LabelId),
+}
+
+/// The shift applied by an [`Addr::Shifted`] operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shift {
+    Lsl,
+    Lsr,
+    Asr,
 }
 
 /// A label, numbered per function.
@@ -93,6 +117,16 @@ impl Prog {
             Addr::Reg(reg) => Some(reg_name(*reg).to_owned()),
             Addr::Imm(value) => Some(format!("${value}")),
             Addr::Mem { base, off } => Some(format!("{off}({})", reg_name(*base))),
+            Addr::MemPre { base, off } => Some(format!("{off}({})!", reg_name(*base))),
+            Addr::MemPost { base, off } => Some(format!("({}){off:+}", reg_name(*base))),
+            Addr::Shifted { reg, op, amount } => {
+                let op = match op {
+                    Shift::Lsl => "LSL",
+                    Shift::Lsr => "LSR",
+                    Shift::Asr => "ASR",
+                };
+                Some(format!("{} {op} {amount}", reg_name(*reg)))
+            }
             Addr::Sym { name, off: 0 } => Some(format!("{name}(SB)")),
             Addr::Sym { name, off } => Some(format!("{name}{off:+}(SB)")),
             Addr::Label(label) => Some(format!("L{label}")),
@@ -170,13 +204,24 @@ mod tests {
             ),
             Prog::new(MOVQ, Addr::Mem { base: 1, off: -8 }, Addr::Reg(0)),
             Prog::new(MOVQ, Addr::Reg(0), Addr::Mem { base: 1, off: 0 }),
+            Prog::new(MOVQ, Addr::MemPre { base: 1, off: -16 }, Addr::Reg(0)),
+            Prog::new(MOVQ, Addr::MemPost { base: 1, off: 16 }, Addr::Reg(0)),
+            Prog::new(
+                MOVQ,
+                Addr::Shifted {
+                    reg: 1,
+                    op: Shift::Asr,
+                    amount: 63,
+                },
+                Addr::Reg(0),
+            ),
             Prog::new(RET, Addr::None, Addr::None),
             Prog::new(LABEL, Addr::Label(3), Addr::None),
             Prog::new(JMP, Addr::None, Addr::Label(3)),
         ];
         assert_eq!(
             dump(&progs, op_name, reg_name),
-            "TEXT f(SB)\n  MOVQ  $-2, AX\n  MOVQ  CX, AX, CX\n  MOVQ  msg+8(SB), CX\n  MOVQ  msg-8(SB), CX\n  MOVQ  -8(CX), AX\n  MOVQ  AX, 0(CX)\n  RET\nLABEL L3\n  JMP   L3\n"
+            "TEXT f(SB)\n  MOVQ  $-2, AX\n  MOVQ  CX, AX, CX\n  MOVQ  msg+8(SB), CX\n  MOVQ  msg-8(SB), CX\n  MOVQ  -8(CX), AX\n  MOVQ  AX, 0(CX)\n  MOVQ  -16(CX)!, AX\n  MOVQ  (CX)+16, AX\n  MOVQ  CX ASR 63, AX\n  RET\nLABEL L3\n  JMP   L3\n"
         );
     }
 }

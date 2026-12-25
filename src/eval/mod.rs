@@ -23,6 +23,9 @@ use crate::tir::{
     TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirStmt, Type, prelude,
 };
 
+/// Each product's field names and types, in declaration order.
+pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
+
 /// Steps per example: one per expression evaluated, statement entered, or loop back-edge.
 const FUEL: u64 = 100_000;
 /// Bytes per example, counted as the native heap would allocate them (docs/build.md, Value
@@ -565,10 +568,19 @@ impl<'a> Machine<'a> {
                 crate::provider::sum_from_variants(&variants)
             }
         };
+        self.built(span, built)
+    }
+
+    // A built `Type`, or the prelude's `fail` at `span`
+    fn built<E: Into<String>>(
+        &self,
+        span: Span,
+        built: Result<crate::provider::Generated<Type>, E>,
+    ) -> Eval<Value> {
         built
-            .map(|r| Value::Type(Rc::new(r)))
+            .map(|g| Value::Type(Rc::new(g)))
             .map_err(|message| Stop::Exception {
-                message: message.to_owned(),
+                message: message.into(),
                 at: self.at(span),
             })
     }
@@ -665,6 +677,19 @@ impl<'a> Machine<'a> {
                 self.alloc(span, text.len())?;
                 Ok(Value::TypeExpr(Rc::new(Type::Pending(text))))
             }
+            prelude::TYPES_FROM_OPENAPI => {
+                let spec = text(arg(0)?)?;
+                // The tree and the module are proportional to the document
+                self.alloc(span, 8 * spec.len())?;
+                self.built(span, crate::provider::types_from_openapi(&spec))
+            }
+            prelude::SCHEMA => match arg(0)? {
+                Value::Type(module) => {
+                    let name = text(arg(1)?)?;
+                    self.built(span, crate::provider::schema(module, &name))
+                }
+                v => Err(internal(&format!("expected a `Type`, found {v:?}"))),
+            },
             _ => self.call_fn(span, id, args),
         }
     }
@@ -815,37 +840,123 @@ impl<'a> Machine<'a> {
     }
 
     fn render(&self, v: &Value) -> String {
-        let name = |id: SymbolId| self.symbols[id as usize].name.as_str();
-        let all = |items: &[Value]| {
-            items
-                .iter()
-                .map(|v| self.render(v))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        match v {
-            Value::Int(n) => n.to_string(),
-            Value::Text(t) => quote(t),
-            Value::Bool(b) => b.to_string(),
-            Value::Nothing => "nothing".to_owned(),
-            Value::List(items) => format!("[{}]", all(items)),
-            Value::Record(id, fields) => format!("{}({})", name(*id), all(fields)),
-            Value::Variant(id, None) => name(*id).to_owned(),
-            Value::Variant(id, Some(p)) => format!("{}({})", name(*id), self.render(p)),
-            Value::Type(generated) => match generated.as_ref() {
-                crate::provider::Generated::Record(fields) => {
-                    format!("type with {} fields", fields.len())
-                }
-                crate::provider::Generated::Sum(variants) => {
-                    format!("type with {} variants", variants.len())
-                }
-            },
-            Value::TypeExpr(ty) => crate::check::types::show(self.symbols, ty),
-            Value::Expr(ast) => crate::ast::quote::clean(&format!(
-                "quote({})",
-                crate::ast::print::quote_body(&ast.0)
-            )),
+        render(self.symbols, v)
+    }
+}
+
+// A value as an example report prints it
+fn render(symbols: &[Symbol], v: &Value) -> String {
+    let name = |id: SymbolId| symbols[id as usize].name.as_str();
+    let all = |items: &[Value]| {
+        items
+            .iter()
+            .map(|v| render(symbols, v))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match v {
+        Value::Int(n) => n.to_string(),
+        Value::Text(t) => quote(t),
+        Value::Bool(b) => b.to_string(),
+        Value::Nothing => "nothing".to_owned(),
+        Value::List(items) => format!("[{}]", all(items)),
+        Value::Record(id, fields) => format!("{}({})", name(*id), all(fields)),
+        Value::Variant(id, None) => name(*id).to_owned(),
+        Value::Variant(id, Some(p)) => format!("{}({})", name(*id), render(symbols, p)),
+        Value::Type(generated) => match generated.as_ref() {
+            crate::provider::Generated::Record(fields) => {
+                format!("type with {} fields", fields.len())
+            }
+            crate::provider::Generated::Sum(variants) => {
+                format!("type with {} variants", variants.len())
+            }
+            crate::provider::Generated::Module(types) => {
+                format!("module with {} types", types.len())
+            }
+        },
+        Value::TypeExpr(ty) => crate::check::types::show(symbols, ty),
+        Value::Expr(ast) => {
+            crate::ast::quote::clean(&format!("quote({})", crate::ast::print::quote_body(&ast.0)))
         }
+    }
+}
+
+/// Where two values of one type first differ, walking matching records (`at .field`), lists
+/// (`at [i]`, or `length` when they differ in length), and the payloads of matching variants
+/// (`at Variant`): `at PATH: expected X, got Y`. `None` when they are equal or differ at the
+/// top, where the summary already shows both.
+/// `fields` names each product's fields in declaration order.
+pub(crate) fn diff_values(
+    symbols: &[Symbol],
+    fields: &Fields,
+    expected: &Value,
+    got: &Value,
+) -> Option<String> {
+    diff_at(symbols, fields, "", expected, got)
+}
+
+fn diff_at(
+    symbols: &[Symbol],
+    fields: &Fields,
+    path: &str,
+    expected: &Value,
+    got: &Value,
+) -> Option<String> {
+    let first = |mut pairs: Vec<(String, (&Value, &Value))>| {
+        let i = pairs.iter().position(|(_, (x, y))| x != y)?;
+        let (at, (x, y)) = pairs.swap_remove(i);
+        diff_at(symbols, fields, &at, x, y)
+    };
+    match (expected, got) {
+        (Value::Record(a, xs), Value::Record(b, ys)) if a == b => {
+            let field = |i: usize| {
+                fields
+                    .get(a)
+                    .and_then(|list| list.get(i))
+                    .map_or_else(|| i.to_string(), |(name, _)| name.clone())
+            };
+            first(
+                xs.iter()
+                    .zip(ys.iter())
+                    .enumerate()
+                    .map(|(i, pair)| (format!("{path}.{}", field(i)), pair))
+                    .collect(),
+            )
+        }
+        (Value::List(xs), Value::List(ys)) if xs.len() != ys.len() => {
+            let at = if path.is_empty() {
+                String::new()
+            } else {
+                format!("at {path} ")
+            };
+            Some(format!(
+                "{at}length: expected {}, got {}",
+                xs.len(),
+                ys.len()
+            ))
+        }
+        (Value::List(xs), Value::List(ys)) => first(
+            xs.iter()
+                .zip(ys.iter())
+                .enumerate()
+                .map(|(i, pair)| (format!("{path}[{i}]"), pair))
+                .collect(),
+        ),
+        (Value::Variant(a, Some(x)), Value::Variant(b, Some(y))) if a == b => {
+            let name = &symbols[*a as usize].name;
+            let at = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            diff_at(symbols, fields, &at, x, y)
+        }
+        _ if path.is_empty() || expected == got => None,
+        _ => Some(format!(
+            "at {path}: expected {}, got {}",
+            render(symbols, expected),
+            render(symbols, got)
+        )),
     }
 }
 
@@ -983,7 +1094,13 @@ impl Machine<'_> {
     }
 
     // Runs one function example in module `m`; `None` when it passes
-    fn example(&mut self, m: usize, f: &TirFn, ex: &TirExample) -> Option<Diagnostic> {
+    fn example(
+        &mut self,
+        m: usize,
+        f: &TirFn,
+        ex: &TirExample,
+        fields: &Fields,
+    ) -> Option<Diagnostic> {
         self.reset(m, FUEL);
         let mut env = Env::new();
         let result = self.run(f, ex, &mut env);
@@ -997,14 +1114,18 @@ impl Machine<'_> {
                 self.module = m;
                 match self.eval(e, &mut env) {
                     Ok(want) if want == got => return None,
-                    Ok(want) => (
-                        "L043",
-                        format!(
+                    Ok(want) => {
+                        let summary = format!(
                             "example \"{label}\" expected {} got {}",
                             self.render(&want),
                             self.render(&got)
-                        ),
-                    ),
+                        );
+                        let d = self.diagnostic("L043", arrow, summary);
+                        return Some(Diagnostic {
+                            help: diff_values(self.symbols, fields, &want, &got),
+                            ..d
+                        });
+                    }
                     Err(stop) => return Some(self.stopped(label, arrow, stop)),
                 }
             }
@@ -1205,6 +1326,7 @@ pub(crate) fn run_examples(
     symbols: &[Symbol],
     modules: &[TirModule],
     skip: &HashSet<SymbolId>,
+    fields: &Fields,
     runnable: &dyn Fn(&TirModule) -> bool,
 ) -> Vec<Diagnostic> {
     let mut machine = Machine::new(symbols, modules, skip);
@@ -1218,7 +1340,7 @@ pub(crate) fn run_examples(
         for f in module.functions.iter().filter(|f| !skip.contains(&f.id)) {
             for ex in &f.examples {
                 if ex.kind == ExampleKind::Function {
-                    out.extend(machine.example(m, f, ex));
+                    out.extend(machine.example(m, f, ex, fields));
                 }
             }
         }
