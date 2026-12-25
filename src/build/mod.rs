@@ -1,7 +1,7 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
-//! the checker, lowering to LIR, the runtime, amd64
-//! selection, encoding, and the ELF linker. The only target so far is linux/amd64, static or
-//! `--dynamic`.
+//! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF linker. The
+//! targets so far are linux/amd64 (what `lingua build` writes) and linux/arm64, each static
+//! or `--dynamic`.
 
 pub mod arch;
 mod cache;
@@ -18,6 +18,7 @@ pub mod runtime;
 pub mod serve;
 pub mod target {
     pub mod linux_amd64;
+    pub mod linux_arm64;
 }
 
 use std::path::{Path, PathBuf};
@@ -25,13 +26,13 @@ use std::path::{Path, PathBuf};
 use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
-use arch::{Encoded, amd64};
+use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
 use link::elf;
 use lir::LirProgram;
 pub use runner::Runner;
-use target::linux_amd64;
+use target::{linux_amd64, linux_arm64};
 
 /// Why a build wrote nothing.
 #[derive(Debug, PartialEq)]
@@ -107,6 +108,13 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
     }
 }
 
+/// An operating system and architecture the backend writes executables for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    LinuxAmd64,
+    LinuxArm64,
+}
+
 /// Builds a checked TIR program into a linux/amd64 executable image: static with the raw
 /// shims, or dynamic with the C shims and `libc.so.6` imports. This is the typechecker's
 /// entry into the backend.
@@ -114,39 +122,80 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
 pub fn build_tir(program: &TirProgram, link: Link) -> Result<Vec<u8>, Error> {
-    build_with(program, link, encode)
+    build_with(program, Target::LinuxAmd64, link, encode)
 }
 
-/// One LIR function as machine code.
+/// One LIR function as linux/amd64 machine code.
 fn encode(function: &lir::LirFn) -> Result<Encoded, String> {
     amd64::encode(&amd64::select(function))
 }
 
-/// [`build_tir`] with `encode` in place of [`encode`], for the standing runner's cache.
+/// Builds a checked TIR program into an executable image for `target`, from any host.
+///
+/// # Errors
+/// `Error::Internal` when lowering, encoding, or linking fails.
+pub fn build_target(program: &TirProgram, target: Target, link: Link) -> Result<Vec<u8>, Error> {
+    match target {
+        Target::LinuxAmd64 => build_with(program, target, link, encode),
+        Target::LinuxArm64 => build_with(program, target, link, |function| {
+            arm64::encode(&arm64::select(function))
+        }),
+    }
+}
+
+/// [`build_target`] with `encode` for the user and runtime functions, for the standing
+/// runner's cache.
 fn build_with(
     program: &TirProgram,
+    target: Target,
     link: Link,
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
-    let (shims, imports) = match link {
-        Link::Static => (linux_amd64::shims(), &[][..]),
-        Link::Dynamic => (linux_amd64::c_shims(), &linux_amd64::IMPORTS[..]),
+    type EncodeArch = fn(&[prog::Prog]) -> Result<Encoded, String>;
+    let (arch, encode_arch, rt0, fault, shims, target_rodata): (Arch, EncodeArch, _, _, _, _) =
+        match target {
+            Target::LinuxAmd64 => (
+                Arch::Amd64,
+                amd64::encode,
+                linux_amd64::rt0(),
+                linux_amd64::fault(),
+                match link {
+                    Link::Static => linux_amd64::shims(),
+                    Link::Dynamic => linux_amd64::c_shims(),
+                },
+                linux_amd64::rodata(),
+            ),
+            Target::LinuxArm64 => (
+                Arch::Arm64,
+                arm64::encode,
+                linux_arm64::rt0(),
+                linux_arm64::fault(),
+                match link {
+                    Link::Static => linux_arm64::shims(),
+                    Link::Dynamic => linux_arm64::c_shims(),
+                },
+                linux_arm64::rodata(),
+            ),
+        };
+    let imports = match link {
+        Link::Static => &[][..],
+        Link::Dynamic => &linux_amd64::IMPORTS[..],
     };
     let program = lower::lower(program).map_err(Error::Internal)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
-    let encoded = std::iter::once(amd64::encode(&linux_amd64::rt0()))
+    let encoded = std::iter::once(encode_arch(&rt0))
         .chain(
             program
                 .functions
                 .iter()
                 .chain([&program.entry])
                 .chain(&runtime::functions())
-                .map(encode),
+                .map(&encode),
         )
         .chain(
-            std::iter::once(linux_amd64::fault())
+            std::iter::once(fault)
                 .chain(shims)
-                .map(|progs| amd64::encode(&progs)),
+                .map(|progs| encode_arch(&progs)),
         )
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::Internal)?;
@@ -154,9 +203,9 @@ fn build_with(
         .rodata
         .into_iter()
         .chain(runtime::rodata())
-        .chain(linux_amd64::rodata())
+        .chain(target_rodata)
         .collect();
-    elf::link(&encoded, &rodata, &runtime::bss(), imports).map_err(Error::Internal)
+    elf::link(arch, &encoded, &rodata, &runtime::bss(), imports).map_err(Error::Internal)
 }
 
 /// Writes `image` to `dir/lingua-out.tmp`, makes it executable, and renames it to
