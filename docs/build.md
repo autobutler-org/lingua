@@ -64,7 +64,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 
 **Uniform boxed values.** `Int`, `Bool`, and `Nothing` are immediate words. `Text`, `List`, products, and sums are pointers to heap or read-only blocks with fixed layouts. Nominal types have the representation of their base. Match lowering, field access, and equality each have one shape.
 
-**Bump allocation, never unmapped.** `lingua1` values are immutable and acyclic, there is one thread, and a built program is a short-lived CLI process. A bump allocator over `mmap`'d chunks is enough. Reference counting is the upgrade path: immutable acyclic values never need a cycle collector.
+**Reference counting in release, bump allocation in debug.** `lingua1` values are immutable and acyclic, and there is one thread, so plain counts free everything at its last use with no cycle collector and no atomics. A list with one owner can be grown in place, which no program can observe. Debug builds only bump, which keeps their LIR a direct reading of the source.
 
 **The runtime is LIR built in Rust.** Go writes its runtime in Go plus per-architecture assembly. Lingua has no second source language for the runtime, and writing it in `lingua1` would need raw memory access the language does not have. The runtime is therefore Rust code that builds LIR functions, compiled through the same selection and encoding as user code. Only process entry, the system-call shims, and the fault stub are written per target as `Prog` lists.
 
@@ -124,6 +124,7 @@ LirProgram {
   functions: List<LirFn>
   rodata: List<RoData>
   sites: List<Site>             (* fault and exception sites; see Fault sites *)
+  shapes: List<Shape>           (* release: what a block of each heap type points to *)
 }
 
 LirFn {
@@ -132,7 +133,8 @@ LirFn {
   vregs: u32                    (* total, parameters included *)
   blocks: List<Block>           (* blocks[0] is the entry *)
   stack_site: Option<SiteId>    (* None for nosplit runtime functions *)
-  returns_scalar: bool          (* the result is never a heap pointer; not in the dump *)
+  heap: Map<v, ShapeId>         (* release: the heap pointers, for opt::rc; not in the dump *)
+  param_ranges: List<Option<(i64, i64)>>  (* each parameter's range from its type; not in the dump *)
 }
 
 Block { id: BlockId, insts: List<Inst>, term: Term }
@@ -145,14 +147,16 @@ Inst =
   | Store(a, off: i32, b)       (* 8-byte store *)
   | Load8(v, a, off: i32)       (* zero-extended byte; runtime only *)
   | Store8(a, off: i32, b)      (* low byte; runtime only *)
-  | Bin(BinOp, v, a, b)         (* unchecked; runtime only *)
+  | Bin(BinOp, v, a, b)         (* unchecked *)
   | Chk(ChkOp, v, a, b, SiteId) (* checked Lingua arithmetic *)
   | Neg(v, a, SiteId)           (* checked unary minus *)
   | Cmp(CmpOp, v, a, b)         (* v = 1 or 0 *)
   | Call(Option<v>, SymName, List<a>)
 
 BinOp = Add | Sub | Mul | And | Or | Shl | Shr | UDiv | URem
+      | SDiv | SRem | SMulH | Sar                  (* signed; SMulH is the high word of the product *)
 ChkOp = Add | Sub | Mul | Div | Rem
+      | DivZero | RemZero | DivOver | RemOver      (* only the L076 check, or only the L040 one *)
 CmpOp = Eq | Ne | Lt | Le | Gt | Ge | ULt          (* signed except ULt *)
 
 Term =
@@ -163,7 +167,7 @@ Term =
   | TailCall(SymName)                              (* tear down this frame, enter the callee *)
 ```
 
-`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f)` expects `f`'s arguments already in this function's parameter vregs; `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Bin`, `Load8`, and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR.
+`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f)` expects `f`'s arguments already in this function's parameter vregs; `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Load8` and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR. Lowering uses `Bin` only for addresses and loop counters. `SDiv`, `SRem`, `SMulH`, `Sar`, and the one-check divisions come only from the optimizer.
 
 #### Lowering TIR to LIR
 
@@ -180,12 +184,12 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Variant(V, Some(e))` | `Call rt.alloc(16)`, store tag at 0, payload at 8 |
 | `Field(e, i)` | `Load(v, e, 8i)` |
 | `Index` with `checked = false` | `Load(v, list, 8 + 8*index)` |
-| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)` |
+| `Index` with `checked = true` | `Call rt.list_index(list, index)`, which returns `Ok(elem)` or `Err(OutOfRange)`; in release, fused with its `Match`, below |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem` | `Chk` with a new site at the node's span |
 | `Neg` | `Neg` with a new site |
 | `Cmp` on integers or `Bool` | `Cmp` |
 | `Cmp(Eq/Ne)` on `Text` or nominal text | `Call rt.text_eq`, then `Cmp Eq/Ne` against `1` |
-| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat` |
+| text with holes (`Concat`) | each part to a `Text` (an `Int` hole through `rt.int_to_text`), build a `List<Text>`, `Call rt.text_concat`; in release, two or three parts are the arguments of `rt.text_concat2` or `rt.text_concat3` |
 | `Call(f, args)` | `Call`, with arguments padded to `f`'s tail-call group width |
 | `IntIn(e, lo, hi)`, `IntAtLeast(e, lo)` | `Call rt.int_in_text` or `rt.int_in_int` with `lo`, `hi` (`INT_MAX` for `at least`) |
 | `ClockNow` | `Call rt.clock_now` |
@@ -223,6 +227,8 @@ There are no runtime bound checks on integer subtypes. `lingua1` narrows only th
 | `List([p...])` | `Load` length at 0, `Cmp Eq` with `n`; then each `p_i` against `Load` at `8 + 8i` |
 
 An expression-arm match writes each arm's value into one result vreg and jumps to a join block.
+
+A release build fuses a `Match` whose scrutinee is an `Index` with `checked = true`, which includes `xs[i] or fail` and `xs[i] or return`, so no `Result` is allocated. It loads the length and branches on `Cmp ULt(index, len)`, which is false for a negative index. The `Ok` arms' payload patterns are then tested in order against the loaded element, and the `Err` arms' against the `OutOfRange` singleton. A match with a top-level `Wild` or `Bind` arm, which the checker rejects on `Result` (`L032`), is not fused.
 
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
@@ -284,16 +290,29 @@ rt.alloc(bytes):
   return p
 ```
 
-`mmap` returns zeroed memory, but a release build reuses heap (below), so a block's contents are undefined until written, and the padding after a `Text`'s bytes may not be zero there. No routine reads either. No chunk is ever unmapped. The rest of a chunk that cannot fit an allocation is abandoned. `ponytail:` never-free heap, so a long-running loop that allocates grows without bound; reference counting is the upgrade, since `lingua1` values are immutable and acyclic.
+That is the debug allocator. No chunk is ever unmapped, and the rest of a chunk that cannot fit an allocation is abandoned, so a long-running loop in a debug binary grows without bound.
 
-**Watermark reset.** Release builds give back the heap of a call whose result cannot point into it (`src/build/opt/arena.rs`). Values are immutable and there are no mutable globals, so when a function returns `Int`, `Bool`, `Nothing`, or an integer subtype or nominal, nothing it allocated is reachable afterward. Such a function saves `heap_ptr` and `heap_end` in a new entry block, and all its returns share one epilogue:
+**Release blocks.** Under `--profile release` every block has a reference count, and a heap block has a 16-byte header in front of the layout in the table above, whose offsets do not change:
 
-```text
-if heap_end == saved_end:
-  heap_ptr = saved_ptr
-```
+| Offset | Word |
+|---|---|
+| `-16` | the block's size in bytes, header included; heap blocks only |
+| `-8` | the count: `1` for one owner, `-1` for a block in rodata, which is never counted or freed |
 
-If `heap_end` changed, the call mapped a chunk and `saved_ptr` is into the old one, so nothing is reset. A self tail call jumps past the save. The pass skips a function that cannot reach `rt.alloc`, and one that ends any path in `TailCall`, which has no return of its own to reset at. `ponytail:` a call that maps a chunk every time still grows the heap; a list of chunks to rewind through is the upgrade.
+`rt.alloc` rounds each size, header included, up to a power of two of at least 32. A size up to 4096 comes from its free list, or else from the end of the current 4 MiB slab. `rt.free_lists` in `.bss` holds the head of each list at `size / 4`. A larger block is a mapping of its own, of at least 64 KiB, and `rt.free` unmaps it. A block's contents are undefined until written, because it may have had an earlier owner. The padding after a `Text`'s bytes may not be zero, and no routine reads it. `ponytail:` slabs are never unmapped and free blocks are never split or merged, so memory held for one size class is not given to another.
+
+**Counting.** `src/build/opt/rc.rs` adds the counts to lowered LIR, before the other passes. Lowering records which registers hold heap pointers and what type each points to. The rule is that a register owns one reference while it is live and none once it is dead:
+
+- A use that keeps the value takes over the reference: a store into a new block, an argument of a user function, a return, or a move. If the register is still live after it, `rt.inc` comes first.
+- Any other use borrows. If it is the last, a drop follows it.
+- A register that is live into only one side of a branch is dropped on the way to the other side.
+- A value loaded from a block belongs to the block, so a load is followed by `rt.inc`, unless every use of the loaded value borrows. Then the block's own register is kept live for as long as the loaded value is, and nothing is counted.
+- A function owns its parameters. A tail call has therefore nothing left to drop after it.
+- A register that only ever holds rodata addresses is not counted.
+
+A value that is only passed along costs nothing. `rt.drop` releases a block that points to nothing. A type that holds pointers gets a function `rt.drop.<type>`, which drops the children before it frees the block. Types that can contain each other share one, which takes a tag for the type and keeps dead blocks on a list threaded through their headers: such a value can be as deep as the heap allows, and a call per level would overflow the stack.
+
+**In-place `join`.** `rt.join` takes over `left`. When its count is 1 and `right` fits in the rest of the block, the elements are written there and `left` is returned. Otherwise the lists are copied to a new block, whose rounded size leaves room for the next elements. So `set xs = join(left: xs, right: [x])` in a loop is amortized O(1) for each element, and quadratic only when something else still holds `xs`. In `join(left: xs, right: xs)` the caller's hold on `right` makes the count 2, so a list is never written while it is read. `ponytail:` a list read out of a record still has the record as an owner, so growing a field copies it; reusing the fields of a record that dies is the upgrade.
 
 The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the same way fuel does not. Allocation failure is `fault L047: out of memory` with no span line, because an allocation site is not tracked. See [Open Questions](#open-questions).
 
@@ -383,7 +402,10 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 
 | Routine | Signature (words) | Notes |
 |---|---|---|
-| `rt.alloc` | `(bytes) -> ptr` | bump allocator above |
+| `rt.alloc` | `(bytes) -> ptr` | the profile's allocator above |
+| `rt.free` | `(ptr)` | release only; to its free list, or `rt.sys_munmap` |
+| `rt.inc` | `(ptr)` | release only; one more owner |
+| `rt.drop` | `(ptr)` | release only; one owner fewer, and `rt.free` after the last |
 | `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register, not the stack, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
 | `rt.die` | `(report)` | writes the report to fd 2, exits 1. Also called directly by `rt.alloc` (`site.oom`) and `rt.split` |
 | `rt.write_all` | `(fd, ptr, len)` | nosplit; loops until all bytes are written, retries `EINTR` |
@@ -393,12 +415,13 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.copy` | `(dst, src, n) -> 0` | the same two loops; the runs do not overlap |
 | `rt.text_eq` | `(a, b) -> 0/1` | length, then `rt.bytes_eq` |
 | `rt.text_concat` | `(list) -> text` | one allocation of the summed length |
+| `rt.text_concat2`, `rt.text_concat3` | `(a, b) -> text`, `(a, b, c) -> text` | the same without a list; release only |
 | `rt.int_to_text` | `(n) -> text` | decimal, `-` only if negative, handles `INT_MIN` |
 | `rt.trim` | `(text) -> text` | strips U+0020, U+0009, U+000A, U+000D from both ends |
 | `rt.lower` | `(text) -> text` | bytes `A`–`Z` to `a`–`z` |
 | `rt.split` | `(text, sep, report) -> list` | empty `sep` dies with `report`, the address of the call's `L046` site report |
-| `rt.join` | `(left, right) -> list` | new list, both element runs copied |
-| `rt.list_index` | `(list, i) -> Result` | `Ok(elem)` or `Err(OutOfRange)` |
+| `rt.join` | `(left, right) -> list` | new list, both element runs copied; release takes over `left` and may grow it in place. `rt.join.heap` also counts the elements |
+| `rt.list_index` | `(list, i) -> Result` | `Ok(elem)` or `Err(OutOfRange)`; `rt.list_index.heap` also counts the element |
 | `rt.int_in_text` | `(text, lo, hi) -> Result` | `lingua1.md` `int_in` table: optional `-`, digits, no spaces |
 | `rt.int_in_int` | `(n, lo, hi) -> Result` | range test |
 | `rt.percent` | `(part, of, round) -> i64` | below |
@@ -427,6 +450,7 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 | `rt.sys_write(fd, ptr, len) -> n` | `write` | `write` | `_write` |
 | `rt.sys_exit(code)` | `exit_group` | `_exit` | `__exit` |
 | `rt.sys_mmap(size) -> ptr or 0` | `mmap`; `-4095..-1` is failure | `mmap`; `MAP_FAILED` (`-1`) is failure | `_mmap`; `MAP_FAILED` is failure |
+| `rt.sys_munmap(ptr, size)` | `munmap` | `munmap` | `_munmap` |
 | `rt.sys_clock(buf)` | `clock_gettime(0, buf)` | `clock_gettime` | `_clock_gettime` |
 | `rt.sys_getpid() -> n` | `getpid` | `getpid` | `_getpid` |
 | `rt.sys_gettid() -> n` | `gettid` | `gettid` (glibc 2.30 or later) | `_pthread_threadid_np(0, buf)` |
@@ -556,6 +580,10 @@ Selection is a function per architecture from `Inst` to `Prog`s. Each `Inst` loa
 | `Chk(Mul)` | `IMULQ CX, AX`; `JOS stub` | `MUL X10, X9, X11`; `SMULH X10, X9, X12`; `CMP X11 ASR 63, X12`; `BNE stub` |
 | `Chk(Div)` | test `CX` zero, test `AX = INT_MIN` and `CX = -1`; `CQO`; `IDIVQ CX` | the same two tests; `SDIV X10, X9, X11` |
 | `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X11, X9` (`X9 = X9 - X11 * X10`) |
+| `Chk(DivZero)`, `Chk(DivOver)` | as `Div`, with one of the two tests | the same |
+| `Bin(SDiv)`, `Bin(SRem)` | `CQO`; `IDIVQ CX`, result in `AX` or `DX` | `SDIV`, and `MSUB` for `SRem` |
+| `Bin(SMulH)` | `IMULQ CX`, result in `DX` | `SMULH X10, X9, X11` |
+| `Bin(Sar)` | `SARQ CX, AX` | `ASR X10, X9, X11` |
 | `Neg` | `NEGQ AX`; `JOS stub` | `NEGS X9, X11`; `BVS stub` |
 | `Cmp` | `CMPQ AX, CX` (Go order: flags from `AX - CX`); `SETcc AL`; `MOVBQZX AL, AX` | `CMP X10, X9`; `CSET cc, X11` |
 | `Call` | store args to `n(SP)`; `CALL f(SB)`; load result | the same with `BL f(SB)` |
@@ -701,7 +729,7 @@ The byte columns are illustrative and are the kind of row the encoder tests chec
 
 The linker takes each function's encoded bytes and relocations, the rodata blocks, and the `.bss` words, and produces the file.
 
-**Reachability.** Under `--profile release`, `Objects::trim` (`src/build/link/mod.rs`) starts at rt0 and follows each kept function's relocations, which cover calls, addresses, and fault sites. Unreached functions, rodata blocks, `.bss` words, and imports are dropped, and the rest keep their layout order. Rodata holds no pointers, so it adds no edges. Debug keeps everything.
+**Reachability.** Under `--profile release`, `Objects::trim` (`src/build/link/mod.rs`) starts at rt0 and follows each kept function's relocations, which cover calls, addresses, and fault sites. Unreached functions, rodata blocks, `.bss` words, and imports are dropped, and the rest keep their layout order. Then each rodata block except the site reports gets a word `<name>.count` in front of it, its immortal reference count, and `rt.free_lists` its full size (`runtime::count_data`). Rodata holds no pointers, so it adds no edges. Debug keeps everything.
 
 **Layout.** Order is deterministic so that output is reproducible: rt0, then user functions in module order and source order, then runtime routines in a fixed order, then shims. Functions are 16-byte aligned. Rodata blocks are 8-byte aligned. Segments are aligned to the target's page size from the [Targets](#targets) table.
 
@@ -709,7 +737,7 @@ The linker takes each function's encoded bytes and relocations, the rodata block
 |---|---|---|
 | text | R+X | file headers, code |
 | rodata | R | Text blocks, variant singletons, site reports, `os`/`arch` strings |
-| data | R+W | `.bss`: `rt.heap_ptr`, `rt.heap_end`, `rt.stack_limit`, `rt.argp` (the entry `SP`, at `argc`, then `argv`). A dynamic binary adds the import slots (`.got` or `__DATA_CONST,__got`), read-only after load |
+| data | R+W | `.bss`: `rt.heap_ptr`, `rt.heap_end`, `rt.stack_limit`, `rt.argp` (the entry `SP`, at `argc`, then `argv`), and in release `rt.free_lists`. A dynamic binary adds the import slots (`.got` or `__DATA_CONST,__got`), read-only after load |
 
 Relocations are resolved after layout, when every symbol has an address. A displacement that does not fit its field is an internal error.
 
@@ -796,7 +824,7 @@ The module imports three functions from `env` and exports `memory` and `main() -
 
 **Tail calls.** WebAssembly 1.0 has no tail call instruction. Functions joined by `TailCall`s become one function, `tail.<first member>`, in which a tail call is a jump. They already share a parameter count. Each member keeps its own symbol as an entry that runs its stack check and calls the merged function with its starting block.
 
-**Memory.** Rodata starts at `0x1000`, then the `.bss` words. The heap follows: `rt.alloc` is the LIR routine the native targets use, and its `rt.sys_mmap` is `memory.grow`. `L047` is reported when that fails. The bump pointer stays in `.bss`, where `arena.rs` saves and restores it.
+**Memory.** Rodata starts at `0x1000`, then the `.bss` words. The heap follows: `rt.alloc` is the LIR routine the native targets use, and its `rt.sys_mmap` is `memory.grow`. `L047` is reported when that fails. Linear memory never shrinks, so `rt.sys_munmap` puts a region on a free list for its size, and `rt.sys_mmap` looks there first. The bump pointer stays in `.bss`, which the shared routines address like any other memory.
 
 **Stack.** The host owns the call stack and gives no way to measure it. The module's one global counts down from 512 KiB by an estimate of each frame, 8 bytes for each register and argument plus 96, and `L077` is reported when it runs out. Native stacks are 64 MiB, so recursion that is not a tail call faults at a smaller depth here.
 
@@ -830,14 +858,17 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata while lowering and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does neither. The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
+- `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. Its `rt.inc` and `rt.drop` calls go with it; `rt.drop.<type>` reads the payload, so it keeps the block. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
 - `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
-- `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
+- `range.rs` finds an inclusive range for every register at every point and drops the checks that cannot fail. `Chk(Add)` becomes `Bin(Add)`, and a division loses its zero check, its overflow check, or both. Ranges come from constants, parameter types, the types of a checked op's operands (kept on its site), the ops themselves, and the comparison a branch tests. A bound that still moves after two trips around a loop is given up. The pass runs before inlining, while parameters have their types, and again after it. A function whose blocks times registers exceed 2^20 keeps its checks.
+- `div.rs` runs last and replaces an unchecked signed division by a positive constant. A power of two becomes a shift or a mask, with a bias first when the dividend may be negative. Any other divisor becomes a multiplication by its reciprocal (Granlund and Montgomery). `a % d` is `a - (a / d) * d`.
+- `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok`, `rt.err`, and `rt.inc` are inlined. Inlined checks keep their sites.
 
-Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. The evaluator also stops on a second `rt.free` of a block, overwrites each freed block, and reports blocks still live at the end, which a release run that exits 0 must not have. The tests also count `rt.alloc` calls: none in the `while_collatz` loop or in Euler's `problem008`. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 
@@ -900,7 +931,8 @@ src/sha256.rs             SHA-256
 | darwin rejects the binary after an OS update (fixup format, signature rules), or a glibc release changes what `ld.so` requires of an executable | Medium | Follow Go's darwin linker output, which Apple's releases are tested against in practice. Container tests check fields. Darwin end-to-end tests run before each release |
 | Encoder emits a wrong byte sequence for a rare operand class | Medium | One vector per table row, from a reference assembler. An operand combination with no row is an internal error, not a guess |
 | Spill-everything code is too slow for real programs | Medium | Acceptable for `lingua1`, whose programs are small CLIs. Linear scan is the upgrade and does not change the ABI or LIR |
-| Never-free heap exhausts memory in a long loop | Low | `fault L047` with a clear header, not a crash. Reference counting is the upgrade |
+| A missing or extra reference count | Medium | The evaluator fails every case that leaks, frees twice, or reads a freed block |
+| A debug binary's never-free heap exhausts memory in a long loop | Low | `fault L047` with a clear header, not a crash. Release counts references |
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
 | Binary output drifts from interpreter output | Low | Reports are rendered by the interpreter's own function at build time. Parity fixtures |
 | Misaligned `SP` at a `libSystem` call on arm64 | Low | Frames are multiples of 16 by construction. Container and end-to-end tests on darwin |
@@ -928,7 +960,7 @@ src/sha256.rs             SHA-256
 
 **A `--static` flag.** It would be a no-op on Linux and an error on darwin. A usage error that says what to do covers the one case where someone types it.
 
-**Tracing GC.** Needs stack maps and pointer maps for every frame and block. `lingua1` values are immutable and acyclic, so reference counting reclaims everything a tracing collector would, without either map. Neither is needed for v1.
+**Tracing GC.** Needs stack maps and pointer maps for every frame and block. `lingua1` values are immutable and acyclic, so reference counting reclaims everything a tracing collector would, without either map.
 
 **Structural equality in the binary.** Would need shape descriptors in rodata. Nothing native uses it, because user `==` is only on scalars and Text and examples are not run natively.
 

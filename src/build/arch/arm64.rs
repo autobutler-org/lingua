@@ -50,9 +50,9 @@ macro_rules! opcodes {
 }
 
 opcodes!(
-    MOVD, MOVWU, MOVBU, ADD, SUB, ADDS, SUBS, AND, ORR, LSL, LSR, MUL, SMULH, SDIV, UDIV, MSUB,
-    NEGS, CMP, CMN, CSETEQ, CSETNE, CSETLT, CSETLE, CSETGT, CSETGE, CSETLO, STP, LDP, ADRP, SVC,
-    BEQ, BNE, BLT, BVS, BLO, BHS, CBZ, CBNZ,
+    MOVD, MOVWU, MOVBU, ADD, SUB, ADDS, SUBS, AND, ORR, LSL, LSR, ASR, MUL, SMULH, SDIV, UDIV,
+    MSUB, NEGS, CMP, CMN, CSETEQ, CSETNE, CSETLT, CSETLE, CSETGT, CSETGE, CSETLO, STP, LDP, ADRP,
+    SVC, BEQ, BNE, BLT, BVS, BLO, BHS, CBZ, CBNZ,
 );
 
 const INT_MIN: i64 = i64::MIN;
@@ -210,6 +210,7 @@ fn three_reg(op: As) -> Option<u32> {
         ORR => 0xaa00_0000,
         LSL => 0x9ac0_2000,
         LSR => 0x9ac0_2400,
+        ASR => 0x9ac0_2800,
         MUL => 0x9b00_7c00,
         SMULH => 0x9b40_7c00,
         SDIV => 0x9ac0_0c00,
@@ -586,15 +587,15 @@ impl Selector {
     fn checked(&mut self, chk: ChkOp, v: VReg, a: VReg, b: VReg, site: SiteId) {
         self.load(a, X9);
         self.load(b, X10);
-        match chk {
-            ChkOp::Add | ChkOp::Sub => {
+        match (chk, chk.division()) {
+            (ChkOp::Add | ChkOp::Sub, _) => {
                 let as_ = if chk == ChkOp::Add { ADDS } else { SUBS };
                 let overflow = self.stub(site_symbol(site, 0));
                 self.out
                     .extend([op3(as_, reg(X10), X9, X11), jump(BVS, overflow)]);
                 self.store(X11, v);
             }
-            ChkOp::Mul => {
+            (_, None) => {
                 // The product fits when its high word is the sign of its low word
                 let overflow = self.stub(site_symbol(site, 0));
                 self.out.extend([
@@ -613,26 +614,30 @@ impl Selector {
                 ]);
                 self.store(X11, v);
             }
-            ChkOp::Div | ChkOp::Rem => {
+            (_, Some(division)) => {
                 // SDIV returns a value for both cases instead of trapping, so test first
-                let zero = self.stub(site_symbol(site, 0));
-                let overflow = self.stub(site_symbol(site, 1));
-                let ok = self.label();
-                self.out.extend([
-                    op(CBZ, reg(X10), Addr::Label(zero)),
-                    op(CMN, Addr::Imm(1), reg(X10)),
-                    jump(BNE, ok),
-                    mov(Addr::Imm(INT_MIN), reg(X12)),
-                    op(CMP, reg(X12), reg(X9)),
-                    jump(BEQ, overflow),
-                    op(LABEL, Addr::Label(ok), Addr::None),
-                    op3(SDIV, reg(X10), X9, X11),
-                ]);
-                if chk == ChkOp::Div {
-                    self.store(X11, v);
-                } else {
+                if division.zero {
+                    let zero = self.stub(site_symbol(site, 0));
+                    self.out.push(op(CBZ, reg(X10), Addr::Label(zero)));
+                }
+                if division.overflow {
+                    let overflow = self.stub(site_symbol(site, 1));
+                    let ok = self.label();
+                    self.out.extend([
+                        op(CMN, Addr::Imm(1), reg(X10)),
+                        jump(BNE, ok),
+                        mov(Addr::Imm(INT_MIN), reg(X12)),
+                        op(CMP, reg(X12), reg(X9)),
+                        jump(BEQ, overflow),
+                        op(LABEL, Addr::Label(ok), Addr::None),
+                    ]);
+                }
+                self.out.push(op3(SDIV, reg(X10), X9, X11));
+                if division.rem {
                     self.out.push(op3(MSUB, reg(X10), X11, X9));
                     self.store(X9, v);
+                } else {
+                    self.store(X11, v);
                 }
             }
         }
@@ -684,9 +689,12 @@ impl Selector {
                     BinOp::Shl => LSL,
                     BinOp::Shr => LSR,
                     BinOp::UDiv | BinOp::URem => UDIV,
+                    BinOp::SDiv | BinOp::SRem => SDIV,
+                    BinOp::SMulH => SMULH,
+                    BinOp::Sar => ASR,
                 };
                 self.out.push(op3(as_, reg(X10), X9, X11));
-                if *bin == BinOp::URem {
+                if matches!(bin, BinOp::URem | BinOp::SRem) {
                     self.out.push(op3(MSUB, reg(X10), X11, X9));
                     self.store(X9, *v);
                 } else {

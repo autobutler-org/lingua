@@ -116,9 +116,9 @@
                 (result text (nominal "NameError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "name#58"))
+                  (variant "Ok" (bind "name"))
                   (expr
-                    (concat (text "ok " : text) (local "name#58" : text) : text)))
+                    (concat (text "ok " : text) (local "name" : text) : text)))
                 (arm
                   (variant "Err" (bind "problem#59"))
                   (expr

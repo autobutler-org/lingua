@@ -77,7 +77,7 @@ pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
 }
 
 /// Lowers a checked program to LIR for `profile`: [`Profile::Release`] puts compound literals
-/// of immediates in rodata and runs [`opt::optimize`].
+/// of immediates in rodata, picks lowerings that allocate less, and runs [`opt::optimize`].
 ///
 /// # Errors
 /// An internal lowering error.
@@ -146,7 +146,8 @@ pub fn view_with(
                 Arch::Amd64 => amd64::dump,
                 Arch::Arm64 => arm64::dump,
                 Arch::Wasm32 => {
-                    return wasm::dump(&lower_with(program, profile)?).map_err(Error::Internal);
+                    return wasm::dump(&lower_with(program, profile)?, profile)
+                        .map_err(Error::Internal);
                 }
             };
             Ok(select_with(program, profile, arch)?
@@ -208,7 +209,7 @@ fn build_with(
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     if target == Target::Wasm32 {
-        return wasm::link(&lower_with(program, profile)?).map_err(Error::Internal);
+        return wasm::link(&lower_with(program, profile)?, profile).map_err(Error::Internal);
     }
     let Objects {
         functions,
@@ -273,7 +274,7 @@ fn objects(
                 .functions
                 .iter()
                 .chain([&program.entry])
-                .chain(&runtime::functions())
+                .chain(&runtime::functions(profile))
                 .map(&encode),
         )
         .chain(
@@ -297,11 +298,12 @@ fn objects(
     let mut objects = Objects {
         functions,
         rodata,
-        bss: runtime::bss(),
+        bss: runtime::bss(profile),
         imports,
     };
     if profile == Profile::Release {
         objects.trim();
+        runtime::count_data(&mut objects.rodata, &mut objects.bss);
     }
     Ok(objects)
 }
@@ -395,18 +397,28 @@ mod tests {
                 ]
             );
             let rodata: Vec<&str> = release.rodata.iter().map(|b| b.name.as_str()).collect();
-            assert_eq!(rodata, ["str.0", "site.0", "rt.newline", runtime::OOM]);
+            assert_eq!(
+                rodata,
+                [
+                    "str.0.count",
+                    "str.0",
+                    "site.0",
+                    "rt.newline.count",
+                    "rt.newline",
+                    runtime::OOM
+                ]
+            );
             assert_eq!(release.bss, ["rt.stack_limit", "rt.argp"]);
             assert_eq!(release.imports, imports);
 
             let debug = objects(Profile::Debug).unwrap();
-            let runtime = runtime::functions();
+            let runtime = runtime::functions(Profile::Debug);
             assert!(
                 runtime
                     .iter()
                     .all(|f| debug.functions.iter().any(|d| d.name == f.name))
             );
-            assert_eq!(debug.bss, runtime::bss());
+            assert_eq!(debug.bss, runtime::bss(Profile::Debug));
         }
     }
 

@@ -1,11 +1,15 @@
 //! The bytecode machine: one value stack holding every frame's slots and operands, and one
 //! frame stack, so Lingua recursion uses no Rust stack. `compile.rs` is the instruction set.
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::compile::{Code, NONE, Op, Pat};
-use super::{Ast, At, DEPTH, Eval, FUEL, File, Functions, HEAP, Items, Stop, Value, internal};
+use super::profile::Profile;
+use super::{
+    Ast, At, Charge, DEPTH, Eval, FUEL, File, Functions, HEAP, Items, Stop, Text, Value, internal,
+};
 use crate::ast::{QuoteBody, Span};
 use crate::tir::{
     CmpOp, Symbol, SymbolId, SymbolKind, TirExpr, TirFn, TirModule, TirStmt, Type, prelude,
@@ -24,8 +28,11 @@ pub(super) struct Machine<'a> {
     pub root: Option<&'a crate::check::Loaded>,
     pub files: Vec<File<'a>>,
     code: Code<'a>,
-    fuel: u64,
-    heap: usize,
+    pub fuel: u64,
+    /// Live bytes. Each run has its own counter, which its values' [`Charge`]s share.
+    live: Rc<Cell<usize>>,
+    /// What each function used, when traced.
+    profile: Option<Profile>,
     /// Each running frame's slots, then its operands.
     stack: Vec<Value>,
     /// The callers of the running frame.
@@ -58,7 +65,7 @@ fn int(v: &Value) -> Eval<i64> {
     }
 }
 
-fn text(v: &Value) -> Eval<Rc<str>> {
+fn text(v: &Value) -> Eval<Text> {
     match v {
         Value::Text(t) => Ok(t.clone()),
         v => Err(expected("text", v)),
@@ -98,7 +105,8 @@ impl<'a> Machine<'a> {
             files,
             code: Code::new(functions),
             fuel: FUEL,
-            heap: 0,
+            live: Rc::default(),
+            profile: None,
             stack: Vec::new(),
             frames: Vec::new(),
             script: VecDeque::new(),
@@ -114,9 +122,31 @@ impl<'a> Machine<'a> {
     /// A fresh budget for the next roots.
     pub fn reset(&mut self, fuel: u64) {
         self.fuel = fuel;
-        self.heap = 0;
+        self.live = Rc::default();
+        self.profile = None;
         self.script.clear();
         self.logs.clear();
+    }
+
+    /// Counts what each function uses from here to the next `reset`, when `on`.
+    pub fn trace(&mut self, on: bool) {
+        self.profile = on.then(|| Profile::new(self.fuel));
+    }
+
+    /// The counts since `trace`, as text; empty when not traced.
+    pub fn trace_table(&mut self) -> String {
+        let Some(profile) = &mut self.profile else {
+            return String::new();
+        };
+        // The function a fault stopped is still running
+        profile.settle(self.fuel);
+        let ids: Vec<SymbolId> = self.code.fns.iter().map(|f| f.f.id).collect();
+        profile.table(self.symbols, &ids)
+    }
+
+    /// The bytes this run's live values hold.
+    pub fn live(&self) -> usize {
+        self.live.get()
     }
 
     /// Runs `stmts` in module `m`, then returns the value of `value`, or `nothing`; or what
@@ -137,6 +167,10 @@ impl<'a> Machine<'a> {
         let i = self.code.function(id).ok_or(Stop::Missing(id))?;
         let (module, entry, locals) = self.enter(i);
         self.start(module, args, locals);
+        let live = self.live();
+        if let Some(profile) = &mut self.profile {
+            profile.enter(i, false, live);
+        }
         self.run(entry, 0)
     }
 
@@ -185,32 +219,44 @@ impl<'a> Machine<'a> {
         self.fault("L042", span.unwrap_or(super::NOWHERE))
     }
 
+    // Counts `bytes` as live for the rest of the run. A block's go through `charge`.
     fn alloc(&mut self, span: Span, bytes: usize) -> Eval<()> {
-        self.heap = self.heap.saturating_add(bytes);
-        if self.heap > HEAP {
+        let live = self.live().saturating_add(bytes);
+        self.live.set(live);
+        if let Some(profile) = &mut self.profile {
+            profile.alloc(bytes, live);
+        }
+        if live > HEAP {
             return Err(Stop::Heap(self.at(span)));
         }
         Ok(())
     }
 
+    // Counts `bytes` as live until the charge drops
+    fn charge(&mut self, span: Span, bytes: usize) -> Eval<Option<Charge>> {
+        self.alloc(span, bytes)?;
+        Ok(Some(Charge {
+            bytes,
+            live: self.live.clone(),
+        }))
+    }
+
     fn text(&mut self, span: Span, text: String) -> Eval<Value> {
-        self.alloc(span, 8 + text.len().next_multiple_of(8))?;
-        Ok(Value::Text(text.into()))
+        let charge = self.charge(span, 8 + text.len().next_multiple_of(8))?;
+        Ok(Value::Text(Text::new(text, charge)))
     }
 
     fn list(&mut self, span: Span, items: Vec<Value>) -> Eval<Value> {
-        self.alloc(span, 8 + 8 * items.len())?;
-        Ok(Value::List(items.into_iter().collect()))
+        let charge = self.charge(span, 8 + 8 * items.len())?;
+        Ok(Value::List(Items::new(items, charge)))
     }
 
     fn variant(&mut self, span: Span, id: SymbolId, payload: Option<Value>) -> Eval<Value> {
-        if payload.is_some() {
-            self.alloc(span, 16)?;
-        }
-        Ok(Value::Variant(
-            id,
-            payload.map(|p| std::iter::once(p).collect()),
-        ))
+        let payload = match payload {
+            Some(p) => Some(Items::new(vec![p], self.charge(span, 16)?)),
+            None => None,
+        };
+        Ok(Value::Variant(id, payload))
     }
 
     fn fault(&self, code: &'static str, span: Span) -> Stop {
@@ -261,7 +307,10 @@ impl<'a> Machine<'a> {
             let value = match op {
                 Op::Fuel { n, start, last } => {
                     if self.fuel < u64::from(n) {
-                        return Err(self.starved(start));
+                        let stop = self.starved(start);
+                        // The steps before the one there is no fuel for did run
+                        self.fuel = 0;
+                        return Err(stop);
                     }
                     self.fuel -= u64::from(n);
                     if last != NONE {
@@ -381,6 +430,10 @@ impl<'a> Machine<'a> {
                     base = self.stack.len() - args;
                     pc = entry;
                     self.stack.resize(base + locals, Value::Nothing);
+                    if let Some(profile) = &mut self.profile {
+                        profile.settle(self.fuel);
+                        profile.enter(i, false, self.live.get());
+                    }
                     continue;
                 }
                 Op::TailCall(i) => {
@@ -388,17 +441,27 @@ impl<'a> Machine<'a> {
                     let args = self.code.fns[i as usize].f.params.len();
                     // The arguments are all evaluated: drop the frame under them
                     let start = self.stack.len() - args;
-                    for i in 0..args {
-                        self.stack.swap(base + i, start + i);
+                    for arg in 0..args {
+                        self.stack.swap(base + arg, start + arg);
                     }
                     self.stack.truncate(base + args);
                     self.stack.resize(base + locals, Value::Nothing);
                     (self.module, pc) = (module, entry);
+                    if let Some(profile) = &mut self.profile {
+                        profile.settle(self.fuel);
+                        profile.leave();
+                        profile.enter(i, true, self.live.get());
+                    }
                     continue;
                 }
                 Op::Return => {
                     let value = self.pop();
                     self.stack.truncate(base);
+                    if let Some(profile) = &mut self.profile {
+                        profile.settle(self.fuel);
+                        profile.leave();
+                        profile.observe(self.live.get());
+                    }
                     let Some(frame) = self.frames.pop() else {
                         return Ok(value);
                     };
@@ -427,9 +490,9 @@ impl<'a> Machine<'a> {
                 self.list(span, items)?
             }
             Op::Record(id, n) => {
-                self.alloc(span, 8 * n as usize)?;
-                let at = self.top(n);
-                Value::Record(id, self.stack.drain(at..).collect())
+                let charge = self.charge(span, 8 * n as usize)?;
+                let fields = self.stack.split_off(self.top(n));
+                Value::Record(id, Items::new(fields, charge))
             }
             Op::Variant(id, has_payload) => {
                 let payload = has_payload.then(|| self.pop());
@@ -490,7 +553,7 @@ impl<'a> Machine<'a> {
                 let message = text(&self.pop())?;
                 if self.stream_logs {
                     // `eprintln!` takes the lock per line, and stderr is unbuffered
-                    eprintln!("{message}");
+                    eprintln!("{}", &*message);
                 } else {
                     self.logs.push(message.to_string());
                 }
@@ -508,6 +571,8 @@ impl<'a> Machine<'a> {
                     let v = self.pop();
                     return Err(internal(&format!("`unquote` of {v:?} in a type")));
                 };
+                // ponytail: a type counts to the end of the run, not until it drops; give
+                // `Value::TypeExpr` a `Charge` if a comptime loop over types trips `L047`
                 self.alloc(span, 16 * type_size(ty).0)?;
                 return Ok(None);
             }
@@ -608,8 +673,8 @@ impl<'a> Machine<'a> {
                     .into_iter()
                     .map(|(name, sql_type)| {
                         let fields = [self.text(span, name)?, self.text(span, sql_type)?];
-                        self.alloc(span, 16)?;
-                        Ok(Value::Record(prelude::COLUMN, fields.into_iter().collect()))
+                        let fields = Items::new(fields.into(), self.charge(span, 16)?);
+                        Ok(Value::Record(prelude::COLUMN, fields))
                     })
                     .collect::<Eval<Vec<_>>>()?;
                 let columns = self.list(span, columns)?;

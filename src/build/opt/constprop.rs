@@ -140,7 +140,7 @@ pub fn run(function: &mut LirFn) {
 }
 
 // Whether each register has exactly one definition; entry defines the parameters
-fn single_definitions(function: &mut LirFn) -> Vec<bool> {
+pub fn single_definitions(function: &mut LirFn) -> Vec<bool> {
     let mut count: Vec<u32> = (0..function.vregs)
         .map(|v| u32::from(v < function.params))
         .collect();
@@ -164,14 +164,14 @@ fn fold(inst: &Inst, facts: &Facts) -> Option<Folded> {
                     BinOp::Add => ChkOp::Add,
                     BinOp::Sub => ChkOp::Sub,
                     BinOp::Mul => ChkOp::Mul,
-                    BinOp::UDiv => ChkOp::Div,
+                    BinOp::UDiv | BinOp::SDiv => ChkOp::Div,
                     _ => return None,
                 };
                 identity(op, v, (a, b), constants)?
             }
         },
         Inst::Chk(op, v, a, b, site) => {
-            let divides = matches!(op, ChkOp::Div | ChkOp::Rem);
+            let divides = op.division().is_some();
             match (constant(a), constant(b)) {
                 // Report 0 of a division is `L076`, report 1 `L040`
                 (_, Some(0)) if divides => return Some(Folded::Raise(site, 0)),
@@ -213,12 +213,12 @@ fn chk(op: ChkOp, a: i64, b: i64) -> Option<i64> {
         ChkOp::Add => a.checked_add(b),
         ChkOp::Sub => a.checked_sub(b),
         ChkOp::Mul => a.checked_mul(b),
-        ChkOp::Div => a.checked_div(b),
-        ChkOp::Rem => a.checked_rem(b),
+        ChkOp::Div | ChkOp::DivZero | ChkOp::DivOver => a.checked_div(b),
+        ChkOp::Rem | ChkOp::RemZero | ChkOp::RemOver => a.checked_rem(b),
     }
 }
 
-// `None` for a zero divisor, which stays as it is
+// `None` for a division with no result, which stays as it is
 fn bin(op: BinOp, a: i64, b: i64) -> Option<i64> {
     let (x, y) = (a.cast_unsigned(), b.cast_unsigned());
     Some(match op {
@@ -231,6 +231,10 @@ fn bin(op: BinOp, a: i64, b: i64) -> Option<i64> {
         BinOp::Shr => (x >> (y & 63)).cast_signed(),
         BinOp::UDiv => x.checked_div(y)?.cast_signed(),
         BinOp::URem => x.checked_rem(y)?.cast_signed(),
+        BinOp::SDiv => a.checked_div(b)?,
+        BinOp::SRem => a.checked_rem(b)?,
+        BinOp::SMulH => i64::try_from((i128::from(a) * i128::from(b)) >> 64).ok()?,
+        BinOp::Sar => a >> (b & 63),
     })
 }
 

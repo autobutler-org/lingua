@@ -3,10 +3,10 @@
 // ponytail: test-only LIR evaluator; drop it if end-to-end tests come to cover every routine
 // on every CI target.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, LirProgram, RoData, Term, site_symbol};
-use super::runtime;
+use super::{Profile, runtime};
 
 const NULL_PAGE: usize = 0x1000;
 
@@ -32,16 +32,27 @@ pub struct Machine<'a> {
     pub short_writes: Option<usize>,
     writes: usize,
     pub mmap_fails: bool,
+    /// Calls of `rt.alloc` so far.
+    pub allocs: usize,
     /// Calls deeper than this fail the callee's stack check, if it has one.
     pub max_depth: usize,
     depth: usize,
+    /// The blocks `rt.alloc` returned that `rt.free` has not taken back. `Release` only.
+    pub live: HashSet<u64>,
+    counted: bool,
+    /// Calls of `rt.sys_mmap`, the bytes now mapped, and the most mapped at once.
+    pub maps: usize,
+    pub mapped: usize,
+    pub peak: usize,
+    /// Unmapped runs by size, for `rt.sys_mmap` to reuse.
+    unmapped: HashMap<usize, Vec<u64>>,
 }
 
 impl<'a> Machine<'a> {
-    /// A machine holding `functions` (user and runtime) and `rodata`, plus the runtime's
-    /// rodata, `rt.os`/`rt.arch`, and `.bss`.
+    /// A machine holding `functions` (user, and the runtime's for `profile`) and `rodata`, plus
+    /// the runtime's rodata, `rt.os`/`rt.arch`, and `.bss`.
     #[must_use]
-    pub fn new(functions: &'a [LirFn], rodata: &[RoData]) -> Machine<'a> {
+    pub fn new(functions: &'a [LirFn], rodata: &[RoData], profile: Profile) -> Machine<'a> {
         let mut machine = Machine {
             functions: functions.iter().map(|f| (f.name.as_str(), f)).collect(),
             symbols: HashMap::new(),
@@ -51,18 +62,35 @@ impl<'a> Machine<'a> {
             short_writes: None,
             writes: 0,
             mmap_fails: false,
+            allocs: 0,
             max_depth: 1000,
             depth: 0,
+            live: HashSet::new(),
+            counted: profile == Profile::Release,
+            maps: 0,
+            mapped: 0,
+            peak: 0,
+            unmapped: HashMap::new(),
         };
         let target = [
             super::lir::text_block("rt.os", "linux"),
             super::lir::text_block("rt.arch", "x86_64"),
         ];
-        for block in rodata.iter().chain(&runtime::rodata()).chain(&target) {
-            let at = machine.place(&block.bytes);
-            machine.symbols.insert(block.name.clone(), at);
+        let mut rodata: Vec<RoData> = rodata
+            .iter()
+            .cloned()
+            .chain(runtime::rodata())
+            .chain(target)
+            .collect();
+        let mut bss = runtime::bss(profile);
+        if machine.counted {
+            runtime::count_data(&mut rodata, &mut bss);
         }
-        for name in runtime::bss() {
+        for block in rodata {
+            let at = machine.place(&block.bytes);
+            machine.symbols.insert(block.name, at);
+        }
+        for name in bss {
             let at = machine.place(&[0; 8]);
             machine.symbols.insert(name, at);
         }
@@ -112,11 +140,17 @@ impl<'a> Machine<'a> {
         self.mem[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// A fresh Text block holding `text`.
+    // `bytes` as an immortal block
+    fn place_block(&mut self, bytes: &[u8]) -> u64 {
+        self.place(&runtime::IMMORTAL.to_le_bytes());
+        self.place(bytes)
+    }
+
+    /// A fresh immortal Text block holding `text`.
     pub fn text(&mut self, text: &[u8]) -> u64 {
         let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
         bytes.extend(text);
-        self.place(&bytes)
+        self.place_block(&bytes)
     }
 
     /// The bytes of the Text block at `addr`.
@@ -127,13 +161,13 @@ impl<'a> Machine<'a> {
         self.mem[at..at + len].to_vec()
     }
 
-    /// A fresh list of `words`.
+    /// A fresh immortal list of `words`.
     pub fn list(&mut self, words: &[u64]) -> u64 {
         let bytes: Vec<u8> = std::iter::once(words.len() as u64)
             .chain(words.iter().copied())
             .flat_map(u64::to_le_bytes)
             .collect();
-        self.place(&bytes)
+        self.place_block(&bytes)
     }
 
     /// The words of the list at `addr`.
@@ -175,9 +209,22 @@ impl<'a> Machine<'a> {
             "rt.sys_exit" => return Err(Stop::Exit(args[0].cast_signed())),
             "rt.sys_mmap" if self.mmap_fails => 0,
             "rt.sys_mmap" => {
+                let size = usize::try_from(args[0]).unwrap();
+                self.maps += 1;
+                self.mapped += size;
+                self.peak = self.peak.max(self.mapped);
+                if let Some(at) = self.unmapped.get_mut(&size).and_then(Vec::pop) {
+                    return Ok(at);
+                }
                 let at = self.mem.len().next_multiple_of(0x1000);
-                self.mem.resize(at + usize::try_from(args[0]).unwrap(), 0);
+                self.mem.resize(at + size, 0);
                 at as u64
+            }
+            "rt.sys_munmap" => {
+                let size = usize::try_from(args[1]).unwrap();
+                self.mapped -= size;
+                self.unmapped.entry(size).or_default().push(args[0]);
+                0
             }
             "rt.sys_clock" => {
                 self.store(args[0], 1_700_000_000);
@@ -194,6 +241,15 @@ impl<'a> Machine<'a> {
         })
     }
 
+    // Holds `rt.free` to one call per live block, and overwrites the block, so that a later
+    // read through a stale pointer is a bad access
+    fn check_free(&mut self, ptr: u64) {
+        assert!(self.live.remove(&ptr), "free of dead block {ptr:#x}");
+        let size = usize::try_from(self.load(ptr - 16)).unwrap() - 16;
+        let at = self.index(ptr, size);
+        self.mem[at..at + size].fill(0xdb);
+    }
+
     /// Calls `name` with `args` under the Lingua ABI.
     ///
     /// # Errors
@@ -201,6 +257,7 @@ impl<'a> Machine<'a> {
     pub fn call(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         // A tail call replaces the frame: the callee runs at the same depth, after its check
         let (mut name, mut args) = (name, args.to_vec());
+        self.allocs += usize::from(name == "rt.alloc");
         loop {
             let Some(&function) = self.functions.get(name) else {
                 return self.shim(name, &args);
@@ -209,11 +266,20 @@ impl<'a> Machine<'a> {
             if let (Some(site), true) = (function.stack_site, self.depth >= self.max_depth) {
                 return Err(self.raise(&site_symbol(site, 0)));
             }
+            if self.counted && name == "rt.free" {
+                self.check_free(args[0]);
+            }
+            let allocates = self.counted && name == "rt.alloc";
             self.depth += 1;
             let result = self.run(function, &args);
             self.depth -= 1;
             match result? {
-                Exit::Ret(value) => return Ok(value),
+                Exit::Ret(value) => {
+                    if allocates {
+                        assert!(self.live.insert(value), "live block {value:#x} given out");
+                    }
+                    return Ok(value);
+                }
                 Exit::Tail(callee, callee_args) => (name, args) = (callee, callee_args),
             }
         }
@@ -264,6 +330,21 @@ impl<'a> Machine<'a> {
                             BinOp::Shr => a >> (b & 63),
                             BinOp::UDiv => a / b,
                             BinOp::URem => a % b,
+                            // Panics where a dropped check would have fired
+                            BinOp::SDiv => {
+                                let (a, b) = (a.cast_signed(), b.cast_signed());
+                                a.checked_div(b).unwrap().cast_unsigned()
+                            }
+                            BinOp::SRem => {
+                                let (a, b) = (a.cast_signed(), b.cast_signed());
+                                a.checked_rem(b).unwrap().cast_unsigned()
+                            }
+                            BinOp::SMulH => {
+                                let product =
+                                    i128::from(a.cast_signed()) * i128::from(b.cast_signed());
+                                i64::try_from(product >> 64).unwrap().cast_unsigned()
+                            }
+                            BinOp::Sar => (a.cast_signed() >> (b & 63)).cast_unsigned(),
                         };
                     }
                     Inst::Chk(op, d, a, b, site) => {
@@ -272,10 +353,18 @@ impl<'a> Machine<'a> {
                             ChkOp::Add => a.checked_add(b).ok_or(0),
                             ChkOp::Sub => a.checked_sub(b).ok_or(0),
                             ChkOp::Mul => a.checked_mul(b).ok_or(0),
-                            ChkOp::Div | ChkOp::Rem if b == 0 => Err(0),
-                            ChkOp::Div => a.checked_div(b).ok_or(1),
-                            ChkOp::Rem => a.checked_rem(b).ok_or(1),
+                            _ if b == 0 => Err(0),
+                            ChkOp::Div | ChkOp::DivZero | ChkOp::DivOver => {
+                                a.checked_div(b).ok_or(1)
+                            }
+                            ChkOp::Rem | ChkOp::RemZero | ChkOp::RemOver => {
+                                a.checked_rem(b).ok_or(1)
+                            }
                         };
+                        if let (Some(division), Err(index)) = (op.division(), result) {
+                            let made = [division.zero, division.overflow][index];
+                            assert!(made, "a dropped check fires: {a} {op:?} {b}");
+                        }
                         match result {
                             Ok(n) => v[*d as usize] = n.cast_unsigned(),
                             Err(index) => return Err(self.raise(&site_symbol(*site, index))),
@@ -337,29 +426,44 @@ impl<'a> Machine<'a> {
     }
 }
 
-/// Runs a lowered program from `rt.entry` with `argv`: the exit code (0 when `main`
-/// returns) and stderr.
+/// What a program did, and what it did to the heap.
+pub struct Run {
+    /// stdout, stderr, and the exit code.
+    pub output: (Vec<u8>, Vec<u8>, i64),
+    /// Blocks never freed, calls of `rt.sys_mmap`, and the most bytes mapped at once.
+    pub live: usize,
+    pub maps: usize,
+    pub peak: usize,
+}
+
+/// Runs a lowered [`Profile::Debug`] program from `rt.entry` with `argv`: the exit code (0 when
+/// `main` returns) and stderr.
 #[must_use]
 pub fn run_program(program: &LirProgram, argv: &[&[u8]]) -> (i64, String) {
-    let (_, stderr, code) = run_full(program, argv, 1000);
+    let (_, stderr, code) = run_full(program, Profile::Debug, argv, 1000).output;
     (code, String::from_utf8_lossy(&stderr).into_owned())
 }
 
-/// As [`run_program`], with calls up to `max_depth` deep: stdout, stderr, and the exit code.
+/// Runs a program lowered for `profile` with calls up to `max_depth` deep.
 #[must_use]
-pub fn run_full(program: &LirProgram, argv: &[&[u8]], max_depth: usize) -> (Vec<u8>, Vec<u8>, i64) {
+pub fn run_full(program: &LirProgram, profile: Profile, argv: &[&[u8]], max_depth: usize) -> Run {
     let owned: Vec<LirFn> = program
         .functions
         .iter()
         .chain([&program.entry])
         .cloned()
-        .chain(runtime::functions())
+        .chain(runtime::functions(profile))
         .collect();
-    let mut machine = Machine::new(&owned, &program.rodata);
+    let mut machine = Machine::new(&owned, &program.rodata, profile);
     machine.max_depth = max_depth;
     machine.set_argv(argv);
     let Err(Stop::Exit(code)) = machine.call("rt.entry", &[]) else {
         panic!("rt.entry returned instead of exiting");
     };
-    (machine.stdout, machine.stderr, code)
+    Run {
+        output: (machine.stdout, machine.stderr, code),
+        live: machine.live.len(),
+        maps: machine.maps,
+        peak: machine.peak,
+    }
 }

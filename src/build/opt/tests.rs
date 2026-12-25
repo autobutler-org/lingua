@@ -9,8 +9,8 @@ use crate::build::lir::{
     BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site, Term,
     dump, site_symbol, text_block,
 };
-use crate::build::lir_eval::run_full;
-use crate::build::{Profile, check, lower_with};
+use crate::build::lir_eval::{Machine, run_full};
+use crate::build::{Profile, check, lower_with, runtime};
 use crate::check::Options;
 
 // Deep enough for `deep_recursion`'s `depth(1000)`; its `depth(100000000)` still overflows
@@ -65,14 +65,20 @@ fn eval(source: &Path) -> Result<(Run, Run), String> {
         lower_with(&program, profile).map_err(|err| format!("{profile:?} lower: {err:?}"))
     });
     let (debug, release) = (debug?, release?);
-    Ok(std::thread::scope(|scope| {
-        let [debug, release] = [&debug, &release].map(|lowered| {
-            spawn(scope, move || {
-                run_full(lowered, &[b"./lingua-out"], MAX_DEPTH)
-            })
-        });
-        (debug.join().unwrap(), release.join().unwrap())
-    }))
+    std::thread::scope(|scope| {
+        let [debug, release] =
+            [(&debug, Profile::Debug), (&release, Profile::Release)].map(|(lowered, profile)| {
+                spawn(scope, move || {
+                    run_full(lowered, profile, &[b"./lingua-out"], MAX_DEPTH)
+                })
+            });
+        let (debug, release) = (debug.join().unwrap(), release.join().unwrap());
+        // Only a fault or an exception leaves references behind
+        if release.output.2 == 0 && release.live > 0 {
+            return Err(format!("release leaks {} blocks", release.live));
+        }
+        Ok((debug.output, release.output))
+    })
 }
 
 fn show((stdout, stderr, exit): &Run) -> String {
@@ -171,7 +177,7 @@ fn release_binaries_behave_as_debug_binaries() {
 
 // The dump of `function` after `simplify`
 fn simplified(mut function: LirFn) -> String {
-    super::simplify(&mut function);
+    super::simplify(&mut function, &super::sroa::words(&[]));
     dump(&[function], &[])
 }
 
@@ -194,7 +200,8 @@ fn cfg_threads_merges_and_prunes_but_keeps_loops() {
             block(vec![], Term::Ret(None)),
         ],
         stack_site: None,
-        returns_scalar: false,
+        heap: std::collections::BTreeMap::new(),
+        param_ranges: vec![],
     };
     super::cfg::run(&mut function);
     let [entry, head, body, stuck] = function.blocks.as_slice() else {
@@ -347,6 +354,7 @@ fn identities_drop_the_arithmetic_and_the_check() {
 }
 
 // Every op on constants, boundary values included, against the evaluator
+#[allow(clippy::too_many_lines)]
 #[test]
 fn folding_agrees_with_the_evaluator() {
     let values = [i64::MIN, i64::MIN + 1, -64, -1, 0, 1, 2, 63, 64, i64::MAX];
@@ -398,8 +406,14 @@ fn folding_agrees_with_the_evaluator() {
                 BinOp::Shr,
                 BinOp::UDiv,
                 BinOp::URem,
+                BinOp::SDiv,
+                BinOp::SRem,
+                BinOp::SMulH,
+                BinOp::Sar,
             ] {
-                if y != 0 || !matches!(op, BinOp::UDiv | BinOp::URem) {
+                let divides = matches!(op, BinOp::UDiv | BinOp::URem | BinOp::SDiv | BinOp::SRem);
+                let signed = matches!(op, BinOp::SDiv | BinOp::SRem);
+                if !(divides && y == 0 || signed && (x, y) == (i64::MIN, -1)) {
                     add(&|b| {
                         let (x, y) = (b.konst(x), b.konst(y));
                         b.bin(op, x, y)
@@ -425,12 +439,15 @@ fn folding_agrees_with_the_evaluator() {
                         text: text.to_owned(),
                     })
                     .into(),
+                operands: vec![],
             }],
+            shapes: vec![],
         };
         let before = dump(std::slice::from_ref(&program.entry), &[]);
-        let want = run_full(&program, &[], 10);
+        let want = run_full(&program, Profile::Debug, &[], 10).output;
         super::optimize(&mut program);
-        assert_eq!(run_full(&program, &[], 10), want, "{before}");
+        let got = run_full(&program, Profile::Release, &[], 10).output;
+        assert_eq!(got, want, "{before}");
         assert!(
             !program
                 .entry
@@ -554,7 +571,10 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
         calls("m.tailer", "m.tail"),
     ];
     assert!(super::inline::run(&mut functions));
-    functions.iter_mut().for_each(super::simplify);
+    let words = super::sroa::words(&[]);
+    for function in &mut functions {
+        super::simplify(function, &words);
+    }
     let user = dump(&functions[1..2], &[]);
     assert!(!user.contains("call"), "{user}");
     assert!(user.contains("div.chk v0, v0 @site.5"), "{user}");
@@ -565,8 +585,8 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
     assert!(!super::inline::run(&mut functions));
 }
 
-// Instructions, blocks, and registers of the user functions, without heap watermarks: those
-// add instructions to save memory, and here only the cleanup passes are measured
+// Instructions, blocks, and registers of the user functions, without reference counting: that
+// adds instructions to save memory, and here only the cleanup passes are measured
 fn counts(source: &str, profile: Profile) -> [usize; 3] {
     let program = check(
         &[root().join("tests/e2e").join(source)],
@@ -575,9 +595,6 @@ fn counts(source: &str, profile: Profile) -> [usize; 3] {
     .unwrap();
     let mut lowered = lower_with(&program, Profile::Debug).unwrap();
     if profile == Profile::Release {
-        for function in &mut lowered.functions {
-            function.returns_scalar = false;
-        }
         super::optimize(&mut lowered);
     }
     let functions = lowered.functions;
@@ -589,6 +606,7 @@ fn counts(source: &str, profile: Profile) -> [usize; 3] {
     ]
 }
 
+// Net of the longer code that replaces a constant division
 #[test]
 fn cleanup_shrinks_instructions_blocks_and_registers() {
     for source in ["factorial.lf", "while_collatz.lf", "order_total.lf"] {
@@ -596,9 +614,92 @@ fn cleanup_shrinks_instructions_blocks_and_registers() {
         let release = counts(source, Profile::Release);
         for (debug, release) in debug.into_iter().zip(release) {
             assert!(
-                release * 100 <= debug * 92,
+                release * 100 <= debug * 95,
                 "{source}: {debug} -> {release}"
             );
         }
     }
+}
+
+// What `name` returns for the arguments `setup` places, and how often it calls `rt.alloc`
+fn allocs(
+    source: &str,
+    profile: Profile,
+    name: &str,
+    setup: impl FnOnce(&mut Machine) -> Vec<u64>,
+) -> (u64, usize) {
+    let program = check(&[root().join(source)], &Options::default()).unwrap();
+    let lowered = lower_with(&program, profile).unwrap();
+    let functions: Vec<LirFn> = lowered
+        .functions
+        .iter()
+        .cloned()
+        .chain(runtime::functions(profile))
+        .collect();
+    let mut machine = Machine::new(&functions, &lowered.rodata, profile);
+    let args = setup(&mut machine);
+    let before = machine.allocs;
+    let result = machine.call(name, &args).unwrap();
+    (result, machine.allocs - before)
+}
+
+#[test]
+fn the_collatz_loop_does_not_allocate() {
+    let run = |profile| {
+        let source = "tests/e2e/while_collatz.lf";
+        allocs(source, profile, "while_collatz.main", |_| Vec::new()).1
+    };
+    assert!(run(Profile::Debug) > 100);
+    // The two logs after the loop each make one `int_to_text` and one `text_concat2`
+    assert_eq!(run(Profile::Release), 4);
+}
+
+#[test]
+fn problem008_does_not_allocate() {
+    let source = std::fs::read_to_string(root().join("euler/problem008.lf")).unwrap();
+    let digits: Vec<u64> = source
+        .split_once("= [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .unwrap()
+        .0
+        .split(',')
+        .filter_map(|digit| digit.trim().parse().ok())
+        .collect();
+    assert_eq!(digits.len(), 1000);
+    let run = |profile| {
+        allocs("euler/euler.lf", profile, "problem008.problem008", |m| {
+            vec![m.list(&digits), 13]
+        })
+    };
+    assert_eq!(run(Profile::Debug), (23_514_624_000, 988 * 13));
+    assert_eq!(run(Profile::Release), (23_514_624_000, 0));
+}
+
+// `tests/e2e/<source>` as release LIR
+fn release(source: &str) -> LirProgram {
+    let program = check(
+        &[root().join("tests/e2e").join(source)],
+        &Options::default(),
+    )
+    .unwrap();
+    lower_with(&program, Profile::Release).unwrap()
+}
+
+#[test]
+fn collatz_divides_by_two_without_a_check_or_a_division() {
+    let lowered = release("while_collatz.lf");
+    let text = dump(&lowered.functions, &[]);
+    assert!(!text.contains("div") && !text.contains("rem"), "{text}");
+    for function in &lowered.functions {
+        let asm = crate::build::arch::amd64::dump(&crate::build::arch::amd64::select(function));
+        assert!(!asm.contains("IDIVQ"), "{asm}");
+    }
+}
+
+#[test]
+fn order_total_subtracts_cents_without_a_check() {
+    // `sum - off`, both `Cents`; the sum itself may overflow
+    let code = dump(&release("order_total.lf").functions, &[]);
+    assert!(!code.contains("sub.chk"), "{code}");
+    assert!(code.contains("add.chk"), "{code}");
 }

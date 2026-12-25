@@ -40,9 +40,9 @@ macro_rules! opcodes {
 }
 
 opcodes!(
-    MOVQ, LEAQ, SYSCALL, ADDQ, SUBQ, PUSHQ, POPQ, IMULQ, ANDQ, ORQ, SHLQ, SHRQ, NEGQ, CQO, IDIVQ,
-    DIVQ, CMPQ, TESTQ, SETEQ, SETNE, SETLT, SETLE, SETGT, SETGE, SETCS, MOVBQZX, MOVB, JEQ, JNE,
-    JOS, JCS,
+    MOVQ, LEAQ, SYSCALL, ADDQ, SUBQ, PUSHQ, POPQ, IMULQ, ANDQ, ORQ, SHLQ, SHRQ, SARQ, NEGQ, CQO,
+    IDIVQ, DIVQ, CMPQ, TESTQ, SETEQ, SETNE, SETLT, SETLE, SETGT, SETGE, SETCS, MOVBQZX, MOVB, JEQ,
+    JNE, JOS, JCS,
 );
 
 const REX_W: u8 = 0x48;
@@ -318,18 +318,26 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 // 0F AF /r: IMUL r64 (to), r/m64 (from)
                 bytes.extend([rex_w(*to, *from), 0x0f, 0xaf, modrm(3, *to, *from)]);
             }
-            ((SHLQ | SHRQ, Class::Reg, None, Class::Reg), Addr::Reg(CX), Addr::Reg(to)) => {
-                // D3 /4 or /5: shift r/m64 by CL
-                let digit = if prog.as_ == SHLQ { 4 } else { 5 };
+            ((SHLQ | SHRQ | SARQ, Class::Reg, None, Class::Reg), Addr::Reg(CX), Addr::Reg(to)) => {
+                // D3 /4, /5, or /7: shift r/m64 by CL
+                let digit = match prog.as_ {
+                    SHLQ => 4,
+                    SHRQ => 5,
+                    _ => 7,
+                };
                 bytes.extend([rex_w(0, *to), 0xd3, modrm(3, digit, *to)]);
             }
             ((NEGQ, Class::None, None, Class::Reg), _, Addr::Reg(to)) => {
                 // F7 /3
                 bytes.extend([rex_w(0, *to), 0xf7, modrm(3, 3, *to)]);
             }
-            ((IDIVQ | DIVQ, Class::Reg, None, Class::None), Addr::Reg(from), _) => {
-                // F7 /7 or /6: DX:AX by r/m64
-                let digit = if prog.as_ == IDIVQ { 7 } else { 6 };
+            ((IDIVQ | DIVQ | IMULQ, Class::Reg, None, Class::None), Addr::Reg(from), _) => {
+                // F7 /7 or /6: DX:AX by r/m64; F7 /5: DX:AX = AX * r/m64
+                let digit = match prog.as_ {
+                    IDIVQ => 7,
+                    DIVQ => 6,
+                    _ => 5,
+                };
                 bytes.extend([rex_w(0, *from), 0xf7, modrm(3, digit, *from)]);
             }
             ((CQO, Class::None, None, Class::None), _, _) => bytes.extend([REX_W, 0x99]),
@@ -462,8 +470,8 @@ impl Selector {
     fn checked(&mut self, chk: ChkOp, v: VReg, a: VReg, b: VReg, site: SiteId) {
         self.load(a, AX);
         self.load(b, CX);
-        match chk {
-            ChkOp::Add | ChkOp::Sub | ChkOp::Mul => {
+        match chk.division() {
+            None => {
                 let as_ = match chk {
                     ChkOp::Add => ADDQ,
                     ChkOp::Sub => SUBQ,
@@ -474,25 +482,36 @@ impl Selector {
                     .extend([op(as_, reg(CX), reg(AX)), jump(JOS, overflow)]);
                 self.store(AX, v);
             }
-            ChkOp::Div | ChkOp::Rem => {
-                let zero = self.stub(site_symbol(site, 0));
-                let overflow = self.stub(site_symbol(site, 1));
-                let ok = self.label();
-                self.out.extend([
-                    op(TESTQ, reg(CX), reg(CX)),
-                    jump(JEQ, zero),
-                    op(CMPQ, reg(CX), Addr::Imm(-1)),
-                    jump(JNE, ok),
-                    mov(Addr::Imm(INT_MIN), reg(DX)),
-                    op(CMPQ, reg(AX), reg(DX)),
-                    jump(JEQ, overflow),
-                    op(LABEL, Addr::Label(ok), Addr::None),
-                    op(CQO, Addr::None, Addr::None),
-                    op(IDIVQ, reg(CX), Addr::None),
-                ]);
-                self.store(if chk == ChkOp::Div { AX } else { DX }, v);
+            Some(division) => {
+                if division.zero {
+                    let zero = self.stub(site_symbol(site, 0));
+                    self.out
+                        .extend([op(TESTQ, reg(CX), reg(CX)), jump(JEQ, zero)]);
+                }
+                if division.overflow {
+                    let overflow = self.stub(site_symbol(site, 1));
+                    let ok = self.label();
+                    self.out.extend([
+                        op(CMPQ, reg(CX), Addr::Imm(-1)),
+                        jump(JNE, ok),
+                        mov(Addr::Imm(INT_MIN), reg(DX)),
+                        op(CMPQ, reg(AX), reg(DX)),
+                        jump(JEQ, overflow),
+                        op(LABEL, Addr::Label(ok), Addr::None),
+                    ]);
+                }
+                self.divide(division.rem, v);
             }
         }
+    }
+
+    // `v = AX / CX` or `AX % CX`, signed
+    fn divide(&mut self, rem: bool, v: VReg) {
+        self.out.extend([
+            op(CQO, Addr::None, Addr::None),
+            op(IDIVQ, reg(CX), Addr::None),
+        ]);
+        self.store(if rem { DX } else { AX }, v);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -540,6 +559,13 @@ impl Selector {
                             .extend([mov(Addr::Imm(0), reg(DX)), op(DIVQ, reg(CX), Addr::None)]);
                         if *bin == BinOp::UDiv { AX } else { DX }
                     }
+                    BinOp::SDiv | BinOp::SRem => {
+                        return self.divide(*bin == BinOp::SRem, *v);
+                    }
+                    BinOp::SMulH => {
+                        self.out.push(op(IMULQ, reg(CX), Addr::None));
+                        DX
+                    }
                     _ => {
                         let as_ = match bin {
                             BinOp::Add => ADDQ,
@@ -548,6 +574,7 @@ impl Selector {
                             BinOp::And => ANDQ,
                             BinOp::Or => ORQ,
                             BinOp::Shl => SHLQ,
+                            BinOp::Sar => SARQ,
                             _ => SHRQ,
                         };
                         self.out.push(op(as_, reg(CX), reg(AX)));

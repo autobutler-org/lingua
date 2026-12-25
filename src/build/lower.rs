@@ -2,14 +2,16 @@
 //! runtime residue, plus `rt.entry`, the interned Text blocks, variant singletons, and fault
 //! and exception sites with their reports rendered by `crate::report`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::Profile;
 use super::lir::{
-    BinOp, BlockId, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind, RoData, Site,
-    SiteId, VReg, singleton_block, text_block,
+    BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind,
+    RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
+use super::runtime;
 use crate::ast::Span;
+use crate::check::types;
 use crate::report;
 use crate::tir::{
     self, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind,
@@ -42,6 +44,10 @@ struct Lowerer<'a> {
     widths: HashMap<SymbolId, u32>,
     /// `(caller, callee)` for each tail call of another user function.
     tails: Vec<(SymbolId, SymbolId)>,
+    /// The heap types met so far, `Release` only, and the shape of each; `None` for a type
+    /// whose values are never on the heap.
+    shapes: Vec<Shape>,
+    shape_ids: HashMap<Type, Option<ShapeId>>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -56,7 +62,11 @@ impl<'a> Lowerer<'a> {
         let at = span.map_or_else(String::new, |span| {
             format!("{}:{}:{}", module.path, span.start.line, span.start.column)
         });
-        self.sites.push(Site { at, reports });
+        self.sites.push(Site {
+            at,
+            reports,
+            operands: Vec::new(),
+        });
         SiteId::try_from(self.sites.len() - 1).unwrap_or(SiteId::MAX)
     }
 
@@ -69,6 +79,26 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         self.site(module, Some(span), reports)
+    }
+
+    // The range the type of a value gives it. Lowering trusts the checker: a value of a bounded
+    // type is always in bounds.
+    fn range(&self, ty: &Type) -> Option<(i64, i64)> {
+        types::range(&self.tir.symbols, ty).map(|r| (r.lo, r.hi))
+    }
+
+    // As `fault_site`, for arithmetic on `operands`
+    fn arithmetic_site(
+        &mut self,
+        module: &TirModule,
+        span: Span,
+        codes: &[&'static str],
+        operands: &[&TirExpr],
+    ) -> SiteId {
+        let ranges = operands.iter().map(|e| self.range(&e.ty)).collect();
+        let site = self.fault_site(module, span, codes);
+        self.sites[site as usize].operands = Option::unwrap_or_default(ranges);
+        site
     }
 
     fn intern(&mut self, text: &str) -> String {
@@ -165,12 +195,97 @@ impl<'a> Lowerer<'a> {
         *self.base(ty) == Type::Text
     }
 
-    // The value is the word itself, not a pointer to a block
-    fn is_scalar(&self, ty: &'a Type) -> bool {
-        matches!(
-            self.base(ty),
-            Type::Int | Type::Bool | Type::Nothing | Type::Bound { .. }
-        )
+    // The shape of `ty`'s heap blocks. `None` when its values are immediate words, or are all
+    // singletons in rodata.
+    fn shape(&mut self, ty: &Type) -> Option<ShapeId> {
+        if self.profile == Profile::Debug {
+            return None;
+        }
+        if let Some(id) = self.shape_ids.get(ty) {
+            return *id;
+        }
+        let tir = self.tir;
+        let nominal = match ty {
+            Type::Text | Type::List(_) | Type::Result(..) => None,
+            Type::Nominal(id) => {
+                let symbol = tir.symbols.get(*id as usize)?;
+                let SymbolKind::Type(kind) = &symbol.kind else {
+                    return None;
+                };
+                let id = *id;
+                let has_payload = |s: &Symbol| matches!(&s.kind, SymbolKind::Variant { parent, payload: Some(_), .. } if *parent == id);
+                match kind {
+                    TypeKind::Newtype { base, .. } => return self.shape(base),
+                    TypeKind::Sum if !tir.symbols.iter().any(has_payload) => {
+                        self.shape_ids.insert(ty.clone(), None);
+                        return None;
+                    }
+                    TypeKind::Sum | TypeKind::Product => Some((id, kind)),
+                }
+            }
+            _ => return None,
+        };
+        // Before its children, which may lead back here: a type can be recursive
+        let id = ShapeId::try_from(self.shapes.len()).unwrap_or(ShapeId::MAX);
+        self.shapes.push(Shape {
+            name: self.type_name(ty),
+            children: Children::Fields(Vec::new()),
+        });
+        self.shape_ids.insert(ty.clone(), Some(id));
+        let children = match (ty, nominal) {
+            (Type::List(elem), _) => match self.shape(elem) {
+                Some(elem) => Children::Elems(elem),
+                None => Children::Fields(Vec::new()),
+            },
+            (Type::Result(ok, err), _) => Children::Payload(
+                [(0, self.shape(ok)), (1, self.shape(err))]
+                    .into_iter()
+                    .filter_map(|(tag, shape)| Some((tag, shape?)))
+                    .collect(),
+            ),
+            (_, Some((of, TypeKind::Sum))) => Children::Payload(
+                tir.symbols
+                    .iter()
+                    .filter_map(|symbol| match &symbol.kind {
+                        SymbolKind::Variant {
+                            parent,
+                            tag,
+                            payload: Some(payload),
+                        } if *parent == of => Some((*tag, self.shape(payload)?)),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            (_, Some((of, _))) => Children::Fields(
+                tir.symbols
+                    .iter()
+                    .filter_map(|symbol| match symbol.kind {
+                        SymbolKind::Field { parent, index } if parent == of => {
+                            Some((bytes_offset(index as usize).ok()?, self.shape(&symbol.ty)?))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => Children::Fields(Vec::new()),
+        };
+        self.shapes[id as usize].children = children;
+        Some(id)
+    }
+
+    fn type_name(&self, ty: &Type) -> String {
+        match ty {
+            Type::Nominal(id) => self.tir.symbols.get(*id as usize).map_or_else(
+                || format!("type.{id}"),
+                |symbol| format!("{}.{}", symbol.module, symbol.name),
+            ),
+            Type::List(elem) => format!("List<{}>", self.type_name(elem)),
+            Type::Result(ok, err) => {
+                format!("Result<{}, {}>", self.type_name(ok), self.type_name(err))
+            }
+            Type::Bound { lo, hi } => format!("Int[{lo}..{hi}]"),
+            ty => format!("{ty:?}"),
+        }
     }
 
     fn width(&self, id: SymbolId) -> Lowered<u32> {
@@ -189,6 +304,8 @@ struct FnLowerer<'a, 'p> {
     locals: HashMap<SymbolId, VReg>,
     /// The function being lowered, for tail calls.
     id: SymbolId,
+    /// `LirFn.heap`.
+    heap: BTreeMap<VReg, ShapeId>,
 }
 
 fn bytes_offset(i: usize) -> Lowered<i32> {
@@ -204,9 +321,56 @@ impl<'a> FnLowerer<'a, '_> {
     }
 
     fn bind(&mut self, id: SymbolId, value: VReg) {
+        let v = self.copy(value);
+        self.locals.insert(id, v);
+    }
+
+    // A new register holding `value`
+    fn copy(&mut self, value: VReg) -> VReg {
         let v = self.b.fresh();
         self.b.mov(v, value);
-        self.locals.insert(id, v);
+        self.track_shape(v, self.heap.get(&value).copied());
+        v
+    }
+
+    fn track(&mut self, v: VReg, ty: &Type) {
+        let shape = self.program.shape(ty);
+        self.track_shape(v, shape);
+    }
+
+    fn track_shape(&mut self, v: VReg, shape: Option<ShapeId>) {
+        if let Some(shape) = shape {
+            self.heap.insert(v, shape);
+        }
+    }
+
+    fn children(&self, v: VReg) -> Option<&Children> {
+        let shape = self.heap.get(&v)?;
+        Some(&self.program.shapes[*shape as usize].children)
+    }
+
+    // The payload of the variant `tag` in `value`
+    fn payload(&mut self, value: VReg, tag: i64) -> VReg {
+        let shape = match self.children(value) {
+            Some(Children::Payload(variants)) => variants
+                .iter()
+                .find_map(|&(of, shape)| (i64::from(of) == tag).then_some(shape)),
+            _ => None,
+        };
+        let payload = self.b.load(value, 8);
+        self.track_shape(payload, shape);
+        payload
+    }
+
+    // The element at `off(at)`, which is in `list`
+    fn item(&mut self, list: VReg, at: VReg, off: i32) -> VReg {
+        let shape = match self.children(list) {
+            Some(Children::Elems(shape)) => Some(*shape),
+            _ => None,
+        };
+        let item = self.b.load(at, off);
+        self.track_shape(item, shape);
+        item
     }
 
     fn alloc_words(&mut self, words: usize) -> Lowered<VReg> {
@@ -228,19 +392,37 @@ impl<'a> FnLowerer<'a, '_> {
         Ok(p)
     }
 
+    // `list.elems[index]`, for an index already known to be in bounds
+    fn elem(&mut self, list: VReg, index: VReg) -> VReg {
+        let three = self.b.konst(3);
+        let off = self.b.bin(BinOp::Shl, index, three);
+        let at = self.b.bin(BinOp::Add, list, off);
+        self.item(list, at, 8)
+    }
+
     fn exprs(&mut self, exprs: &'a [TirExpr]) -> Lowered<Vec<VReg>> {
         exprs.iter().map(|e| self.expr(e)).collect()
     }
 
     fn chk(&mut self, op: ChkOp, span: Span, a: &'a TirExpr, b: &'a TirExpr) -> Lowered<VReg> {
-        let (a, b) = (self.expr(a)?, self.expr(b)?);
+        let (x, y) = (self.expr(a)?, self.expr(b)?);
         let codes: &[&'static str] = if matches!(op, ChkOp::Div | ChkOp::Rem) {
             &["L076", "L040"]
         } else {
             &["L040"]
         };
-        let site = self.program.fault_site(self.module, span, codes);
-        Ok(self.b.chk(op, a, b, site))
+        let site = self
+            .program
+            .arithmetic_site(self.module, span, codes, &[a, b]);
+        Ok(self.b.chk(op, x, y, site))
+    }
+
+    fn neg(&mut self, span: Span, a: &'a TirExpr) -> Lowered<VReg> {
+        let v = self.expr(a)?;
+        let site = self
+            .program
+            .arithmetic_site(self.module, span, &["L040"], &[a]);
+        Ok(self.b.neg(v, site))
     }
 
     fn call(&mut self, expr: &'a TirExpr, callee: SymbolId, args: &'a [TirExpr]) -> Lowered<VReg> {
@@ -308,11 +490,16 @@ impl<'a> FnLowerer<'a, '_> {
         if self.program.profile == Profile::Release
             && let Some(sym) = self.program.constant(expr)?
         {
-            return Ok(self.b.addr(&sym));
+            let v = self.b.addr(&sym);
+            self.track(v, &expr.ty);
+            return Ok(v);
         }
-        self.compute(expr)
+        let v = self.compute(expr)?;
+        self.track(v, &expr.ty);
+        Ok(v)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn compute(&mut self, expr: &'a TirExpr) -> Lowered<VReg> {
         Ok(match &expr.kind {
             TirKind::Int(n) => self.b.konst(*n),
@@ -355,17 +542,10 @@ impl<'a> FnLowerer<'a, '_> {
                 if *checked {
                     self.b.call("rt.list_index", &[list, index])
                 } else {
-                    let three = self.b.konst(3);
-                    let off = self.b.bin(BinOp::Shl, index, three);
-                    let at = self.b.bin(BinOp::Add, list, off);
-                    self.b.load(at, 8)
+                    self.elem(list, index)
                 }
             }
-            TirKind::Neg(a) => {
-                let a = self.expr(a)?;
-                let site = self.program.fault_site(self.module, expr.span, &["L040"]);
-                self.b.neg(a, site)
-            }
+            TirKind::Neg(a) => self.neg(expr.span, a)?,
             TirKind::Add(a, b) => self.chk(ChkOp::Add, expr.span, a, b)?,
             TirKind::Sub(a, b) => self.chk(ChkOp::Sub, expr.span, a, b)?,
             TirKind::Mul(a, b) => self.chk(ChkOp::Mul, expr.span, a, b)?,
@@ -377,19 +557,7 @@ impl<'a> FnLowerer<'a, '_> {
                 self.lower_match(expr.span, scrutinee, arms, Some(result))?;
                 result
             }
-            TirKind::Concat(parts) => {
-                let mut texts = Vec::new();
-                for part in parts {
-                    let value = self.expr(part)?;
-                    texts.push(if self.program.is_text(&part.ty) {
-                        value
-                    } else {
-                        self.b.call("rt.int_to_text", &[value])
-                    });
-                }
-                let list = self.block_of(Some(texts.len()), &texts)?;
-                self.b.call("rt.text_concat", &[list])
-            }
+            TirKind::Concat(parts) => self.concat(parts)?,
             TirKind::IntIn(source, lo, hi) => self.int_in(source, *lo, *hi)?,
             TirKind::IntAtLeast(source, lo) => self.int_in(source, *lo, i64::MAX)?,
             TirKind::ClockNow => self.b.call("rt.clock_now", &[]),
@@ -412,6 +580,29 @@ impl<'a> FnLowerer<'a, '_> {
                 return Err(internal(
                     "a comptime-only or resource operation reached the runtime residue",
                 ));
+            }
+        })
+    }
+
+    fn concat(&mut self, parts: &'a [TirExpr]) -> Lowered<VReg> {
+        let mut texts = Vec::new();
+        for part in parts {
+            let value = self.expr(part)?;
+            texts.push(if self.program.is_text(&part.ty) {
+                value
+            } else {
+                let text = self.b.call("rt.int_to_text", &[value]);
+                self.track(text, &Type::Text);
+                text
+            });
+        }
+        Ok(match (self.program.profile, texts.len()) {
+            (Profile::Release, 2) => self.b.call("rt.text_concat2", &texts),
+            (Profile::Release, 3) => self.b.call("rt.text_concat3", &texts),
+            _ => {
+                let list = self.block_of(Some(texts.len()), &texts)?;
+                self.track(list, &Type::List(Box::new(Type::Text)));
+                self.b.call("rt.text_concat", &[list])
             }
         })
     }
@@ -447,11 +638,7 @@ impl<'a> FnLowerer<'a, '_> {
                 let temps: Vec<VReg> = self
                     .exprs(args)?
                     .into_iter()
-                    .map(|value| {
-                        let temp = self.b.fresh();
-                        self.b.mov(temp, value);
-                        temp
-                    })
+                    .map(|value| self.copy(value))
                     .collect();
                 for (param, temp) in (0..).zip(temps) {
                     self.b.mov(param, temp);
@@ -502,7 +689,7 @@ impl<'a> FnLowerer<'a, '_> {
                 let cond = self.b.cmp_imm(CmpOp::Eq, actual, tag);
                 check(self, cond);
                 if let Some(inner) = inner {
-                    let payload = self.b.load(value, 8);
+                    let payload = self.payload(value, tag);
                     self.pattern(payload, inner, fail)?;
                 }
             }
@@ -523,7 +710,7 @@ impl<'a> FnLowerer<'a, '_> {
                     .cmp_imm(CmpOp::Eq, len, i64::try_from(elems.len()).unwrap_or(-1));
                 check(self, cond);
                 for (i, elem) in elems.iter().enumerate() {
-                    let item = self.b.load(value, bytes_offset(1 + i)?);
+                    let item = self.item(value, value, bytes_offset(1 + i)?);
                     self.pattern(item, elem, fail)?;
                 }
             }
@@ -540,22 +727,24 @@ impl<'a> FnLowerer<'a, '_> {
         arms: &'a [TirArm],
         result: Option<VReg>,
     ) -> Lowered<()> {
-        let value = self.expr(scrutinee)?;
         let join = self.b.block();
-        for arm in arms {
-            let next = self.b.block();
-            self.pattern(value, &arm.pat, next)?;
-            match &arm.body {
-                TirArmBody::Expr(e) => {
-                    let v = self.expr(e)?;
-                    if let Some(result) = result {
-                        self.b.mov(result, v);
-                    }
-                }
-                TirArmBody::Stmts(stmts) => self.stmts(stmts)?,
+        if let TirKind::Index {
+            list,
+            index,
+            checked: true,
+        } = &scrutinee.kind
+            && self.program.profile == Profile::Release
+            && arms.iter().all(|a| matches!(a.pat, TirPat::Variant(..)))
+        {
+            self.index_arms(list, index, arms, result, join)?;
+        } else {
+            let value = self.expr(scrutinee)?;
+            for arm in arms {
+                let next = self.b.block();
+                self.pattern(value, &arm.pat, next)?;
+                self.arm_body(arm, result, join)?;
+                self.b.switch(next);
             }
-            self.b.jump(join);
-            self.b.switch(next);
         }
         let text = format!(
             "internal error: no match arm matched at {}:{}:{}\n",
@@ -571,6 +760,64 @@ impl<'a> FnLowerer<'a, '_> {
         );
         self.b.raise(site);
         self.b.switch(join);
+        Ok(())
+    }
+
+    fn arm_body(&mut self, arm: &'a TirArm, result: Option<VReg>, join: BlockId) -> Lowered<()> {
+        match &arm.body {
+            TirArmBody::Expr(e) => {
+                let v = self.expr(e)?;
+                if let Some(result) = result {
+                    self.b.mov(result, v);
+                }
+            }
+            TirArmBody::Stmts(stmts) => self.stmts(stmts)?,
+        }
+        self.b.jump(join);
+        Ok(())
+    }
+
+    // The arms of a match on a checked index, without `rt.list_index`'s `Result` block: the
+    // bounds test picks the `Ok` arms or the `Err` arms, and each group tests its payload
+    // patterns in order. Leaves the current block where no arm matched.
+    fn index_arms(
+        &mut self,
+        list: &'a TirExpr,
+        index: &'a TirExpr,
+        arms: &'a [TirArm],
+        result: Option<VReg>,
+        join: BlockId,
+    ) -> Lowered<()> {
+        let (list, index) = (self.expr(list)?, self.expr(index)?);
+        let len = self.b.load(list, 0);
+        // Unsigned, so a negative index is past every length
+        let inside = self.b.cmp(CmpOp::ULt, index, len);
+        let (ok, err, unmatched) = (self.b.block(), self.b.block(), self.b.block());
+        self.b.branch(inside, ok, err);
+        for (block, variant) in [(ok, prelude::OK), (err, prelude::ERR)] {
+            self.b.switch(block);
+            let payload = if variant == prelude::OK {
+                self.elem(list, index)
+            } else {
+                self.b.addr(runtime::OUT_OF_RANGE)
+            };
+            for arm in arms {
+                let TirPat::Variant(of, inner) = &arm.pat else {
+                    return Err(internal("a fused index arm has no variant"));
+                };
+                if *of != variant {
+                    continue;
+                }
+                let next = self.b.block();
+                if let Some(inner) = inner {
+                    self.pattern(payload, inner, next)?;
+                }
+                self.arm_body(arm, result, join)?;
+                self.b.switch(next);
+            }
+            self.b.jump(unmatched);
+        }
+        self.b.switch(unmatched);
         Ok(())
     }
 
@@ -652,18 +899,11 @@ impl<'a> FnLowerer<'a, '_> {
             TirStmt::ForList(id, list, body) => {
                 // A copy: the list may be a `var` the body sets
                 let list = self.expr(list)?;
-                let list = {
-                    let copy = self.b.fresh();
-                    self.b.mov(copy, list);
-                    copy
-                };
+                let list = self.copy(list);
                 let len = self.b.load(list, 0);
                 let zero = self.b.konst(0);
                 self.counted(zero, len, |f, i| {
-                    let three = f.b.konst(3);
-                    let off = f.b.bin(BinOp::Shl, i, three);
-                    let at = f.b.bin(BinOp::Add, list, off);
-                    let item = f.b.load(at, 8);
+                    let item = f.elem(list, i);
                     f.locals.insert(*id, item);
                     f.stmts(body)
                 })?;
@@ -694,7 +934,7 @@ impl<'a> FnLowerer<'a, '_> {
                 self.b.branch(cond, body_block, exit);
                 self.b.switch(body_block);
                 if let Some(id) = payload {
-                    let value = self.b.load(var, 8);
+                    let value = self.payload(var, tag);
                     self.bind(*id, value);
                 }
                 self.stmts(body)?;
@@ -733,14 +973,23 @@ fn lower_fn<'a>(
     let stack = program.fault_site(module, function.span, &["L077"]);
     let params = function.params.len();
     let width = program.width(function.id)?;
-    let returns_scalar = program.is_scalar(&function.ret);
+    let param_ranges = function
+        .params
+        .iter()
+        .map(|id| Ok(program.range(&program.symbol(*id)?.ty)))
+        .collect::<Lowered<_>>()?;
     let mut lowerer = FnLowerer {
         program,
         module,
         b: FnBuilder::new(&name, width, Some(stack)),
         locals: function.params.iter().copied().zip(0..).collect(),
         id: function.id,
+        heap: BTreeMap::new(),
     };
+    for (param, id) in (0..).zip(&function.params) {
+        let ty = &lowerer.program.symbol(*id)?.ty;
+        lowerer.track(param, ty);
+    }
     match &function.body {
         TirBody::Primitive if name == "money.percent" && params == 3 => {
             let result = lowerer.b.call("rt.percent", &[0, 1, 2]);
@@ -759,7 +1008,8 @@ fn lower_fn<'a>(
         }
     }
     Ok(LirFn {
-        returns_scalar,
+        heap: lowerer.heap,
+        param_ranges,
         ..lowerer.b.finish()
     })
 }
@@ -785,6 +1035,8 @@ fn entry(main: &str, takes_process: bool, width: u32) -> LirFn {
 
 /// Lowers the runtime residue of `program`. Text literals are interned once per program, and
 /// under [`Profile::Release`] so is each compound literal made only of immediates.
+/// `Release` also fuses a matched checked index with its match and joins two or three text
+/// parts without a list.
 ///
 /// # Errors
 /// An internal error for TIR that cannot reach the backend: an unknown symbol, a resource
@@ -853,6 +1105,8 @@ fn lower_with(
         sites: Vec::new(),
         widths,
         tails: Vec::new(),
+        shapes: Vec::new(),
+        shape_ids: HashMap::new(),
     };
     let mut functions = Vec::new();
     for module in &program.modules {
@@ -901,6 +1155,7 @@ fn lower_with(
             entry,
             rodata,
             sites: lowerer.sites,
+            shapes: lowerer.shapes,
         },
         lowerer.tails,
     ))

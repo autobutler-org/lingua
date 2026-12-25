@@ -764,7 +764,7 @@ If `Order` later gains a field `total: Cents`, the fingerprint changes. The next
 | The C library misbehaves in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64, with a hand-written entry, an `mmap`'d stack, and the adapter above: `malloc`, `getenv`, `pthread_create`, and buffered `printf` flushed by `exit` all worked. Not checked on arm64, on darwin, or on older glibc. Step 7 of the plan runs it in CI |
 | A library asks for the main thread's stack bounds and gets the system stack | Medium | Affects conservative garbage collectors, such as a Go or a Boehm runtime inside the adapter. Documented as unsupported in version 1 |
 | Models call `fs.read` in a function | Low | `L025` with help that names `fs.read_text` |
-| A result is copied, so a large one is in memory twice until `release` | Low | Resources return pages. The heap is never freed today, so the copy itself is the larger cost |
+| A result is copied, so a large one is in memory twice until `release` | Low | Resources return pages. A debug heap is never freed, so there the copy itself is the larger cost |
 | A user resource's example script drifts from the real adapter | Medium | Already true of `lingua1`. Version 1 does not test an adapter against the examples |
 
 ---

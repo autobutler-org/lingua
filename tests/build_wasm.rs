@@ -489,3 +489,73 @@ fn every_hand_built_case_is_valid_and_prints_its_expected_stderr() {
         run_all(&workdir("cases"), runs);
     }
 }
+
+// `main` with `body`, compiled as the playground does
+fn release_module(body: &str) -> Vec<u8> {
+    let source = format!("fn main() -> Nothing\n  pure\n\n{body}  return nothing\nend fn main\n");
+    playground::compile_wasm("m", &source).unwrap_or_else(|err| panic!("{err}"))
+}
+
+#[test]
+fn division_by_a_constant_multiplies_and_is_exact() {
+    // Release turns these divisions into the high word of a product, `rt.smulh`
+    let dividends = [
+        0,
+        1,
+        -1,
+        6,
+        -7,
+        99,
+        i64::from(i32::MAX),
+        i64::from(i32::MIN),
+        1 << 32,
+        -(1 << 32) - 1,
+        0x1234_5678_9abc_def0,
+        i64::MAX,
+        i64::MIN + 1,
+        i64::MIN,
+    ];
+    let divisors = [3, -3, 7, 10, 641, 1_000_000_007, -4_294_967_297, i64::MAX];
+    let list: Vec<String> = dividends
+        .iter()
+        .map(|n| match *n {
+            i64::MIN => format!("{} - 1", i64::MIN + 1),
+            n => n.to_string(),
+        })
+        .collect();
+    let logs = divisors.map(|d| format!("    log(\"{{n / {d}}} {{n % {d}}}\")\n"));
+    let body = format!(
+        "  let ns: List<Int> = [{}]\n  for n in ns\n{}  end\n",
+        list.join(", "),
+        logs.concat()
+    );
+    let image = release_module(&body);
+    validate(&image).unwrap();
+    let expected: String = dividends
+        .iter()
+        .flat_map(|n| divisors.map(|d| format!("{} {}\n", n / d, n % d)))
+        .collect();
+    if has_node() {
+        run_all(
+            &workdir("division"),
+            vec![("division".to_owned(), image, expected, 0)],
+        );
+    }
+}
+
+#[test]
+fn a_release_loop_reuses_the_large_blocks_it_frees() {
+    // 100000 texts of 5000 bytes, each a region of 64 KiB: 6 GiB if none were reused
+    let piece = "x".repeat(2500);
+    let body = format!(
+        "  var last: Text = \"\"\n  for i in 0 until 100000\n    set last = \"{piece}{{i}}{piece}\"\n  end\n  log(\"{{length(split(text: last, separator: \"99999\"))}}\")\n"
+    );
+    let image = release_module(&body);
+    validate(&image).unwrap();
+    if has_node() {
+        run_all(
+            &workdir("reuse"),
+            vec![("reuse".to_owned(), image, "2\n".to_owned(), 0)],
+        );
+    }
+}

@@ -32,7 +32,7 @@ pub(crate) mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -400,6 +400,7 @@ fn check_all(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         &checked.skip,
         &checked.fields,
         &|module| runnable.contains(&module.key),
+        loaded.costs.as_ref(),
     ));
     diagnostics.extend(more);
     (checked, finish(diagnostics))
@@ -535,10 +536,37 @@ fn link_checked(checked: Checked) -> Result<TirProgram, Vec<Diagnostic>> {
     for module in &mut modules {
         module.functions.retain(|f| !types::comptime_only(&f.ret));
     }
+    let mut symbols = checked.symbols;
+    symbols.extend(field_symbols(checked.fields));
     Ok(TirProgram {
-        symbols: checked.symbols,
+        symbols,
         modules,
         main,
+    })
+}
+
+// The fields of each declared product, which the backend lays out; the prelude's are symbols
+fn field_symbols(
+    fields: HashMap<SymbolId, Vec<(String, Type)>>,
+) -> impl Iterator<Item = crate::tir::Symbol> {
+    let start = crate::lex::Location { line: 0, column: 0 };
+    let mut products: Vec<_> = fields
+        .into_iter()
+        .filter(|(parent, _)| *parent >= crate::tir::prelude::END)
+        .collect();
+    products.sort_by_key(|(parent, _)| *parent);
+    products.into_iter().flat_map(move |(parent, fields)| {
+        (0..)
+            .zip(fields)
+            .map(move |(index, (name, ty))| crate::tir::Symbol {
+                name,
+                kind: crate::tir::SymbolKind::Field { parent, index },
+                ty,
+                effect: None,
+                mutable: false,
+                span: Span { start, end: start },
+                module: String::new(),
+            })
     })
 }
 

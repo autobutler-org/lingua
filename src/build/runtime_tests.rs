@@ -4,8 +4,8 @@ use super::*;
 use crate::build::lir_eval::{Machine, Stop};
 
 fn with_machine<T>(test: impl FnOnce(&mut Machine) -> T) -> T {
-    let functions = functions();
-    let mut machine = Machine::new(&functions, &[]);
+    let functions = functions(Profile::Debug);
+    let mut machine = Machine::new(&functions, &[], Profile::Debug);
     test(&mut machine)
 }
 
@@ -95,6 +95,26 @@ fn text_concat_joins_parts() {
         let empty = m.list(&[]);
         let out = call(m, "rt.text_concat", &[empty]);
         assert_eq!(m.read_text(out), b"");
+    });
+}
+
+#[test]
+fn text_concat2_and_3_join_their_arguments_in_one_allocation() {
+    with_machine(|m| {
+        for parts in [
+            &["a", "bc"][..],
+            &["", ""],
+            &["", "日本"],
+            &["a", "", "bc"],
+            &["日", "本", ""],
+            &["12345678", "9", "0"],
+        ] {
+            let args: Vec<u64> = parts.iter().map(|s| m.text(s.as_bytes())).collect();
+            let before = m.allocs;
+            let out = call(m, &format!("rt.text_concat{}", parts.len()), &args);
+            assert_eq!(m.read_text(out), parts.concat().as_bytes());
+            assert_eq!(m.allocs, before + 1, "{parts:?}");
+        }
     });
 }
 
@@ -359,7 +379,11 @@ fn process_with_no_argv_has_an_empty_program_and_no_args() {
 
 #[test]
 fn every_runtime_function_is_nosplit() {
-    assert!(functions().iter().all(|f| f.stack_site.is_none()));
+    assert!(
+        functions(Profile::Release)
+            .iter()
+            .all(|f| f.stack_site.is_none())
+    );
 }
 
 // `n` distinct nonzero bytes at `offset` past an 8-byte boundary, ending exactly at the end of

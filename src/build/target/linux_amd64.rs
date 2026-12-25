@@ -12,6 +12,7 @@ use crate::build::runtime::OOM;
 
 const SYS_WRITE: i64 = 1;
 const SYS_MMAP: i64 = 9;
+const SYS_MUNMAP: i64 = 11;
 const SYS_GETPID: i64 = 39;
 const SYS_GETTID: i64 = 186;
 const SYS_SCHED_GETAFFINITY: i64 = 204;
@@ -173,6 +174,7 @@ pub fn shims() -> Vec<Vec<Prog>> {
             &[imm(CLOCK_REALTIME), sp(8)],
             None,
         ),
+        shim("rt.sys_munmap", SYS_MUNMAP, &[sp(8), sp(16)], None),
         shim("rt.sys_getpid", SYS_GETPID, &[], Some(8)),
         shim("rt.sys_gettid", SYS_GETTID, &[], Some(8)),
         shim(
@@ -186,10 +188,11 @@ pub fn shims() -> Vec<Vec<Prog>> {
 
 /// The `libc.so.6` functions the C shims call, one import slot ([`slot`]) each. linux/arm64
 /// imports the same ones.
-pub const IMPORTS: [&str; 7] = [
+pub const IMPORTS: [&str; 8] = [
     "write",
     "_exit",
     "mmap",
+    "munmap",
     "clock_gettime",
     "getpid",
     "gettid",
@@ -292,6 +295,7 @@ pub fn c_shims() -> Vec<Vec<Prog>> {
             &[imm(CLOCK_REALTIME), sp(8)],
             vec![ret()],
         ),
+        c_shim("rt.sys_munmap", "munmap", &[sp(8), sp(16)], vec![ret()]),
         c_shim("rt.sys_getpid", "getpid", &[], pid()),
         c_shim("rt.sys_gettid", "gettid", &[], pid()),
         c_shim(

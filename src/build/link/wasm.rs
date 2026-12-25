@@ -5,9 +5,10 @@
 //! `env.fault(ptr, len)`, a complete report, after which the module traps; and
 //! `env.clock_now() -> i64`, Unix seconds. The module exports `memory` and `main`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use crate::build::Profile;
 use crate::build::lir::{
     BinOp, Block, BlockId, ChkOp, CmpOp, Inst, LirFn, LirProgram, RoData, SiteId, Term, VReg,
     site_symbol, text_block,
@@ -16,9 +17,12 @@ use crate::build::runtime;
 
 const I32: u8 = 0x7f;
 const I64: u8 = 0x7e;
-/// Where read-only data starts. Nothing is written below it, so the word at address 0, where
-/// an unset `rt.argp` points, reads as an `argc` of 0.
+/// Where read-only data starts. The word at address 0, where an unset `rt.argp` points, is
+/// never written, so it reads as an `argc` of 0.
 const DATA_BASE: u32 = 0x1000;
+/// The free list of unmapped regions of each size `1 << i`, at `8 * i`. Only release builds
+/// unmap, and they map powers of two.
+const REGIONS: u32 = 0x800;
 const PAGE: u32 = 64 << 10;
 /// Estimated bytes of host stack that Lingua frames may use before `L077`. Engines give wasm
 /// about 1 MiB.
@@ -37,6 +41,8 @@ const IMPORTS: [(&str, &[u8], &[u8]); 3] = [
 const LOG: u32 = 0;
 const FAULT: u32 = 1;
 const CLOCK_NOW: u32 = 2;
+
+const SMULH: &str = "rt.smulh";
 
 fn internal(what: &str) -> String {
     format!("internal error: {what}")
@@ -172,9 +178,130 @@ impl Code {
     }
 }
 
-/// The runtime routines the host interface replaces, each with its parameter count and code.
+// `rt.smulh(a, b)`: the high word of the signed product, from 32-bit halves. With
+// `t = a1 * b0 + (a0 * b0 >>> 32)`, it is
+// `a1 * b1 + (t >> 32) + ((a0 * b1 + (t & 0xffffffff)) >> 32)`.
+fn smulh() -> Code {
+    let mut code = Code::default();
+    let low = |code: &mut Code, local| {
+        code.get(local);
+        code.i64(0xffff_ffff);
+        code.op("i64.and", 0x83);
+    };
+    let high = |code: &mut Code, local| {
+        code.get(local);
+        code.i64(32);
+        code.op("i64.shr_s", 0x87);
+    };
+    let (a, b, t) = (0, 1, 2);
+    high(&mut code, a);
+    low(&mut code, b);
+    code.op("i64.mul", 0x7e);
+    low(&mut code, a);
+    low(&mut code, b);
+    code.op("i64.mul", 0x7e);
+    code.i64(32);
+    code.op("i64.shr_u", 0x88);
+    code.op("i64.add", 0x7c);
+    code.set(t);
+    high(&mut code, a);
+    high(&mut code, b);
+    code.op("i64.mul", 0x7e);
+    high(&mut code, t);
+    code.op("i64.add", 0x7c);
+    low(&mut code, a);
+    high(&mut code, b);
+    code.op("i64.mul", 0x7e);
+    low(&mut code, t);
+    code.op("i64.add", 0x7c);
+    code.i64(32);
+    code.op("i64.shr_s", 0x87);
+    code.op("i64.add", 0x7c);
+    code
+}
+
+// `rt.sys_mmap(size)`: a region `rt.sys_munmap` gave back, or new pages
+fn mmap() -> Code {
+    let (size, class, region) = (0, 1, 2);
+    let mut code = Code::default();
+    region_class(&mut code, size);
+    code.tee(class);
+    code.wrap();
+    code.memory("i64.load", 0x29, 3, REGIONS);
+    code.tee(region);
+    code.i64(0);
+    code.op("i64.ne", 0x52);
+    code.if_();
+    code.get(class);
+    code.wrap();
+    code.get(region);
+    code.wrap();
+    code.memory("i64.load", 0x29, 3, 0);
+    code.memory("i64.store", 0x37, 3, REGIONS);
+    code.get(region);
+    code.op("return", 0x0f);
+    code.end();
+    // `memory.grow` returns the old size in pages, or -1. A size it cannot express is 0 too
+    let pages = |code: &mut Code| {
+        code.get(size);
+        code.i64(16);
+        code.op("i64.shr_u", 0x88);
+    };
+    pages(&mut code);
+    code.i64(0xffff);
+    code.op("i64.gt_u", 0x56);
+    code.if_();
+    code.i64(0);
+    code.op("return", 0x0f);
+    code.end();
+    pages(&mut code);
+    code.wrap();
+    code.indexed("memory.grow", 0x40, 0);
+    code.op("i64.extend_i32_s", 0xac);
+    code.set(region);
+    code.i64(0);
+    code.get(region);
+    code.i64(16);
+    code.op("i64.shl", 0x86);
+    code.get(region);
+    code.i64(-1);
+    code.op("i64.eq", 0x51);
+    code.op("select", 0x1b);
+    code
+}
+
+// `rt.sys_munmap(ptr, size)`. Linear memory never shrinks, so the region goes on a free list
+fn munmap() -> Code {
+    let (ptr, size) = (0, 1);
+    let mut code = Code::default();
+    region_class(&mut code, size);
+    code.set(size);
+    code.get(ptr);
+    code.wrap();
+    code.get(size);
+    code.wrap();
+    code.memory("i64.load", 0x29, 3, REGIONS);
+    code.memory("i64.store", 0x37, 3, 0);
+    code.get(size);
+    code.wrap();
+    code.get(ptr);
+    code.memory("i64.store", 0x37, 3, REGIONS);
+    code.i64(0);
+    code
+}
+
+// The offset in `REGIONS` of the list for a size
+fn region_class(code: &mut Code, size: u32) {
+    code.get(size);
+    code.op("i64.ctz", 0x7a);
+    code.i64(3);
+    code.op("i64.shl", 0x86);
+}
+
+/// The runtime routines the host interface replaces, and `rt.smulh`, which wasm has no
+/// instruction for. Each has its parameter count, how many locals it declares, and its code.
 /// All return a word, as every LIR function does here.
-fn host_functions() -> Vec<(&'static str, u32, Code)> {
+fn host_functions() -> Vec<(&'static str, u32, u32, Code)> {
     // The length and bytes of the Text block in parameter 0, passed to an import
     let pass = |name: &str, import: u32| {
         let mut code = Code::default();
@@ -204,45 +331,19 @@ fn host_functions() -> Vec<(&'static str, u32, Code)> {
     let mut clock = Code::default();
     clock.call("env.clock_now", CLOCK_NOW);
 
-    // `memory.grow` returns the old size in pages, or -1. A size it cannot express is 0 too
-    let mut mmap = Code::default();
-    let pages = |code: &mut Code| {
-        code.get(0);
-        code.i64(16);
-        code.op("i64.shr_u", 0x88);
-    };
-    pages(&mut mmap);
-    mmap.i64(0xffff);
-    mmap.op("i64.gt_u", 0x56);
-    mmap.if_();
-    mmap.i64(0);
-    mmap.op("return", 0x0f);
-    mmap.end();
-    pages(&mut mmap);
-    mmap.wrap();
-    mmap.indexed("memory.grow", 0x40, 0);
-    mmap.op("i64.extend_i32_s", 0xac);
-    mmap.set(0);
-    mmap.i64(0);
-    mmap.get(0);
-    mmap.i64(16);
-    mmap.op("i64.shl", 0x86);
-    mmap.get(0);
-    mmap.i64(-1);
-    mmap.op("i64.eq", 0x51);
-    mmap.op("select", 0x1b);
-
     vec![
-        ("rt.log", 1, log),
-        ("rt.die", 1, die),
-        ("rt.clock_now", 0, clock),
-        ("rt.sys_mmap", 1, mmap),
+        ("rt.log", 1, 0, log),
+        ("rt.die", 1, 0, die),
+        ("rt.clock_now", 0, 0, clock),
+        (SMULH, 2, 1, smulh()),
+        ("rt.sys_mmap", 1, 2, mmap()),
+        ("rt.sys_munmap", 2, 0, munmap()),
         // Only `rt.entry` exits, with 0, and then `main` returns
-        ("rt.sys_exit", 1, word(0)),
-        ("rt.sys_getpid", 0, word(1)),
-        ("rt.sys_gettid", 0, word(1)),
+        ("rt.sys_exit", 1, 0, word(0)),
+        ("rt.sys_getpid", 0, 0, word(1)),
+        ("rt.sys_gettid", 0, 0, word(1)),
         // No affinity mask, so `rt.ncpu` is 1
-        ("rt.sys_getaffinity", 1, word(-1)),
+        ("rt.sys_getaffinity", 1, 0, word(-1)),
     ]
 }
 
@@ -267,9 +368,13 @@ fn references(function: &LirFn) -> Vec<String> {
         for inst in &block.insts {
             match inst {
                 Inst::Addr(_, sym) | Inst::Call(_, sym, _) => found.push(sym.clone()),
+                Inst::Bin(BinOp::SMulH, ..) => found.push(SMULH.to_owned()),
                 Inst::Chk(op, .., site) => {
-                    raise(&mut found, *site, 0);
-                    if matches!(op, ChkOp::Div | ChkOp::Rem) {
+                    let division = op.division();
+                    if division.is_none_or(|d| d.zero) {
+                        raise(&mut found, *site, 0);
+                    }
+                    if division.is_some_and(|d| d.overflow) {
                         raise(&mut found, *site, 1);
                     }
                 }
@@ -288,7 +393,8 @@ fn references(function: &LirFn) -> Vec<String> {
 
 /// What becomes one wasm function.
 enum Body<'a> {
-    Host(Code),
+    /// The code and how many locals it declares.
+    Host(Code, u32),
     Lir(&'a LirFn),
     /// The members of a tail-call group as one function. Its last parameter is the block to
     /// start at.
@@ -378,7 +484,8 @@ fn merge<'a>(group: &[&'a LirFn]) -> Result<(LirFn, HashMap<&'a str, BlockId>), 
         vregs: group.iter().map(|f| f.vregs).max().unwrap_or(0),
         blocks,
         stack_site: None,
-        returns_scalar: false,
+        heap: BTreeMap::new(),
+        param_ranges: Vec::new(),
     };
     Ok((merged, starts))
 }
@@ -397,7 +504,11 @@ struct Module<'a> {
 }
 
 impl<'a> Module<'a> {
-    fn new(program: &'a LirProgram, runtime: &'a [LirFn]) -> Result<Module<'a>, String> {
+    fn new(
+        program: &'a LirProgram,
+        runtime: &'a [LirFn],
+        profile: Profile,
+    ) -> Result<Module<'a>, String> {
         let host = host_functions();
         let lir: Vec<&LirFn> = program
             .functions
@@ -452,10 +563,10 @@ impl<'a> Module<'a> {
         functions.extend(
             host.into_iter()
                 .filter(|(name, ..)| reached.contains(*name))
-                .map(|(name, params, code)| Func {
+                .map(|(name, params, locals, code)| Func {
                     name: name.to_owned(),
                     params,
-                    body: Body::Host(code),
+                    body: Body::Host(code, locals),
                 }),
         );
 
@@ -468,23 +579,27 @@ impl<'a> Module<'a> {
             }
         }
 
-        let mut data = Vec::new();
-        let mut addresses = HashMap::new();
-        let rodata = (program.rodata.iter().cloned())
+        let mut rodata: Vec<RoData> = (program.rodata.iter().cloned())
             .chain(runtime::rodata())
             .chain(target_rodata())
-            .filter(|block| reached.contains(&block.name));
+            .filter(|block| reached.contains(&block.name))
+            .collect();
+        let mut bss = runtime::bss(profile);
+        bss.retain(|word| reached.contains(word));
+        if profile == Profile::Release {
+            runtime::count_data(&mut rodata, &mut bss);
+        }
+        let mut data = Vec::new();
+        let mut addresses = HashMap::new();
         for block in rodata {
             data.resize(data.len().next_multiple_of(8), 0);
             addresses.insert(block.name, DATA_BASE + count(data.len())?);
             data.extend(block.bytes);
         }
         let mut end = DATA_BASE + count(data.len().next_multiple_of(8))?;
-        for word in runtime::bss() {
-            if reached.contains(&word) {
-                addresses.insert(word, end);
-                end += 8;
-            }
+        for word in bss {
+            addresses.insert(word, end);
+            end += 8;
         }
         Ok(Module {
             functions,
@@ -541,12 +656,12 @@ impl<'a> Module<'a> {
     /// The code of `function` and how many `i64` locals it declares past its parameters.
     fn body(&self, function: &Func) -> Result<(Code, u32), String> {
         let (mut code, locals) = match &function.body {
-            Body::Host(host) => (
+            Body::Host(host, locals) => (
                 Code {
                     bytes: host.bytes.clone(),
                     text: host.text.clone(),
                 },
-                0,
+                *locals,
             ),
             Body::Lir(lir) => Emitter::new(self, lir)?.emit(false)?,
             Body::Group(lir) => Emitter::new(self, lir)?.emit(true)?,
@@ -796,6 +911,12 @@ impl<'a> Emitter<'a> {
                 self.get(*b);
                 self.code.memory("i64.store8", 0x3c, 0, offset);
             }
+            Inst::Bin(BinOp::SMulH, d, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.module.call(&mut self.code, SMULH)?;
+                self.set(*d);
+            }
             Inst::Bin(op, d, a, b) => {
                 let (name, code) = match op {
                     BinOp::Add => ("i64.add", 0x7c),
@@ -807,6 +928,10 @@ impl<'a> Emitter<'a> {
                     BinOp::Shr => ("i64.shr_u", 0x88),
                     BinOp::UDiv => ("i64.div_u", 0x80),
                     BinOp::URem => ("i64.rem_u", 0x82),
+                    BinOp::SDiv => ("i64.div_s", 0x7f),
+                    BinOp::SRem => ("i64.rem_s", 0x81),
+                    BinOp::Sar => ("i64.shr_s", 0x87),
+                    BinOp::SMulH => return Err(internal("`smulh` is a call")),
                 };
                 self.binary(*a, *b, name, code);
                 self.set(*d);
@@ -875,6 +1000,25 @@ impl<'a> Emitter<'a> {
         b: VReg,
         site: SiteId,
     ) -> Result<(), String> {
+        if let Some(division) = op.division() {
+            if division.zero {
+                self.get(b);
+                self.code.op("i64.eqz", 0x50);
+                self.module.raise_if(&mut self.code, site, 0)?;
+            }
+            if division.overflow {
+                self.is_min_by_minus_one(a, b);
+                self.module.raise_if(&mut self.code, site, 1)?;
+            }
+            let (name, code) = if division.rem {
+                ("i64.rem_s", 0x81)
+            } else {
+                ("i64.div_s", 0x7f)
+            };
+            self.binary(a, b, name, code);
+            self.set(d);
+            return Ok(());
+        }
         let scratch = self.scratch();
         match op {
             ChkOp::Add | ChkOp::Sub => {
@@ -901,20 +1045,7 @@ impl<'a> Emitter<'a> {
                 self.module.raise_if(&mut self.code, site, 0)?;
             }
             ChkOp::Mul => self.checked_mul(a, b, site)?,
-            ChkOp::Div | ChkOp::Rem => {
-                self.get(b);
-                self.code.op("i64.eqz", 0x50);
-                self.module.raise_if(&mut self.code, site, 0)?;
-                self.is_min_by_minus_one(a, b);
-                self.module.raise_if(&mut self.code, site, 1)?;
-                let (name, code) = match op {
-                    ChkOp::Div => ("i64.div_s", 0x7f),
-                    _ => ("i64.rem_s", 0x81),
-                };
-                self.binary(a, b, name, code);
-                self.set(d);
-                return Ok(());
-            }
+            _ => unreachable!("a division"),
         }
         self.code.get(scratch);
         self.set(d);
@@ -961,12 +1092,14 @@ impl<'a> Emitter<'a> {
 ///
 /// # Errors
 /// As [`link`].
-pub fn dump(program: &LirProgram) -> Result<String, String> {
-    let runtime = runtime::functions();
-    let module = Module::new(program, &runtime)?;
+pub fn dump(program: &LirProgram, profile: Profile) -> Result<String, String> {
+    let runtime = runtime::functions(profile);
+    let module = Module::new(program, &runtime, profile)?;
     let mut out = Vec::new();
     for function in &module.functions {
-        if function.name.starts_with("rt.") {
+        let user = matches!(function.body, Body::Group(_))
+            || program.functions.iter().any(|f| f.name == function.name);
+        if !user {
             continue;
         }
         let (code, locals) = module.body(function)?;
@@ -990,9 +1123,9 @@ fn section(out: &mut Vec<u8>, id: u8, items: &[Vec<u8>]) -> Result<(), String> {
 ///
 /// # Errors
 /// An undefined or doubly defined symbol, or a function with more locals than engines accept.
-pub fn link(program: &LirProgram) -> Result<Vec<u8>, String> {
-    let runtime = runtime::functions();
-    let module = Module::new(program, &runtime)?;
+pub fn link(program: &LirProgram, profile: Profile) -> Result<Vec<u8>, String> {
+    let runtime = runtime::functions(profile);
+    let module = Module::new(program, &runtime, profile)?;
 
     let mut types: Vec<Vec<u8>> = Vec::new();
     let mut type_of = |params: &[u8], results: &[u8]| -> Result<Vec<u8>, String> {
@@ -1101,6 +1234,7 @@ mod tests {
             entry: entry.finish(),
             rodata: Vec::new(),
             sites: Vec::new(),
+            shapes: Vec::new(),
         }
     }
 
@@ -1138,7 +1272,7 @@ mod tests {
         b.while_(|_| n, |b| b.add_imm(n, -1));
         b.ret(Some(n));
         assert_eq!(
-            dump(&program(vec![b.finish()], "m.main")).unwrap(),
+            dump(&program(vec![b.finish()], "m.main"), Profile::Debug).unwrap(),
             "func $m.main params=0 locals=4
   loop
   block
@@ -1197,7 +1331,7 @@ b3:
             hop("m.dead", "m.a"),
         ];
         let program = program(functions, "m.main");
-        let text = dump(&program).unwrap();
+        let text = dump(&program, Profile::Debug).unwrap();
         let names: Vec<&str> = text
             .lines()
             .filter_map(|line| line.strip_prefix("func $")?.split(' ').next())
@@ -1209,7 +1343,7 @@ b3:
     #[test]
     fn an_undefined_symbol_is_an_error() {
         assert_eq!(
-            link(&program(Vec::new(), "m.main")),
+            link(&program(Vec::new(), "m.main"), Profile::Debug),
             Err("internal error: call of undefined function `m.main`".to_owned())
         );
     }

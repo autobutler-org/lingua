@@ -1,6 +1,7 @@
 //! LIR, the target-independent lowered IR (docs/build.md, LIR): types, a builder shared by
 //! TIR lowering (`build::lower`) and the runtime (`build::runtime`), and the `lingua lir` dump.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::prog::SymName;
@@ -11,6 +12,8 @@ pub type VReg = u32;
 pub type BlockId = u32;
 /// An index into `LirProgram.sites`.
 pub type SiteId = u32;
+/// An index into `LirProgram.shapes`.
+pub type ShapeId = u32;
 
 /// A read-only data symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +30,26 @@ pub struct LirProgram {
     pub entry: LirFn,
     pub rodata: Vec<RoData>,
     pub sites: Vec<Site>,
+    /// The types of heap blocks, for `opt::rc`. `Release` only.
+    pub shapes: Vec<Shape>,
+}
+
+/// What a heap block of one type points to.
+#[derive(Debug, PartialEq)]
+pub struct Shape {
+    /// `Text`, `List<Text>`, or `<module>.<Type>`: its drop function is `rt.drop.<name>`.
+    pub name: String,
+    pub children: Children,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Children {
+    /// The offset and shape of each pointer word. None for a block that holds no pointers.
+    Fields(Vec<(i32, ShapeId)>),
+    /// Every element of a list.
+    Elems(ShapeId),
+    /// The payload at `+8` of the variants with these tags.
+    Payload(Vec<(u32, ShapeId)>),
 }
 
 /// A place where the binary can stop: a checked op, an `assert` or `fail`, a stack check, a
@@ -37,6 +60,9 @@ pub struct Site {
     pub at: String,
     /// One, or two for `Div`/`Rem` (`L076` then `L040`).
     pub reports: Vec<Report>,
+    /// The inclusive range each operand's type gives it, for checked arithmetic on integers;
+    /// empty elsewhere. `opt::range` reads it. Not in the dump.
+    pub operands: Vec<(i64, i64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,9 +100,12 @@ pub struct LirFn {
     pub blocks: Vec<Block>,
     /// The `L077` site of the prologue's stack check; `None` for nosplit runtime functions.
     pub stack_site: Option<SiteId>,
-    /// The result is an unboxed word, never a heap pointer, so nothing the function allocates
-    /// outlives a call. Only TIR lowering sets it; `opt::arena` reads it. Not in the dump.
-    pub returns_scalar: bool,
+    /// The registers that hold heap pointers, and the shape of what each points to. Lowering
+    /// sets it under `Release`, and `opt::rc` uses it up. Not in the dump.
+    pub heap: BTreeMap<VReg, ShapeId>,
+    /// The inclusive range each parameter's type gives it on entry, where it has one. Only TIR
+    /// lowering sets it; `opt::range` reads it. Not in the dump.
+    pub param_ranges: Vec<Option<(i64, i64)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -99,7 +128,8 @@ pub enum Inst {
     Load8(VReg, VReg, i32),
     /// Low-byte store; runtime only.
     Store8(VReg, i32, VReg),
-    /// Unchecked; runtime only.
+    /// Unchecked. TIR lowering uses it for addresses and loop counters, and `opt::range` where
+    /// no check can fail.
     Bin(BinOp, VReg, VReg, VReg),
     /// Checked Lingua arithmetic.
     Chk(ChkOp, VReg, VReg, VReg, SiteId),
@@ -138,6 +168,14 @@ pub enum BinOp {
     Shr,
     UDiv,
     URem,
+    /// Signed and truncating. The divisor is never 0, and `INT_MIN / -1` never happens.
+    SDiv,
+    /// As `SDiv`; the remainder has the sign of the dividend.
+    SRem,
+    /// The high word of the signed 128-bit product.
+    SMulH,
+    /// Arithmetic right shift.
+    Sar,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy, Hash)]
@@ -147,6 +185,59 @@ pub enum ChkOp {
     Mul,
     Div,
     Rem,
+    /// `Div` and `Rem` that only check for a zero divisor: `INT_MIN / -1` cannot happen.
+    DivZero,
+    RemZero,
+    /// `Div` and `Rem` that only check for `INT_MIN / -1`: the divisor cannot be 0.
+    DivOver,
+    RemOver,
+}
+
+/// A division: what it returns and which checks it makes.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Division {
+    /// The remainder, not the quotient.
+    pub rem: bool,
+    /// Report 0 of the site when the divisor is 0.
+    pub zero: bool,
+    /// Report 1 of the site on `INT_MIN / -1`.
+    pub overflow: bool,
+}
+
+impl ChkOp {
+    #[must_use]
+    pub fn division(self) -> Option<Division> {
+        let (rem, zero, overflow) = match self {
+            ChkOp::Add | ChkOp::Sub | ChkOp::Mul => return None,
+            ChkOp::Div => (false, true, true),
+            ChkOp::Rem => (true, true, true),
+            ChkOp::DivZero => (false, true, false),
+            ChkOp::RemZero => (true, true, false),
+            ChkOp::DivOver => (false, false, true),
+            ChkOp::RemOver => (true, false, true),
+        };
+        Some(Division {
+            rem,
+            zero,
+            overflow,
+        })
+    }
+}
+
+impl Division {
+    /// The checked op, or `None` when no check is left.
+    #[must_use]
+    pub fn op(self) -> Option<ChkOp> {
+        Some(match (self.rem, self.zero, self.overflow) {
+            (_, false, false) => return None,
+            (false, true, true) => ChkOp::Div,
+            (true, true, true) => ChkOp::Rem,
+            (false, true, false) => ChkOp::DivZero,
+            (true, true, false) => ChkOp::RemZero,
+            (false, false, true) => ChkOp::DivOver,
+            (true, false, true) => ChkOp::RemOver,
+        })
+    }
 }
 
 /// Signed, except `ULt`.
@@ -245,7 +336,7 @@ impl FnBuilder {
         self.vregs - 1
     }
 
-    fn push(&mut self, inst: Inst) {
+    pub fn push(&mut self, inst: Inst) {
         self.blocks[self.current as usize].0.push(inst);
     }
 
@@ -417,7 +508,8 @@ impl FnBuilder {
                 })
                 .collect(),
             stack_site: self.stack_site,
-            returns_scalar: false,
+            heap: BTreeMap::new(),
+            param_ranges: Vec::new(),
         }
     }
 }
@@ -441,6 +533,10 @@ fn bin_name(op: BinOp) -> &'static str {
         BinOp::Shr => "shr",
         BinOp::UDiv => "udiv",
         BinOp::URem => "urem",
+        BinOp::SDiv => "sdiv",
+        BinOp::SRem => "srem",
+        BinOp::SMulH => "smulh",
+        BinOp::Sar => "sar",
     }
 }
 
@@ -451,6 +547,10 @@ fn chk_name(op: ChkOp) -> &'static str {
         ChkOp::Mul => "mul",
         ChkOp::Div => "div",
         ChkOp::Rem => "rem",
+        ChkOp::DivZero => "div.zero",
+        ChkOp::RemZero => "rem.zero",
+        ChkOp::DivOver => "div.over",
+        ChkOp::RemOver => "rem.over",
     }
 }
 
@@ -655,7 +755,8 @@ b3:
                 },
             ],
             stack_site: Some(0),
-            returns_scalar: false,
+            heap: std::collections::BTreeMap::new(),
+            param_ranges: vec![],
         };
         let report = |kind| Report {
             kind,
@@ -665,6 +766,7 @@ b3:
             Site {
                 at: "m.lf:1:1".to_owned(),
                 reports: vec![report(ReportKind::Fault("L077"))],
+                operands: vec![],
             },
             Site {
                 at: "m.lf:3:10".to_owned(),
@@ -672,10 +774,12 @@ b3:
                     report(ReportKind::Fault("L076")),
                     report(ReportKind::Fault("L040")),
                 ],
+                operands: vec![],
             },
             Site {
                 at: "m.lf:4:3".to_owned(),
                 reports: vec![report(ReportKind::Exception)],
+                operands: vec![],
             },
         ];
         assert_eq!(
