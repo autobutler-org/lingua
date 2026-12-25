@@ -103,7 +103,7 @@ impl Cache {
             &self.functions,
             refresh,
             digest(&(arch, function, profile)),
-            || super::encode(arch, function),
+            || super::encode(arch, function, profile),
         )
     }
 }

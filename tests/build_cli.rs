@@ -850,3 +850,51 @@ fn stage_dumps_match_goldens() {
         failures.join("\n")
     );
 }
+
+// Release amd64 selection, one golden per program: registers, fused branches, and small frames.
+// Blessed like the debug goldens, which stay as they are.
+#[test]
+fn release_asm_matches_goldens_and_is_far_shorter_than_debug() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // `euler/helpers.lf` has no `main`, so it is read out of a program that uses it
+    for (name, source, function) in [
+        ("factorial", "tests/e2e/factorial.lf", ""),
+        ("while_collatz", "tests/e2e/while_collatz.lf", ""),
+        ("is_prime", "euler/euler.lf", "helpers.is_prime"),
+    ] {
+        let asm = |profile| {
+            let output = lingua(
+                root,
+                &[
+                    "asm",
+                    "--target",
+                    "linux/amd64",
+                    "--profile",
+                    profile,
+                    source,
+                ],
+            );
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            String::from_utf8_lossy(&output.stdout)
+                .split("\n\n")
+                .filter(|text| text.starts_with(&format!("TEXT {function}")))
+                .map(|text| format!("{}\n", text.trim_end()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // Labels and `TEXT` lines start at the margin
+        let count = |text: &str| text.lines().filter(|line| line.starts_with("  ")).count();
+        let got = asm("release");
+        let golden = root.join(format!("tests/release_asm/{name}.amd64.asm"));
+        if std::env::var_os("LINGUA_BLESS").is_some() {
+            std::fs::write(&golden, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(&golden).unwrap();
+        assert!(got == want, "{name}: {}", first_difference(&got, &want));
+        let (release, debug) = (count(&got), count(&asm("debug")));
+        assert!(
+            10 * release <= 7 * debug,
+            "{name}: {release} instructions, {debug} in debug"
+        );
+    }
+}

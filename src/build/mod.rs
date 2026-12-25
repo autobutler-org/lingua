@@ -105,12 +105,18 @@ pub fn select_with(
     profile: Profile,
     arch: Arch,
 ) -> Result<Vec<Vec<prog::Prog>>, Error> {
-    let select = match arch {
-        Arch::Amd64 => amd64::select,
-        Arch::Arm64 => arm64::select,
-    };
     let lowered = lower_with(program, profile)?;
+    let select = selector(arch, profile);
     Ok(lowered.functions.iter().map(select).collect())
+}
+
+// arm64 has no register allocation yet, so both profiles share its selection
+fn selector(arch: Arch, profile: Profile) -> fn(&lir::LirFn) -> Vec<prog::Prog> {
+    match (arch, profile) {
+        (Arch::Amd64, Profile::Debug) => amd64::select,
+        (Arch::Amd64, Profile::Release) => amd64::select_release,
+        (Arch::Arm64, _) => arm64::select,
+    }
 }
 
 /// The text view of `program` at `stage`: what `lingua tir`, `lingua lir`, and `lingua asm`
@@ -167,10 +173,11 @@ pub fn build_tir(program: &TirProgram, link: Link, profile: Profile) -> Result<V
 }
 
 /// One LIR function as machine code.
-fn encode(arch: Arch, function: &lir::LirFn) -> Result<Encoded, String> {
+fn encode(arch: Arch, function: &lir::LirFn, profile: Profile) -> Result<Encoded, String> {
+    let progs = selector(arch, profile)(function);
     match arch {
-        Arch::Amd64 => amd64::encode(&amd64::select(function)),
-        Arch::Arm64 => arm64::encode(&arm64::select(function)),
+        Arch::Amd64 => amd64::encode(&progs),
+        Arch::Arm64 => arm64::encode(&progs),
     }
 }
 
@@ -185,7 +192,7 @@ pub fn build_target(
     profile: Profile,
 ) -> Result<Vec<u8>, Error> {
     build_with(program, target, link, profile, |function| {
-        encode(target.arch(), function)
+        encode(target.arch(), function, profile)
     })
 }
 
@@ -360,7 +367,7 @@ mod tests {
         ] {
             let objects = |profile| {
                 objects(&program, target, link, profile, |function| {
-                    encode(target.arch(), function)
+                    encode(target.arch(), function, profile)
                 })
             };
             let release = objects(Profile::Release).unwrap();

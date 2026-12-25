@@ -1,6 +1,5 @@
 //! Encoder vectors: one row per table entry, `Prog` text and the expected bytes in hex.
-//! The bytes were produced with GNU `as` (binutils 2.40, `--64`) and checked in; label
-//! branches against `{disp32}` forms, since the table always uses rel32. `as` picks the
+//! The bytes were produced with GNU `as` (binutils 2.40, `--64`) and checked in. `as` picks the
 //! shorter `48 3d id` for `CMPQ AX, $imm32`; the table's `81 /7 id` is equivalent, so the
 //! vector uses `CX`.
 
@@ -454,24 +453,393 @@ fn backend_rows_match_reference_bytes() {
 }
 
 #[test]
-fn label_branches_are_rel32_from_the_end_of_the_instruction() {
-    let encoded = encode(&[
+#[allow(clippy::too_many_lines)]
+fn release_rows_match_reference_bytes() {
+    let m = |base, off| Addr::Mem { base, off };
+    let x = |base, index, scale, off| Addr::MemIndex {
+        base,
+        index,
+        scale,
+        off,
+    };
+    check_rows(&[
+        (
+            Prog::new(XORL, Addr::Reg(AX), Addr::Reg(AX)),
+            "XORL  AX, AX",
+            "31 c0",
+        ),
+        (
+            Prog::new(XORL, Addr::Reg(BX), Addr::Reg(BX)),
+            "XORL  BX, BX",
+            "31 db",
+        ),
+        (
+            Prog::new(XORL, Addr::Reg(R8), Addr::Reg(R8)),
+            "XORL  R8, R8",
+            "45 31 c0",
+        ),
+        (
+            Prog::new(XORL, Addr::Reg(R13), Addr::Reg(DI)),
+            "XORL  R13, DI",
+            "44 31 ef",
+        ),
+        (
+            Prog::new(MOVL, Addr::Imm(27), Addr::Reg(AX)),
+            "MOVL  $27, AX",
+            "b8 1b 00 00 00",
+        ),
+        (
+            Prog::new(MOVL, Addr::Imm(2_147_483_647), Addr::Reg(DI)),
+            "MOVL  $2147483647, DI",
+            "bf ff ff ff 7f",
+        ),
+        (
+            Prog::new(MOVL, Addr::Imm(4_294_967_295), Addr::Reg(R15)),
+            "MOVL  $4294967295, R15",
+            "41 bf ff ff ff ff",
+        ),
+        (
+            Prog::new(MOVQ, x(BX, SI, 8, 8), Addr::Reg(DI)),
+            "MOVQ  8(BX, SI, 8), DI",
+            "48 8b 7c f3 08",
+        ),
+        (
+            Prog::new(MOVQ, x(AX, CX, 1, 0), Addr::Reg(DX)),
+            "MOVQ  0(AX, CX, 1), DX",
+            "48 8b 14 08",
+        ),
+        (
+            Prog::new(MOVQ, x(R13, R12, 8, 0), Addr::Reg(AX)),
+            "MOVQ  0(R13, R12, 8), AX",
+            "4b 8b 44 e5 00",
+        ),
+        (
+            Prog::new(MOVQ, x(BP, AX, 2, 0), Addr::Reg(CX)),
+            "MOVQ  0(BP, AX, 2), CX",
+            "48 8b 4c 45 00",
+        ),
+        (
+            Prog::new(MOVQ, x(R12, R13, 4, 24), Addr::Reg(R14)),
+            "MOVQ  24(R12, R13, 4), R14",
+            "4f 8b 74 ac 18",
+        ),
+        (
+            Prog::new(MOVQ, x(R8, R9, 8, 1024), Addr::Reg(R10)),
+            "MOVQ  1024(R8, R9, 8), R10",
+            "4f 8b 94 c8 00 04 00 00",
+        ),
+        (
+            Prog::new(MOVQ, x(SP, BX, 1, 0), Addr::Reg(AX)),
+            "MOVQ  0(SP, BX, 1), AX",
+            "48 8b 04 1c",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Reg(R15), x(R8, BX, 8, 8)),
+            "MOVQ  R15, 8(R8, BX, 8)",
+            "4d 89 7c d8 08",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Reg(DX), x(DI, R10, 8, -8)),
+            "MOVQ  DX, -8(DI, R10, 8)",
+            "4a 89 54 d7 f8",
+        ),
+        (
+            Prog::new(MOVBQZX, x(SI, R9, 1, 8), Addr::Reg(R11)),
+            "MOVBQZX 8(SI, R9, 1), R11",
+            "4e 0f b6 5c 0e 08",
+        ),
+        (
+            Prog::new(MOVB, Addr::Reg(SI), x(DI, R8, 1, 8)),
+            "MOVB  SI, 8(DI, R8, 1)",
+            "42 88 74 07 08",
+        ),
+        (
+            Prog::new(MOVB, Addr::Reg(CX), x(BX, SI, 1, 8)),
+            "MOVB  CX, 8(BX, SI, 1)",
+            "88 4c 33 08",
+        ),
+        (
+            Prog::new(MOVB, Addr::Reg(R10), x(AX, DX, 1, 0)),
+            "MOVB  R10, 0(AX, DX, 1)",
+            "44 88 14 10",
+        ),
+        (
+            Prog::new(LEAQ, x(R9, R15, 8, 16), Addr::Reg(R12)),
+            "LEAQ  16(R9, R15, 8), R12",
+            "4f 8d 64 f9 10",
+        ),
+        (
+            Prog::new(LEAQ, x(BX, SI, 1, 0), Addr::Reg(DI)),
+            "LEAQ  0(BX, SI, 1), DI",
+            "48 8d 3c 33",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Imm(1), m(SP, 8)),
+            "MOVQ  $1, 8(SP)",
+            "48 c7 44 24 08 01 00 00 00",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Imm(-1), m(BP, 24)),
+            "MOVQ  $-1, 24(BP)",
+            "48 c7 45 18 ff ff ff ff",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Imm(100_000), m(R12, 0)),
+            "MOVQ  $100000, 0(R12)",
+            "49 c7 04 24 a0 86 01 00",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Imm(7), x(R13, R14, 8, 8)),
+            "MOVQ  $7, 8(R13, R14, 8)",
+            "4b c7 44 f5 08 07 00 00 00",
+        ),
+        (
+            Prog {
+                reg: Some(R8),
+                ..Prog::new(IMULQ, Addr::Imm(3), Addr::Reg(R9))
+            },
+            "IMULQ $3, R8, R9",
+            "4d 6b c8 03",
+        ),
+        (
+            Prog {
+                reg: Some(BX),
+                ..Prog::new(IMULQ, Addr::Imm(1000), Addr::Reg(R12))
+            },
+            "IMULQ $1000, BX, R12",
+            "4c 69 e3 e8 03 00 00",
+        ),
+        (
+            Prog {
+                reg: Some(AX),
+                ..Prog::new(IMULQ, Addr::Imm(-1), Addr::Reg(AX))
+            },
+            "IMULQ $-1, AX, AX",
+            "48 6b c0 ff",
+        ),
+        (
+            Prog::new(ORQ, Addr::Imm(6), Addr::Reg(BX)),
+            "ORQ   $6, BX",
+            "48 83 cb 06",
+        ),
+        (
+            Prog::new(ORQ, Addr::Imm(1024), Addr::Reg(R14)),
+            "ORQ   $1024, R14",
+            "49 81 ce 00 04 00 00",
+        ),
+        (
+            Prog::new(ADDQ, Addr::Imm(1), Addr::Reg(R8)),
+            "ADDQ  $1, R8",
+            "49 83 c0 01",
+        ),
+        (
+            Prog::new(ADDQ, Addr::Imm(100_000), Addr::Reg(R15)),
+            "ADDQ  $100000, R15",
+            "49 81 c7 a0 86 01 00",
+        ),
+        (
+            Prog::new(SUBQ, Addr::Imm(1), Addr::Reg(R13)),
+            "SUBQ  $1, R13",
+            "49 83 ed 01",
+        ),
+        (
+            Prog::new(ANDQ, Addr::Imm(1), Addr::Reg(R9)),
+            "ANDQ  $1, R9",
+            "49 83 e1 01",
+        ),
+        (
+            Prog::new(CMPQ, Addr::Reg(R10), Addr::Imm(3)),
+            "CMPQ  R10, $3",
+            "49 83 fa 03",
+        ),
+        (
+            Prog::new(CMPQ, Addr::Reg(R12), Addr::Imm(100_000)),
+            "CMPQ  R12, $100000",
+            "49 81 fc a0 86 01 00",
+        ),
+        (
+            Prog::new(CMPQ, Addr::Reg(R14), Addr::Reg(R9)),
+            "CMPQ  R14, R9",
+            "4d 39 ce",
+        ),
+        (
+            Prog::new(SHLQ, Addr::Imm(3), Addr::Reg(CX)),
+            "SHLQ  $3, CX",
+            "48 c1 e1 03",
+        ),
+        (
+            Prog::new(SHRQ, Addr::Imm(63), Addr::Reg(R11)),
+            "SHRQ  $63, R11",
+            "49 c1 eb 3f",
+        ),
+        (
+            Prog::new(SARQ, Addr::Imm(63), Addr::Reg(R9)),
+            "SARQ  $63, R9",
+            "49 c1 f9 3f",
+        ),
+        (
+            Prog::new(MOVQ, m(R8, 0), Addr::Reg(AX)),
+            "MOVQ  0(R8), AX",
+            "49 8b 00",
+        ),
+        (
+            Prog::new(MOVQ, m(R9, 0), Addr::Reg(AX)),
+            "MOVQ  0(R9), AX",
+            "49 8b 01",
+        ),
+        (
+            Prog::new(MOVQ, m(R10, 0), Addr::Reg(AX)),
+            "MOVQ  0(R10), AX",
+            "49 8b 02",
+        ),
+        (
+            Prog::new(MOVQ, m(R11, 0), Addr::Reg(AX)),
+            "MOVQ  0(R11), AX",
+            "49 8b 03",
+        ),
+        (
+            Prog::new(MOVQ, m(R12, 0), Addr::Reg(AX)),
+            "MOVQ  0(R12), AX",
+            "49 8b 04 24",
+        ),
+        (
+            Prog::new(MOVQ, m(R13, 0), Addr::Reg(AX)),
+            "MOVQ  0(R13), AX",
+            "49 8b 45 00",
+        ),
+        (
+            Prog::new(MOVQ, m(R14, 0), Addr::Reg(AX)),
+            "MOVQ  0(R14), AX",
+            "49 8b 06",
+        ),
+        (
+            Prog::new(MOVQ, m(R15, 0), Addr::Reg(AX)),
+            "MOVQ  0(R15), AX",
+            "49 8b 07",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Reg(R8), m(R12, 0)),
+            "MOVQ  R8, 0(R12)",
+            "4d 89 04 24",
+        ),
+        (
+            Prog::new(MOVQ, Addr::Reg(R15), m(R13, 0)),
+            "MOVQ  R15, 0(R13)",
+            "4d 89 7d 00",
+        ),
+        (
+            Prog::new(MOVBQZX, m(R12, 0), Addr::Reg(R13)),
+            "MOVBQZX 0(R12), R13",
+            "4d 0f b6 2c 24",
+        ),
+        (
+            Prog::new(MOVB, Addr::Reg(R14), m(R13, 0)),
+            "MOVB  R14, 0(R13)",
+            "45 88 75 00",
+        ),
+        (
+            Prog::new(SETEQ, Addr::None, Addr::Reg(R15)),
+            "SETEQ R15",
+            "41 0f 94 c7",
+        ),
+    ]);
+}
+
+#[test]
+fn an_index_or_scale_the_sib_byte_cannot_hold_has_no_row() {
+    for (index, scale) in [(SP, 8), (AX, 3)] {
+        let from = Addr::MemIndex {
+            base: AX,
+            index,
+            scale,
+            off: 0,
+        };
+        let progs = [
+            Prog::new(TEXT, Addr::sym("f"), Addr::None),
+            Prog::new(MOVQ, from, Addr::Reg(AX)),
+        ];
+        assert!(encode(&progs).is_err());
+    }
+}
+
+const BRANCHES: [As; 11] = [JMP, JOS, JCS, JAE, JEQ, JNE, JLT, JGE, JLE, JGT, JMP];
+
+// Each branch forward over `gap` bytes of code, then back to the start
+fn over(gap: usize) -> Vec<u8> {
+    let mut progs = vec![
         Prog::new(TEXT, Addr::sym("f"), Addr::None),
         Prog::new(LABEL, Addr::Label(0), Addr::None),
-        Prog::new(JNE, Addr::None, Addr::Label(1)),
-        Prog::new(JEQ, Addr::None, Addr::Label(1)),
-        Prog::new(JOS, Addr::None, Addr::Label(1)),
-        Prog::new(JCS, Addr::None, Addr::Label(1)),
-        Prog::new(JMP, Addr::None, Addr::Label(0)),
+    ];
+    progs.extend(BRANCHES.map(|as_| Prog::new(as_, Addr::None, Addr::Label(1))));
+    progs.extend(vec![Prog::new(RET, Addr::None, Addr::None); gap]);
+    progs.extend([
         Prog::new(LABEL, Addr::Label(1), Addr::None),
-        Prog::new(RET, Addr::None, Addr::None),
-    ])
-    .unwrap();
+        Prog::new(JMP, Addr::None, Addr::Label(0)),
+    ]);
+    encode(&progs).unwrap().bytes
+}
+
+#[test]
+fn a_label_branch_is_two_bytes_when_it_reaches() {
     assert_eq!(
-        hex(&encoded.bytes),
-        "0f 85 17 00 00 00 0f 84 11 00 00 00 0f 80 0b 00 00 00 0f 82 05 00 00 00 e9 e3 ff ff ff c3"
+        hex(&over(1)),
+        "eb 15 70 13 72 11 73 0f 74 0d 75 0b 7c 09 7d 07 7e 05 7f 03 eb 01 c3 eb e7"
     );
-    assert_eq!(encoded.relocs, []);
+    // The first branch jumps over the ten after it and the gap
+    let furthest = 127 - 20;
+    let short = over(furthest);
+    assert_eq!(short.len(), 22 + furthest + 5);
+    assert_eq!(short[..2], [0xeb, 0x7f]);
+    assert_eq!(hex(&short[22 + furthest..]), "e9 7a ff ff ff");
+}
+
+#[test]
+fn a_label_branch_that_does_not_reach_takes_a_32_bit_displacement() {
+    let bytes = over(200);
+    assert_eq!(
+        hex(&bytes[..64]),
+        "e9 03 01 00 00 0f 80 fd 00 00 00 0f 82 f7 00 00 00 0f 83 f1 00 00 00 \
+         0f 84 eb 00 00 00 0f 85 e5 00 00 00 0f 8c df 00 00 00 0f 8d d9 00 00 00 \
+         0f 8e d3 00 00 00 0f 8f cd 00 00 00 e9 c8 00 00 00"
+    );
+    assert_eq!(hex(&bytes[264..]), "e9 f3 fe ff ff");
+}
+
+#[test]
+fn a_branch_that_grows_can_push_another_out_of_reach() {
+    // Alone, L1 is 127 bytes past the first branch, but the second one, to L2, is long
+    let code = |n| vec![Prog::new(RET, Addr::None, Addr::None); n];
+    let progs = [
+        vec![
+            Prog::new(TEXT, Addr::sym("f"), Addr::None),
+            Prog::new(JEQ, Addr::None, Addr::Label(1)),
+            Prog::new(JMP, Addr::None, Addr::Label(2)),
+            Prog::new(CALL, Addr::None, Addr::sym("g")),
+        ],
+        code(120),
+        vec![Prog::new(LABEL, Addr::Label(1), Addr::None)],
+        code(20),
+        vec![
+            Prog::new(LABEL, Addr::Label(2), Addr::None),
+            Prog::new(CALL, Addr::None, Addr::sym("h")),
+        ],
+    ]
+    .concat();
+    let encoded = encode(&progs).unwrap();
+    assert_eq!(
+        hex(&encoded.bytes[..16]),
+        "0f 84 82 00 00 00 e9 91 00 00 00 e8 00 00 00 00"
+    );
+    // The relocations move with the code
+    let at: Vec<usize> = encoded
+        .relocs
+        .iter()
+        .map(|reloc| match reloc {
+            Reloc::Pcrel32 { at, .. } => *at,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(at, [12, 16 + 140 + 1]);
 }
 
 #[test]

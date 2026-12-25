@@ -1,6 +1,8 @@
 //! amd64 instruction selection and encoding table, after Go's `optab`: each row is keyed by
 //! opcode and operand classes. `CMPQ a, b` sets the flags from `a - b`, as in Go.
 
+use std::collections::HashMap;
+
 use super::{Encoded, Reloc};
 use crate::build::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, SiteId, Term, VReg, site_symbol};
 use crate::build::prog::{self, Addr, As, CALL, JMP, LABEL, LabelId, Prog, RET, Reg, TEXT};
@@ -41,8 +43,8 @@ macro_rules! opcodes {
 
 opcodes!(
     MOVQ, LEAQ, SYSCALL, ADDQ, SUBQ, PUSHQ, POPQ, IMULQ, ANDQ, ORQ, SHLQ, SHRQ, SARQ, NEGQ, CQO,
-    IDIVQ, DIVQ, CMPQ, TESTQ, SETEQ, SETNE, SETLT, SETLE, SETGT, SETGE, SETCS, MOVBQZX, MOVB, JEQ,
-    JNE, JOS, JCS,
+    IDIVQ, DIVQ, CMPQ, TESTQ, SETEQ, SETNE, SETLT, SETLE, SETGT, SETGE, SETCS, MOVBQZX, MOVB, MOVL,
+    XORL, JEQ, JNE, JOS, JCS, JAE, JLT, JLE, JGT, JGE,
 );
 
 const REX_W: u8 = 0x48;
@@ -88,7 +90,7 @@ fn class(addr: &Addr) -> Class {
         Addr::Reg(_) => Class::Reg,
         Addr::Imm(value) if i32::try_from(*value).is_ok() => Class::Imm32,
         Addr::Imm(_) => Class::Imm64,
-        Addr::Mem { .. } => Class::Mem,
+        Addr::Mem { .. } | Addr::MemIndex { .. } => Class::Mem,
         Addr::Sym { .. } => Class::Sym,
         Addr::Label(_) => Class::Label,
         Addr::MemPre { .. } | Addr::MemPost { .. } | Addr::Shifted { .. } => Class::Arm64,
@@ -104,10 +106,30 @@ fn modrm(md: u8, reg: Reg, rm: Reg) -> u8 {
     (md << 6) | ((reg & 7) << 3) | (rm & 7)
 }
 
-// ModRM (plus SIB and displacement) for `[base + off]`. No displacement when it is zero and
-// the base allows it, else disp8 when it fits, else disp32. SP and R12 need a SIB byte; BP
-// and R13 with mod 00 would mean RIP-relative, so they always take a displacement.
-fn mem(reg: Reg, base: Reg, off: i32) -> Vec<u8> {
+// The REX bits (X for the index, B for the base) and the ModRM, SIB, and displacement bytes of
+// a memory operand. No displacement when it is zero and the base allows it, else disp8 when it
+// fits, else disp32. SP and R12 need a SIB byte, as does an index; BP and R13 with mod 00 would
+// mean RIP-relative (or no base, in a SIB byte), so they always take a displacement.
+fn mem(reg: Reg, addr: &Addr) -> Option<(u8, Vec<u8>)> {
+    let (base, index, off) = match *addr {
+        Addr::Mem { base, off } => (base, None, off),
+        Addr::MemIndex {
+            base,
+            index,
+            scale,
+            off,
+        } if index != SP => {
+            let scale = match scale {
+                1 => 0,
+                2 => 1,
+                4 => 2,
+                8 => 3,
+                _ => return None,
+            };
+            (base, Some((index, scale)), off)
+        }
+        _ => return None,
+    };
     let disp: Vec<u8> = match i8::try_from(off) {
         Ok(0) if base & 7 != BP => Vec::new(),
         Ok(disp) => disp.to_le_bytes().to_vec(),
@@ -118,24 +140,21 @@ fn mem(reg: Reg, base: Reg, off: i32) -> Vec<u8> {
         1 => 1,
         _ => 2,
     };
-    let mut out = vec![modrm(md, reg, base)];
-    if base & 7 == SP {
-        out.push(0x24); // SIB: no index, base in ModRM.rm
-    }
+    let mut out = match index {
+        // The SIB byte has ModRM's layout: scale, index, base
+        Some((index, scale)) => vec![modrm(md, reg, SP), modrm(scale, index, base)],
+        None if base & 7 == SP => vec![modrm(md, reg, base), 0x24],
+        None => vec![modrm(md, reg, base)],
+    };
     out.extend(disp);
-    out
+    let x = index.map_or(0, |(index, _)| (index >> 3) << 1);
+    Some((x | (base >> 3), out))
 }
 
 // 50+r / 58+r: REX.B only for R8-R15, no REX.W (64-bit is the default operand size)
 fn push_pop(opcode: u8, reg: Reg) -> Vec<u8> {
     let rex = (reg >= R8).then_some(0x41);
     rex.into_iter().chain([opcode | (reg & 7)]).collect()
-}
-
-// A byte register in ModRM.reg needs a REX prefix for SPL..DIL (4-7) and R8B..R15B, and so
-// does a memory base of R8-R15
-fn rex_byte(reg: Reg, base: Reg) -> Option<u8> {
-    (reg >= SP || base >= R8).then_some(0x40 | ((reg >> 3) << 2) | (base >> 3))
 }
 
 // `/digit` group-1 ALU op with an immediate: 83 /digit ib, or 81 /digit id
@@ -158,23 +177,119 @@ fn pcrel(bytes: &mut Vec<u8>, relocs: &mut Vec<Reloc>, name: &str, off: i32) {
     bytes.extend([0; 4]);
 }
 
+fn shift_digit(op: As) -> u8 {
+    match op {
+        SHLQ => 4,
+        SHRQ => 5,
+        _ => 7,
+    }
+}
+
 // The condition code of each Jcc and SETcc, the low nibble of 0F 8x / 0F 9x
 fn condition(op: As) -> Option<u8> {
     Some(match op {
         JOS => 0x0,
         JCS | SETCS => 0x2,
+        JAE => 0x3,
         JEQ | SETEQ => 0x4,
         JNE | SETNE => 0x5,
-        SETLT => 0xc,
-        SETGE => 0xd,
-        SETLE => 0xe,
-        SETGT => 0xf,
+        JLT | SETLT => 0xc,
+        JGE | SETGE => 0xd,
+        JLE | SETLE => 0xe,
+        JGT | SETGT => 0xf,
         _ => return None,
     })
 }
 
-/// Encodes one function: a `TEXT` followed by its body. Branches to labels always use the
-/// 32-bit displacement form and are patched once every label's offset is known.
+// A branch to a label, left out of the bytes until `relax` picks its form
+struct Branch {
+    /// Its offset in the bytes without any branch.
+    at: usize,
+    to: LabelId,
+    /// `None` for `JMP`.
+    condition: Option<u8>,
+    long: bool,
+}
+
+impl Branch {
+    fn len(&self) -> usize {
+        match (self.long, self.condition) {
+            (false, _) => 2,
+            (true, None) => 5,
+            (true, Some(_)) => 6,
+        }
+    }
+}
+
+// Puts the branches into `bytes`, each in its 2-byte form when the displacement fits. Every
+// branch starts short and only ever grows, so the loop ends. `labels` holds each label's offset
+// in `bytes` and the number of branches before it.
+fn relax(
+    name: &str,
+    bytes: &[u8],
+    relocs: &mut [Reloc],
+    labels: &HashMap<LabelId, (usize, usize)>,
+    mut branches: Vec<Branch>,
+) -> Result<Vec<u8>, String> {
+    let targets = branches
+        .iter()
+        .map(|branch| {
+            labels
+                .get(&branch.to)
+                .copied()
+                .ok_or_else(|| format!("internal error: undefined label L{} in {name}", branch.to))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let too_large = || format!("internal error: {name} is too large");
+    let mut displacements = vec![0i32; branches.len()];
+    // `before[k]` is the size of the first `k` branches
+    let mut before = vec![0; branches.len() + 1];
+    loop {
+        for (k, branch) in branches.iter().enumerate() {
+            before[k + 1] = before[k] + branch.len();
+        }
+        let mut grew = false;
+        for (k, (branch, (at, count))) in branches.iter_mut().zip(&targets).enumerate() {
+            let target = i64::try_from(at + before[*count]).map_err(|_| too_large())?;
+            let end = i64::try_from(branch.at + before[k + 1]).map_err(|_| too_large())?;
+            displacements[k] = i32::try_from(target - end).map_err(|_| too_large())?;
+            if !branch.long && i8::try_from(displacements[k]).is_err() {
+                branch.long = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for reloc in relocs {
+        if let Reloc::Pcrel32 { at, .. } = reloc {
+            *at += before[branches.partition_point(|branch| branch.at < *at)];
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len() + before[branches.len()]);
+    let mut copied = 0;
+    for (branch, displacement) in branches.iter().zip(displacements) {
+        out.extend(&bytes[copied..branch.at]);
+        copied = branch.at;
+        let displacement = displacement.to_le_bytes();
+        match (branch.long, branch.condition) {
+            // EB cb, 70+cc cb, E9 cd, 0F 80+cc cd
+            (false, None) => out.extend([0xeb, displacement[0]]),
+            (false, Some(cc)) => out.extend([0x70 | cc, displacement[0]]),
+            (true, None) => out.push(0xe9),
+            (true, Some(cc)) => out.extend([0x0f, 0x80 | cc]),
+        }
+        if branch.long {
+            out.extend(displacement);
+        }
+    }
+    out.extend(&bytes[copied..]);
+    Ok(out)
+}
+
+/// Encodes one function: a `TEXT` followed by its body. A branch to a label takes the 8-bit
+/// displacement form when it reaches.
 ///
 /// # Errors
 /// An internal error naming the `Prog` when the list does not start with `TEXT`, an operand
@@ -195,29 +310,31 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
             dump(&progs[..progs.len().min(1)]).trim()
         ));
     };
+    let no_row = |prog: &Prog| {
+        format!(
+            "internal error: amd64 has no encoding for `{}` in {name}",
+            dump(std::slice::from_ref(prog)).trim()
+        )
+    };
     let mut bytes = Vec::new();
     let mut relocs = Vec::new();
-    let mut labels: Vec<(LabelId, usize)> = Vec::new();
-    let mut fixups: Vec<(usize, LabelId)> = Vec::new();
+    let mut labels: HashMap<LabelId, (usize, usize)> = HashMap::new();
+    let mut branches: Vec<Branch> = Vec::new();
     for prog in body {
         let row = (prog.as_, class(&prog.from), prog.reg, class(&prog.to));
         match (row, &prog.from, &prog.to) {
             ((LABEL, Class::Label, None, Class::None), Addr::Label(label), _) => {
-                labels.push((*label, bytes.len()));
-            }
-            ((JMP, Class::None, None, Class::Label), _, Addr::Label(label)) => {
-                // E9 cd
-                bytes.push(0xe9);
-                fixups.push((bytes.len(), *label));
-                bytes.extend([0; 4]);
+                labels.insert(*label, (bytes.len(), branches.len()));
             }
             ((op, Class::None, None, Class::Label), _, Addr::Label(label))
-                if condition(op).is_some() && op.0 >= JEQ.0 =>
+                if op == JMP || (condition(op).is_some() && op.0 >= JEQ.0) =>
             {
-                // 0F 80+cc cd
-                bytes.extend([0x0f, 0x80 | condition(op).unwrap_or(0)]);
-                fixups.push((bytes.len(), *label));
-                bytes.extend([0; 4]);
+                branches.push(Branch {
+                    at: bytes.len(),
+                    to: *label,
+                    condition: condition(op),
+                    long: false,
+                });
             }
             ((JMP, Class::None, None, Class::Sym), _, Addr::Sym { name, off }) => {
                 bytes.push(0xe9);
@@ -248,34 +365,59 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 bytes.extend([rex_w(*to, 0), 0x8b, modrm(0, *to, 5)]);
                 pcrel(&mut bytes, &mut relocs, name, *off);
             }
-            ((LEAQ, Class::Mem, None, Class::Reg), Addr::Mem { base, off }, Addr::Reg(to)) => {
-                // 8D /r
-                bytes.extend([rex_w(*to, *base), 0x8d]);
-                bytes.extend(mem(*to, *base, *off));
+            ((LEAQ | MOVQ | MOVBQZX, Class::Mem, None, Class::Reg), from, Addr::Reg(to)) => {
+                // 8D /r; 8B /r: MOV r64, r/m64; REX.W 0F B6 /r: MOVZX r64, r/m8
+                let opcode: &[u8] = match prog.as_ {
+                    LEAQ => &[0x8d],
+                    MOVQ => &[0x8b],
+                    _ => &[0x0f, 0xb6],
+                };
+                let (rex, operand) = mem(*to, from).ok_or_else(|| no_row(prog))?;
+                bytes.push(rex_w(*to, 0) | rex);
+                bytes.extend(opcode);
+                bytes.extend(operand);
             }
-            ((MOVQ, Class::Mem, None, Class::Reg), Addr::Mem { base, off }, Addr::Reg(to)) => {
-                // 8B /r: MOV r64, r/m64
-                bytes.extend([rex_w(*to, *base), 0x8b]);
-                bytes.extend(mem(*to, *base, *off));
-            }
-            ((MOVQ, Class::Reg, None, Class::Mem), Addr::Reg(from), Addr::Mem { base, off }) => {
+            ((MOVQ, Class::Reg, None, Class::Mem), Addr::Reg(from), to) => {
                 // 89 /r: MOV r/m64, r64
-                bytes.extend([rex_w(*from, *base), 0x89]);
-                bytes.extend(mem(*from, *base, *off));
+                let (rex, operand) = mem(*from, to).ok_or_else(|| no_row(prog))?;
+                bytes.extend([rex_w(*from, 0) | rex, 0x89]);
+                bytes.extend(operand);
             }
-            ((MOVBQZX, Class::Mem, None, Class::Reg), Addr::Mem { base, off }, Addr::Reg(to)) => {
-                // REX.W 0F B6 /r: MOVZX r64, r/m8
-                bytes.extend([rex_w(*to, *base), 0x0f, 0xb6]);
-                bytes.extend(mem(*to, *base, *off));
+            ((MOVQ, Class::Imm32, None, Class::Mem), Addr::Imm(value), to) => {
+                // C7 /0 id: sign-extended imm32
+                let value = i32::try_from(*value).map_err(|err| err.to_string())?;
+                let (rex, operand) = mem(0, to).ok_or_else(|| no_row(prog))?;
+                bytes.extend([REX_W | rex, 0xc7]);
+                bytes.extend(operand);
+                bytes.extend(value.to_le_bytes());
+            }
+            (
+                (MOVL, Class::Imm32 | Class::Imm64, None, Class::Reg),
+                Addr::Imm(value),
+                Addr::Reg(to),
+            ) if u32::try_from(*value).is_ok() => {
+                // B8+r id: the upper half is cleared
+                let value = u32::try_from(*value).map_err(|err| err.to_string())?;
+                bytes.extend((*to >= R8).then_some(0x41));
+                bytes.push(0xb8 | (to & 7));
+                bytes.extend(value.to_le_bytes());
+            }
+            ((XORL, Class::Reg, None, Class::Reg), Addr::Reg(from), Addr::Reg(to)) => {
+                // 31 /r: XOR r/m32, r32; the upper half is cleared
+                let rex = ((from >> 3) << 2) | (to >> 3);
+                bytes.extend((rex != 0).then_some(0x40 | rex));
+                bytes.extend([0x31, modrm(3, *from, *to)]);
             }
             ((MOVBQZX, Class::Reg, None, Class::Reg), Addr::Reg(from), Addr::Reg(to)) => {
                 bytes.extend([rex_w(*to, *from), 0x0f, 0xb6, modrm(3, *to, *from)]);
             }
-            ((MOVB, Class::Reg, None, Class::Mem), Addr::Reg(from), Addr::Mem { base, off }) => {
-                // 88 /r: MOV r/m8, r8
-                bytes.extend(rex_byte(*from, *base));
+            ((MOVB, Class::Reg, None, Class::Mem), Addr::Reg(from), to) => {
+                // 88 /r: MOV r/m8, r8. SPL..DIL need a REX prefix, as R8B..R15B do
+                let (rex, operand) = mem(*from, to).ok_or_else(|| no_row(prog))?;
+                let rex = ((from >> 3) << 2) | rex;
+                bytes.extend((*from >= SP || rex != 0).then_some(0x40 | rex));
                 bytes.push(0x88);
-                bytes.extend(mem(*from, *base, *off));
+                bytes.extend(operand);
             }
             ((op, Class::Reg, None, Class::Reg), Addr::Reg(from), Addr::Reg(to))
                 if matches!(op, ADDQ | SUBQ | ANDQ | ORQ | TESTQ) =>
@@ -304,11 +446,12 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 pcrel(&mut bytes, &mut relocs, name, *off);
             }
             ((op, Class::Imm32, None, Class::Reg), Addr::Imm(value), Addr::Reg(to))
-                if matches!(op, ADDQ | SUBQ | ANDQ) =>
+                if matches!(op, ADDQ | ORQ | SUBQ | ANDQ) =>
             {
                 let value = i32::try_from(*value).map_err(|err| err.to_string())?;
                 let digit = match op {
                     ADDQ => 0,
+                    ORQ => 1,
                     SUBQ => 5,
                     _ => 4,
                 };
@@ -318,14 +461,34 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
                 // 0F AF /r: IMUL r64 (to), r/m64 (from)
                 bytes.extend([rex_w(*to, *from), 0x0f, 0xaf, modrm(3, *to, *from)]);
             }
+            ((IMULQ, Class::Imm32, Some(from), Class::Reg), Addr::Imm(value), Addr::Reg(to)) => {
+                // 6B /r ib, 69 /r id: r64 (to) = r/m64 (from) * imm
+                let value = i32::try_from(*value).map_err(|err| err.to_string())?;
+                let short = i8::try_from(value).ok();
+                let opcode = if short.is_some() { 0x6b } else { 0x69 };
+                bytes.extend([rex_w(*to, from), opcode, modrm(3, *to, from)]);
+                match short {
+                    Some(byte) => bytes.extend(byte.to_le_bytes()),
+                    None => bytes.extend(value.to_le_bytes()),
+                }
+            }
+            (
+                (SHLQ | SHRQ | SARQ, Class::Imm32, None, Class::Reg),
+                Addr::Imm(value),
+                Addr::Reg(to),
+            ) if (0..64).contains(value) => {
+                // C1 /4, /5, or /7 ib
+                let count = u8::try_from(*value).map_err(|err| err.to_string())?;
+                bytes.extend([
+                    rex_w(0, *to),
+                    0xc1,
+                    modrm(3, shift_digit(prog.as_), *to),
+                    count,
+                ]);
+            }
             ((SHLQ | SHRQ | SARQ, Class::Reg, None, Class::Reg), Addr::Reg(CX), Addr::Reg(to)) => {
                 // D3 /4, /5, or /7: shift r/m64 by CL
-                let digit = match prog.as_ {
-                    SHLQ => 4,
-                    SHRQ => 5,
-                    _ => 7,
-                };
-                bytes.extend([rex_w(0, *to), 0xd3, modrm(3, digit, *to)]);
+                bytes.extend([rex_w(0, *to), 0xd3, modrm(3, shift_digit(prog.as_), *to)]);
             }
             ((NEGQ, Class::None, None, Class::Reg), _, Addr::Reg(to)) => {
                 // F7 /3
@@ -366,25 +529,10 @@ pub fn encode(progs: &[Prog]) -> Result<Encoded, String> {
             }
             ((RET, Class::None, None, Class::None), _, _) => bytes.push(0xc3),
             ((SYSCALL, Class::None, None, Class::None), _, _) => bytes.extend([0x0f, 0x05]),
-            _ => {
-                return Err(format!(
-                    "internal error: amd64 has no encoding for `{}` in {name}",
-                    dump(std::slice::from_ref(prog)).trim()
-                ));
-            }
+            _ => return Err(no_row(prog)),
         }
     }
-    for (at, label) in fixups {
-        let target = labels
-            .iter()
-            .find(|(id, _)| *id == label)
-            .map(|(_, offset)| *offset)
-            .ok_or_else(|| format!("internal error: undefined label L{label} in {name}"))?;
-        let disp = i64::try_from(target).unwrap_or(0) - i64::try_from(at + 4).unwrap_or(0);
-        let disp =
-            i32::try_from(disp).map_err(|_| format!("internal error: {name} is too large"))?;
-        bytes[at..at + 4].copy_from_slice(&disp.to_le_bytes());
-    }
+    let bytes = relax(name, &bytes, &mut relocs, &labels, branches)?;
     Ok(Encoded {
         name: name.clone(),
         bytes,
@@ -418,6 +566,26 @@ fn op(as_: As, from: Addr, to: Addr) -> Prog {
 
 fn jump(as_: As, label: LabelId) -> Prog {
     Prog::new(as_, Addr::None, Addr::Label(label))
+}
+
+fn setcc(cmp: CmpOp) -> As {
+    match cmp {
+        CmpOp::Eq => SETEQ,
+        CmpOp::Ne => SETNE,
+        CmpOp::Lt => SETLT,
+        CmpOp::Le => SETLE,
+        CmpOp::Gt => SETGT,
+        CmpOp::Ge => SETGE,
+        CmpOp::ULt => SETCS,
+    }
+}
+
+// Loads the report `symbol` and enters `rt.fault`
+fn raise(symbol: &str) -> [Prog; 2] {
+    [
+        op(LEAQ, Addr::sym(symbol), reg(AX)),
+        op(JMP, Addr::None, Addr::sym("rt.fault")),
+    ]
 }
 
 // Selection state for one function
@@ -461,10 +629,7 @@ impl Selector {
     }
 
     fn raise(&mut self, symbol: &str) {
-        self.out.extend([
-            op(LEAQ, Addr::sym(symbol), reg(AX)),
-            op(JMP, Addr::None, Addr::sym("rt.fault")),
-        ]);
+        self.out.extend(raise(symbol));
     }
 
     fn checked(&mut self, chk: ChkOp, v: VReg, a: VReg, b: VReg, site: SiteId) {
@@ -594,18 +759,9 @@ impl Selector {
             Inst::Cmp(cmp, v, a, b) => {
                 self.load(*a, AX);
                 self.load(*b, CX);
-                let set = match cmp {
-                    CmpOp::Eq => SETEQ,
-                    CmpOp::Ne => SETNE,
-                    CmpOp::Lt => SETLT,
-                    CmpOp::Le => SETLE,
-                    CmpOp::Gt => SETGT,
-                    CmpOp::Ge => SETGE,
-                    CmpOp::ULt => SETCS,
-                };
                 self.out.extend([
                     op(CMPQ, reg(AX), reg(CX)),
-                    op(set, Addr::None, reg(AX)),
+                    op(setcc(*cmp), Addr::None, reg(AX)),
                     op(MOVBQZX, reg(AX), reg(AX)),
                 ]);
                 self.store(AX, *v);
@@ -657,6 +813,28 @@ impl Selector {
     }
 }
 
+// The arguments of the widest call, or `None` for a leaf
+fn max_args(function: &LirFn) -> Option<usize> {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter_map(|inst| match inst {
+            Inst::Call(_, _, args) => Some(args.len()),
+            _ => None,
+        })
+        .max()
+}
+
+// Whether a self tail call jumps back to the entry block, after the prologue
+fn reenters(function: &LirFn) -> bool {
+    function.blocks.iter().any(|block| match &block.term {
+        Term::Jump(to) => *to == 0,
+        Term::Branch(_, then, otherwise) => *then == 0 || *otherwise == 0,
+        Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => false,
+    })
+}
+
 /// Instruction selection, docs/build.md's v1 rule: every vreg lives in a stack slot, and each
 /// `Inst` loads its operands into `AX`/`CX`, computes, and stores the result.
 ///
@@ -669,16 +847,7 @@ impl Selector {
 #[must_use]
 pub fn select(function: &LirFn) -> Vec<Prog> {
     let params = function.params;
-    let max_args = function
-        .blocks
-        .iter()
-        .flat_map(|block| &block.insts)
-        .filter_map(|inst| match inst {
-            Inst::Call(_, _, args) => Some(args.len()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
+    let max_args = max_args(function).unwrap_or(0);
     let locals = usize::try_from(function.vregs - params).unwrap_or(0);
     let frame =
         i64::try_from((8 * locals + 8 * (max_args + 1)).next_multiple_of(16)).unwrap_or(i64::MAX);
@@ -701,12 +870,7 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
         mov(reg(SP), reg(BP)),
         op(SUBQ, Addr::Imm(frame), reg(SP)),
     ]);
-    // A self tail call jumps back to the entry block, after the prologue
-    let entry_label = function.blocks.iter().any(|block| match &block.term {
-        Term::Jump(to) => *to == 0,
-        Term::Branch(_, then, otherwise) => *then == 0 || *otherwise == 0,
-        Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => false,
-    });
+    let entry_label = reenters(function);
     for (id, block) in function.blocks.iter().enumerate() {
         if id > 0 || entry_label {
             let label = LabelId::try_from(id).unwrap_or(LabelId::MAX);
@@ -723,6 +887,10 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
     }
     s.out
 }
+
+#[path = "amd64_release.rs"]
+mod release;
+pub use release::select_release;
 
 #[cfg(test)]
 #[path = "amd64_tests.rs"]

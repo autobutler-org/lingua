@@ -14,6 +14,7 @@ mod dce;
 mod div;
 mod inline;
 mod range;
+pub(super) mod regalloc;
 mod sroa;
 
 use super::lir::{LirFn, LirProgram};

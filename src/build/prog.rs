@@ -38,6 +38,14 @@ pub enum Addr {
         base: Reg,
         off: i32,
     },
+    /// amd64 scaled index: the 8-byte word at `base + index * scale + off`. `scale` is 1, 2, 4,
+    /// or 8, and `index` is not the stack pointer.
+    MemIndex {
+        base: Reg,
+        index: Reg,
+        scale: u8,
+        off: i32,
+    },
     /// arm64 pre-index: `base += off`, then the word at `base`.
     MemPre {
         base: Reg,
@@ -117,6 +125,16 @@ impl Prog {
             Addr::Reg(reg) => Some(reg_name(*reg).to_owned()),
             Addr::Imm(value) => Some(format!("${value}")),
             Addr::Mem { base, off } => Some(format!("{off}({})", reg_name(*base))),
+            Addr::MemIndex {
+                base,
+                index,
+                scale,
+                off,
+            } => Some(format!(
+                "{off}({}, {}, {scale})",
+                reg_name(*base),
+                reg_name(*index)
+            )),
             Addr::MemPre { base, off } => Some(format!("{off}({})!", reg_name(*base))),
             Addr::MemPost { base, off } => Some(format!("({}){off:+}", reg_name(*base))),
             Addr::Shifted { reg, op, amount } => {
@@ -204,6 +222,16 @@ mod tests {
             ),
             Prog::new(MOVQ, Addr::Mem { base: 1, off: -8 }, Addr::Reg(0)),
             Prog::new(MOVQ, Addr::Reg(0), Addr::Mem { base: 1, off: 0 }),
+            Prog::new(
+                MOVQ,
+                Addr::MemIndex {
+                    base: 1,
+                    index: 0,
+                    scale: 8,
+                    off: 8,
+                },
+                Addr::Reg(0),
+            ),
             Prog::new(MOVQ, Addr::MemPre { base: 1, off: -16 }, Addr::Reg(0)),
             Prog::new(MOVQ, Addr::MemPost { base: 1, off: 16 }, Addr::Reg(0)),
             Prog::new(
@@ -221,7 +249,7 @@ mod tests {
         ];
         assert_eq!(
             dump(&progs, op_name, reg_name),
-            "TEXT f(SB)\n  MOVQ  $-2, AX\n  MOVQ  CX, AX, CX\n  MOVQ  msg+8(SB), CX\n  MOVQ  msg-8(SB), CX\n  MOVQ  -8(CX), AX\n  MOVQ  AX, 0(CX)\n  MOVQ  -16(CX)!, AX\n  MOVQ  (CX)+16, AX\n  MOVQ  CX ASR 63, AX\n  RET\nLABEL L3\n  JMP   L3\n"
+            "TEXT f(SB)\n  MOVQ  $-2, AX\n  MOVQ  CX, AX, CX\n  MOVQ  msg+8(SB), CX\n  MOVQ  msg-8(SB), CX\n  MOVQ  -8(CX), AX\n  MOVQ  AX, 0(CX)\n  MOVQ  8(CX, AX, 8), AX\n  MOVQ  -16(CX)!, AX\n  MOVQ  (CX)+16, AX\n  MOVQ  CX ASR 63, AX\n  RET\nLABEL L3\n  JMP   L3\n"
         );
     }
 }
