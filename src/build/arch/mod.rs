@@ -42,6 +42,8 @@ impl Reloc {
 pub enum Arch {
     Amd64,
     Arm64,
+    /// Written straight from LIR by `link::wasm`: it has no `Prog` or [`Encoded`] form.
+    Wasm32,
 }
 
 /// One function after encoding: its bytes and the relocations into them.

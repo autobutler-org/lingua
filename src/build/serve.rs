@@ -366,6 +366,7 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             Target::LinuxAmd64 => 0,
             Target::LinuxArm64 => 1,
             Target::DarwinArm64 => 2,
+            Target::Wasm32 => 3,
         });
         body.push(match job.options.cache {
             Cache::Default => 0,
@@ -562,6 +563,7 @@ impl<'a> Reader<'a> {
             0 => Target::LinuxAmd64,
             1 => Target::LinuxArm64,
             2 => Target::DarwinArm64,
+            3 => Target::Wasm32,
             _ => return None,
         };
         let cache = match self.u8()? {
@@ -739,15 +741,24 @@ mod tests {
             target: Target::LinuxAmd64,
             ..job.clone()
         };
-        let body = encode_jobs("/tmp/work", &[job, lir, amd64]).unwrap();
+        let wasm32 = Job {
+            target: Target::Wasm32,
+            ..job.clone()
+        };
+        let body = encode_jobs("/tmp/work", &[job, lir, amd64, wasm32]).unwrap();
         let Request::Jobs { cwd, jobs } = decode_request(&body).unwrap() else {
             panic!("not a job request");
         };
         assert_eq!(cwd, "/tmp/work");
-        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs.len(), 4);
         assert_eq!(
-            [jobs[0].target, jobs[1].target, jobs[2].target],
-            [Target::DarwinArm64, Target::LinuxArm64, Target::LinuxAmd64]
+            [0, 1, 2, 3].map(|i: usize| jobs[i].target),
+            [
+                Target::DarwinArm64,
+                Target::LinuxArm64,
+                Target::LinuxAmd64,
+                Target::Wasm32
+            ]
         );
         assert_eq!(jobs[0].stop, Stage::Write);
         assert_eq!(jobs[1].stop, Stage::Lir);

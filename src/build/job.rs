@@ -56,7 +56,7 @@ impl Profile {
         }
     }
 
-    /// The file one-shot `lingua build` writes for this profile.
+    /// The file one-shot `lingua build` writes an executable of this profile to.
     #[must_use]
     pub const fn output_name(self) -> &'static str {
         match self {
@@ -83,18 +83,26 @@ pub enum Target {
     LinuxArm64,
     /// Always dynamic: a [`Link::Static`] build is the same image.
     DarwinArm64,
+    /// A WebAssembly module for any host that supplies its three imports (`link::wasm`).
+    /// [`Link`] changes nothing.
+    Wasm32,
 }
 
 impl Target {
     /// The supported targets as a message lists them.
-    pub const LIST: &str = "`linux/amd64`, `linux/arm64`, or `darwin/arm64`";
+    pub const LIST: &str = "`linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`";
 
-    /// `linux/amd64`, `linux/arm64`, or `darwin/arm64`. Anything else is `None`.
+    /// `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`. Anything else is `None`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::LinuxAmd64, Self::LinuxArm64, Self::DarwinArm64]
-            .into_iter()
-            .find(|target| target.as_str() == name)
+        [
+            Self::LinuxAmd64,
+            Self::LinuxArm64,
+            Self::DarwinArm64,
+            Self::Wasm32,
+        ]
+        .into_iter()
+        .find(|target| target.as_str() == name)
     }
 
     /// The name [`Target::parse`] reads.
@@ -104,6 +112,17 @@ impl Target {
             Self::LinuxAmd64 => "linux/amd64",
             Self::LinuxArm64 => "linux/arm64",
             Self::DarwinArm64 => "darwin/arm64",
+            Self::Wasm32 => "wasm32",
+        }
+    }
+
+    /// The file one-shot `lingua build` writes for this target and `profile`.
+    #[must_use]
+    pub const fn output_name(self, profile: Profile) -> &'static str {
+        match (self, profile) {
+            (Self::Wasm32, Profile::Debug) => "lingua-out.wasm",
+            (Self::Wasm32, Profile::Release) => "lingua-out-release.wasm",
+            _ => profile.output_name(),
         }
     }
 
@@ -141,6 +160,7 @@ impl Target {
         match self {
             Self::LinuxAmd64 => Arch::Amd64,
             Self::LinuxArm64 | Self::DarwinArm64 => Arch::Arm64,
+            Self::Wasm32 => Arch::Wasm32,
         }
     }
 }
@@ -167,7 +187,7 @@ pub struct Job {
     /// What the executable runs on, and the instructions [`Stage::Asm`] prints. [`Job::new`]
     /// makes a [`Target::LinuxAmd64`] job on every host; the CLI defaults to the host.
     pub target: Target,
-    /// Where the executable is written. One-shot `lingua build` uses [`Profile::output_name`].
+    /// Where the executable is written. One-shot `lingua build` uses [`Target::output_name`].
     /// Only [`Stage::Write`] writes it.
     pub output: PathBuf,
     /// The last stage this job runs. [`Job::new`] makes a [`Stage::Write`] job.
@@ -396,6 +416,7 @@ fn decode(symbols: &[Symbol], job: SymbolId, value: &Value) -> Option<Submitted>
         "LinuxAmd64" => Some(Target::LinuxAmd64),
         "LinuxArm64" => Some(Target::LinuxArm64),
         "DarwinArm64" => Some(Target::DarwinArm64),
+        "Wasm32" => Some(Target::Wasm32),
         _ => return None,
     };
     (*id == job).then_some(Submitted {
@@ -437,7 +458,7 @@ mod tests {
 
     #[test]
     fn targets_parse_and_map_from_the_host() {
-        for name in ["linux/amd64", "linux/arm64", "darwin/arm64"] {
+        for name in ["linux/amd64", "linux/arm64", "darwin/arm64", "wasm32"] {
             assert_eq!(Target::parse(name).map(Target::as_str), Some(name));
             assert!(Target::LIST.contains(name));
         }
