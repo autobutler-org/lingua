@@ -282,3 +282,134 @@ fn run_matches_the_e2e_fixtures() {
     assert!(!dir.join("lingua-out").exists());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+const TRACED: &str = "fn count(n: Int, sum: Int) -> Int
+  pure
+  example \"three\"
+    n: 3
+    sum: 0
+    -> 6
+  end
+
+  if n == 0
+    return sum
+  end
+  return count(n: n - 1, sum: sum + n)
+end fn count
+
+fn label(n: Int) -> Text
+  pure
+  example \"six\"
+    n: 6
+    -> \"sum 6\"
+  end
+
+  return \"sum {n}\"
+end fn label
+
+fn main() -> Nothing
+  pure
+
+  log(label(count(n: 3, sum: 0)))
+  log(label(count(n: 1, sum: 0)))
+  return nothing
+end fn main
+";
+
+#[test]
+fn run_trace_prints_each_function_after_the_program() {
+    let dir = workdir("trace");
+    std::fs::write(dir.join("traced.lf"), TRACED).unwrap();
+    let plain = lingua(&dir, &["run", "traced.lf"]);
+    assert_eq!(stderr(&plain), "sum 6\nsum 1\n");
+    let output = lingua(&dir, &["run", "--trace", "traced.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(
+        stderr(&output),
+        "sum 6
+sum 1
+trace: 82 steps, 32 bytes allocated, 16 bytes live at the peak
+fuel  calls  tail calls  alloc bytes  peak live  function
+  60      2           4            0          0  traced.count
+  14      1           0            0         16  traced.main
+   8      2           0           32         16  traced.label
+"
+    );
+}
+
+#[test]
+fn run_trace_accounts_for_every_step_of_a_fault() {
+    let dir = workdir("trace_fuel");
+    std::fs::write(dir.join("spin.lf"), SPIN).unwrap();
+    let output = lingua(&dir, &["run", "--trace", "--fuel", "10", "spin.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(text.starts_with("fault L042: "), "{text}");
+    assert!(text.contains("\ntrace: 10 steps, "), "{text}");
+}
+
+#[test]
+fn check_profile_examples_ranks_examples_and_comptime_roots() {
+    let dir = workdir("profile_examples");
+    std::fs::write(
+        dir.join("m.lf"),
+        "const big = sum_to(100)
+
+fn sum_to(n: Int) -> Int
+  pure
+  example \"ten\"
+    n: 10
+    -> 55
+  end
+  example \"too far\"
+    n: 1000000
+    -> 0
+  end
+
+  var sum = 0
+  for i in 0 until n + 1
+    set sum = sum + i
+  end
+  return sum
+end fn sum_to
+",
+    )
+    .unwrap();
+    let plain = lingua(&dir, &["check", "m.lf"]);
+    let output = lingua(&dir, &["check", "--profile-examples", "m.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(text.starts_with(&stderr(&plain)), "{text}");
+    assert_eq!(
+        &text[stderr(&plain).len()..],
+        "  fuel  of limit  example or comptime root
+100000      100%  m.lf:9:3 sum_to example \"too far\"
+   516        0%  m.lf:1:13 `big`
+    66        0%  m.lf:5:3 sum_to example \"ten\"
+"
+    );
+
+    // The table is not part of the JSON
+    let json = lingua(
+        &dir,
+        &["check", "--format", "json", "--profile-examples", "m.lf"],
+    );
+    let plain = lingua(&dir, &["check", "--format", "json", "m.lf"]);
+    assert_eq!(json.stdout, plain.stdout);
+    assert!(stderr(&json).contains("100000"), "{}", stderr(&json));
+}
+
+#[test]
+fn check_profile_examples_shows_the_top_ten() {
+    let dir = workdir("profile_top");
+    let consts: Vec<String> = (0..13).map(|i| format!("const c{i} = {i} + 1\n")).collect();
+    std::fs::write(dir.join("m.lf"), consts.concat()).unwrap();
+    let output = lingua(&dir, &["check", "--profile-examples", "m.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert_eq!(text.matches("m.lf:").count(), 10, "{text}");
+    assert!(text.ends_with("3 more not shown\n"), "{text}");
+    let output = lingua(&dir, &["expand", "--profile-examples", "m.lf"]);
+    assert_eq!(output.status.code(), Some(2));
+}

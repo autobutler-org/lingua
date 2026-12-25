@@ -76,7 +76,17 @@ impl Checker<'_> {
                     .map(|(id, (m, f))| (*id, (*m, f)))
                     .collect();
                 let loaded = (!self.is_dry()).then_some(self.loaded);
-                eval::fold(&self.symbols, files, functions, loaded, m, root, what)
+                let costs = self.loaded.costs.as_ref();
+                eval::fold(
+                    &self.symbols,
+                    files,
+                    functions,
+                    loaded,
+                    m,
+                    root,
+                    what,
+                    costs,
+                )
             };
             match folded {
                 Ok(e) => return Some(e),
