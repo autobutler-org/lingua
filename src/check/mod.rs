@@ -43,6 +43,7 @@ use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 
 pub use catalog::explain;
 pub use pack::pack;
+pub(crate) use pack::sees;
 pub use package::{Cache, Options, is_module_key, resolve};
 pub(crate) use package::{Loaded, Parse, parse_module};
 pub use query::{Analysis, analyze};
@@ -243,7 +244,7 @@ pub struct Checked {
     /// Functions whose examples do not run (see the module docs).
     skip: HashSet<SymbolId>,
     /// Each product's fields in declaration order.
-    fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
+    pub(crate) fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
     /// Folded consts as literal TIR.
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.
