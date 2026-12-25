@@ -594,7 +594,10 @@ fn lir_and_asm_take_a_profile() {
             &[command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
         );
         assert_eq!(release.status.code(), Some(0), "{}", stderr(&release));
-        assert!(release.stdout.len() < debug.stdout.len(), "{command}");
+        assert_ne!(release.stdout, debug.stdout, "{command}");
+        // The heap watermark, which only release has
+        let text = String::from_utf8_lossy(&release.stdout);
+        assert!(text.contains("rt.heap_ptr"), "{command}");
         for (args, want) in [
             (
                 [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],

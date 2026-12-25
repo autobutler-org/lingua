@@ -194,6 +194,7 @@ fn cfg_threads_merges_and_prunes_but_keeps_loops() {
             block(vec![], Term::Ret(None)),
         ],
         stack_site: None,
+        returns_scalar: false,
     };
     super::cfg::run(&mut function);
     let [entry, head, body, stuck] = function.blocks.as_slice() else {
@@ -564,14 +565,22 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
     assert!(!super::inline::run(&mut functions));
 }
 
-// Instructions, blocks, and registers of the user functions
+// Instructions, blocks, and registers of the user functions, without heap watermarks: those
+// add instructions to save memory, and here only the cleanup passes are measured
 fn counts(source: &str, profile: Profile) -> [usize; 3] {
     let program = check(
         &[root().join("tests/e2e").join(source)],
         &Options::default(),
     )
     .unwrap();
-    let functions = lower_with(&program, profile).unwrap().functions;
+    let mut lowered = lower_with(&program, Profile::Debug).unwrap();
+    if profile == Profile::Release {
+        for function in &mut lowered.functions {
+            function.returns_scalar = false;
+        }
+        super::optimize(&mut lowered);
+    }
+    let functions = lowered.functions;
     let sum = |f: fn(&LirFn) -> usize| functions.iter().map(f).sum();
     [
         sum(|f| f.blocks.iter().map(|b| b.insts.len()).sum()),
@@ -581,7 +590,7 @@ fn counts(source: &str, profile: Profile) -> [usize; 3] {
 }
 
 #[test]
-fn release_shrinks_instructions_blocks_and_registers() {
+fn cleanup_shrinks_instructions_blocks_and_registers() {
     for source in ["factorial.lf", "while_collatz.lf", "order_total.lf"] {
         let debug = counts(source, Profile::Debug);
         let release = counts(source, Profile::Release);

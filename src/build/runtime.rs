@@ -127,7 +127,8 @@ fn for_each(b: &mut FnBuilder, n: VReg, body: impl FnOnce(&mut FnBuilder, VReg))
     );
 }
 
-// rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks, zeroed, never freed
+// rt.alloc(bytes) -> ptr: bump allocation over mmap'd chunks. A block is not always zeroed:
+// a release build reuses heap (`opt::arena`)
 fn alloc() -> LirFn {
     let mut b = FnBuilder::new("rt.alloc", 1, None);
     let seven = b.konst(7);
@@ -287,7 +288,7 @@ fn copy() -> LirFn {
     b.finish()
 }
 
-// rt.text_new(len) -> text with `len` set and zeroed bytes
+// rt.text_new(len) -> text with `len` set and its bytes left to the caller
 fn text_new() -> LirFn {
     let mut b = FnBuilder::new("rt.text_new", 1, None);
     let size = add_n(&mut b, 0, 8);
