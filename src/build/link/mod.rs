@@ -1,6 +1,7 @@
 //! Whole-program linkers, one per container format, and the layout and relocation code they
 //! share.
 
+mod dwarf;
 pub mod elf;
 pub mod macho;
 
@@ -157,6 +158,7 @@ mod tests {
             name: name.to_owned(),
             bytes: vec![0; 4],
             relocs: relocs.collect(),
+            line_map: vec![],
         }
     }
 

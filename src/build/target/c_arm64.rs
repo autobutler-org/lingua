@@ -33,6 +33,7 @@ pub(super) fn op3(as_: As, from: Addr, n: Reg, to: Reg) -> Prog {
         from,
         reg: Some(n),
         to: Addr::Reg(to),
+        loc: None,
     }
 }
 

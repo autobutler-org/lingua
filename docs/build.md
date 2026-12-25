@@ -44,7 +44,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 - A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
 - Lazy binding and PLT stubs. Every import is bound at load.
 - Register allocation or SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)); `debug` runs none.
-- Debug info. No DWARF and no symbol table in v1. Both are later work.
+- Full debug info. A debug ELF image has a symbol table and a line table (see [ELF64](#elf64-linux)), but no `.debug_info`, so no types, variables, or scopes. A Mach-O image has neither table.
 - Windows, `darwin/amd64`, 32-bit targets.
 - A garbage collector or any freeing of memory.
 - Concurrency. `lingua1` has one thread.
@@ -232,7 +232,7 @@ A release build fuses a `Match` whose scrutinee is an `Index` with `checked = tr
 
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
-**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a promoted compound is `const.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps and never in the binary, which has no symbol table in v1.
+**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a promoted compound is `const.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps, and the function names also in the symbol table of a debug ELF image.
 
 #### LIR dump
 
@@ -754,8 +754,11 @@ Relocations are resolved after layout, when every symbol has an address. A displ
 | program headers | `PT_LOAD` text (R+X), `PT_LOAD` rodata (R), `PT_LOAD` data (R+W, `p_filesz = 0`), `PT_GNU_STACK` (R+W, not executable) |
 | `PT_INTERP`, `PT_DYNAMIC` | absent by default; present with `--dynamic` |
 | section headers | `.text`, `.rodata`, `.bss`, `.shstrtab`, plus the dynamic sections below when present, for `objdump` and `readelf` only |
+| debug sections | `.symtab`, `.strtab`, and `.debug_line`, last and not loaded; `debug` profile only |
 
 By default the kernel maps the segments and jumps to `e_entry`, and there is nothing to relocate.
+
+**Debug sections.** `.symtab` has one `STB_GLOBAL STT_FUNC` symbol per linked function, runtime and shims included, with its address and encoded size. `.debug_line` is one DWARF v4 line program (`src/build/link/dwarf.rs`) with a sequence per user function. Debug lowering records the module and line of each LIR instruction and terminator in `LirFn.lines`; selection copies them to each `Prog`, and encoding keeps an entry in `Encoded.line_map` wherever they change. A prologue has the line of the function header, and an out-of-line fault stub the line of its check. Runtime functions have no lines. The file table holds module paths as diagnostics print them. The LIR and `Prog` dumps do not show positions. `objdump -d` and `perf` read the symbols, and `objdump --dwarf=decodedline` and `llvm-dwarfdump --debug-line` the lines. `gdb` and `addr2line` find a line table through `.debug_info`, so they show function names only.
 
 With `--dynamic` the file adds:
 
@@ -873,7 +876,7 @@ The backend adds no persistent artifact other than `./lingua-out`. In memory it 
 |---|---|---|
 | `LirProgram` | `src/build/lir` | lowering through selection |
 | `Vec<Prog>` per function | `src/build/arch` | selection through encoding |
-| encoded function: `Vec<u8>`, `Vec<Reloc>`, label offsets | `src/build/arch` | encoding through layout |
+| encoded function: `Vec<u8>`, `Vec<Reloc>`, label offsets, line map | `src/build/arch` | encoding through layout |
 | symbol table: name to segment and offset | `src/build/link` | layout through write |
 | output image: `Vec<u8>` | `src/build/link` | written once, then signed on darwin |
 
@@ -891,6 +894,7 @@ src/build/arch/arm64.rs   selection and encoding table
 src/build/target/         rt0, raw shims per os/arch, C shims per arch
 src/build/link/mod.rs     import slot names, layout and relocation shared by ELF and Mach-O
 src/build/link/elf.rs     ELF64 writer, static and --dynamic
+src/build/link/dwarf.rs   .debug_line of a debug ELF image
 src/build/link/macho.rs   Mach-O writer, bind opcodes, code signature
 src/sha256.rs             SHA-256
 ```

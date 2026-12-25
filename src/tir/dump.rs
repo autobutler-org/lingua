@@ -254,7 +254,7 @@ impl Names<'_> {
                 variant,
                 payload,
                 body,
-                span: _,
+                ..
             } => node(
                 "while-is",
                 [
