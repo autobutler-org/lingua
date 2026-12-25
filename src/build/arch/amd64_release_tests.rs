@@ -1,17 +1,41 @@
-//! `select_release` against `select`: both run in a small machine on the same random functions
-//! and must agree on the result, the calls, the faults, and memory.
+//! `select_release` against `select`: both run in a small machine on the same random functions,
+//! each under its own ABI, and must agree on the result, the calls, the faults, and memory.
 
 use super::*;
 use crate::build::arch::amd64::{
-    SETCS, SETEQ, SETGE, SETGT, SETLE, SETLT, SETNE, dump, encode, select,
+    BP, SETCS, SETEQ, SETGE, SETGT, SETLE, SETLT, SETNE, dump, encode, select,
 };
+use crate::build::lir::Abi;
 
 const HEAP: i64 = 0x1000;
 const HEAP_SIZE: i64 = 1024;
 const SYMBOL: i64 = 0x2000;
 const STACK_TOP: i64 = 0x1_0000;
 const STACK_SIZE: i64 = 0x4000;
-const CALLER_BP: i64 = 0x7777;
+const UNTOUCHED: i64 = -0x4444;
+
+// The registers a function gives back as it got them
+fn preserved(abi: Abi) -> &'static [Reg] {
+    match abi {
+        Abi::Stack => &[BP],
+        Abi::Register => &[BP, R12, R13, R14, R15],
+    }
+}
+
+// Argument `i` for a callee entered with its first stack word at `area`
+fn place(abi: Abi, i: usize, area: i64) -> Addr {
+    match abi {
+        Abi::Register if i < ARGS.len() => reg(ARGS[i]),
+        Abi::Register => Addr::Sym {
+            name: String::new(),
+            off: i32::try_from(area + word(i - ARGS.len())).unwrap(),
+        },
+        Abi::Stack => Addr::Sym {
+            name: String::new(),
+            off: i32::try_from(area + word(i)).unwrap(),
+        },
+    }
+}
 
 #[derive(Debug, PartialEq)]
 enum Stop {
@@ -38,6 +62,7 @@ enum Flags {
 }
 
 struct Machine {
+    abi: Abi,
     regs: [i64; 16],
     mem: Vec<u8>,
     flags: Flags,
@@ -84,6 +109,7 @@ impl Machine {
                 .wrapping_mul((*scale).into())
                 .wrapping_add(self.regs[*base as usize])
                 .wrapping_add((*off).into()),
+            Addr::Sym { name, off } if name.is_empty() => (*off).into(),
             Addr::Sym { name, off } => symbol(name) + i64::from(*off),
             _ => panic!("{addr:?}"),
         }
@@ -124,23 +150,28 @@ impl Machine {
         }
     }
 
-    // A callee of `args` arguments: clobbers every register and its own incoming area
-    fn call(&mut self, args: i64, calls: &mut Vec<Vec<i64>>) {
+    // A callee of `args` arguments: clobbers every register it may and its own incoming area
+    fn call(&mut self, args: usize, calls: &mut Vec<Vec<i64>>) {
         let sp = self.regs[SP as usize];
         assert_eq!(sp % 16, 0, "misaligned at a call");
-        let passed: Vec<i64> = (0..args).map(|i| self.load(sp + 8 * i)).collect();
+        let abi = self.abi;
+        let places = || (0..args).map(|i| place(abi, i, sp));
+        let passed: Vec<i64> = places().map(|at| self.read(&at)).collect();
         let result = passed.iter().fold(17, |hash: i64, arg| {
             hash.wrapping_mul(31).wrapping_add(*arg)
         });
-        for i in 0..args {
-            self.store(sp + 8 * i, -0x5555);
+        for at in places() {
+            self.write(&at, -0x5555);
         }
-        self.store(sp + 8 * args, result);
         calls.push(passed);
         for (r, value) in (0..).zip(&mut self.regs) {
-            if r != SP && r != BP {
+            if r != SP && !preserved(abi).contains(&r) {
                 *value = -0x6666;
             }
+        }
+        match abi {
+            Abi::Stack => self.store(sp + word(args), result),
+            Abi::Register => self.regs[AX as usize] = result,
         }
         self.flags = Flags::Garbage;
     }
@@ -185,10 +216,11 @@ impl Machine {
 
 // Runs `progs` on `args`, or gives up after `STEPS` instructions
 #[allow(clippy::too_many_lines)]
-fn run(progs: &[Prog], args: &[i64]) -> Option<Outcome> {
+fn run(abi: Abi, progs: &[Prog], args: &[i64]) -> Option<Outcome> {
     const STEPS: usize = 4000;
     let mut m = Machine {
-        regs: [-0x4444; 16],
+        abi,
+        regs: [UNTOUCHED; 16],
         mem: vec![0; at(STACK_TOP)],
         flags: Flags::Garbage,
     };
@@ -196,13 +228,11 @@ fn run(progs: &[Prog], args: &[i64]) -> Option<Outcome> {
         m.mem[at(HEAP + i)] = u8::try_from(i * 7 % 251).unwrap();
     }
     // Return address, arguments, result
-    let sp = STACK_TOP - 8 * 9;
+    let sp = STACK_TOP - 8 * 13;
     m.regs[SP as usize] = sp;
-    m.regs[BP as usize] = CALLER_BP;
-    for (i, arg) in (1..).zip(args) {
-        m.store(sp + 8 * i, *arg);
+    for (i, arg) in args.iter().enumerate() {
+        m.write(&place(abi, i, sp + 8), *arg);
     }
-    let result = sp + 8 * (1 + i64::try_from(args.len()).unwrap());
     let mut calls = Vec::new();
     let mut pc = 1;
     let mut stop = None;
@@ -216,11 +246,14 @@ fn run(progs: &[Prog], args: &[i64]) -> Option<Outcome> {
             }
             (JMP, _, Addr::Sym { .. }) | (RET, ..) => {
                 assert_eq!(m.regs[SP as usize], sp);
-                assert_eq!(m.regs[BP as usize], CALLER_BP);
-                stop = Some(if prog.as_ == RET {
-                    Stop::Return(m.load(result))
-                } else {
-                    Stop::Tail((1..=args.len()).map(|i| m.load(sp + word(i))).collect())
+                for r in preserved(abi) {
+                    assert_eq!(m.regs[*r as usize], UNTOUCHED, "{}", dump(progs));
+                }
+                let places = (0..args.len()).map(|i| place(abi, i, sp + 8));
+                stop = Some(match (prog.as_, abi) {
+                    (RET, Abi::Stack) => Stop::Return(m.load(sp + word(1 + args.len()))),
+                    (RET, Abi::Register) => Stop::Return(m.regs[AX as usize]),
+                    _ => Stop::Tail(places.map(|at| m.read(&at)).collect()),
                 });
             }
             (as_, Addr::None, Addr::Label(label)) => {
@@ -352,12 +385,12 @@ const NUMBERS: [i64; 16] = [
     i64::MAX,
     i64::MIN,
 ];
-const PARAMS: u32 = 4;
 
 // A function under construction. `v0` is the heap and never changes; `vars` are defined on
 // entry and assigned anywhere; `values` have one definition, in this block or the entry block.
 struct Builder {
     random: Random,
+    params: u32,
     vregs: u32,
     vars: Vec<VReg>,
     values: Vec<VReg>,
@@ -523,7 +556,7 @@ impl Builder {
                 self.push(v, Inst::Cmp(op, v, a, b));
             }
             13 => {
-                let args: Vec<VReg> = (0..self.random.below(4)).map(|_| self.any()).collect();
+                let args: Vec<VReg> = (0..self.random.below(10)).map(|_| self.any()).collect();
                 let v = (self.random.below(3) > 0).then(|| self.dest());
                 self.insts
                     .push(Inst::Call(v, format!("g{}", args.len()), args));
@@ -551,7 +584,7 @@ impl Builder {
         match self.random.below(8) {
             0 => Term::Jump(self.random.below(blocks)),
             1 => Term::Ret(Some(self.any())),
-            2 => Term::TailCall("t".to_owned()),
+            2 => Term::TailCall("t".to_owned(), self.params),
             3 => Term::Raise(self.site(), 0),
             _ => {
                 let c = if self.random.below(4) > 0 {
@@ -570,16 +603,19 @@ impl Builder {
 fn function(seed: u64) -> LirFn {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let vars = 1 + random.below(9);
+    // Some with parameters on the stack
+    let params = 1 + random.below(9);
     let mut b = Builder {
         random,
-        vregs: PARAMS + vars,
-        vars: (1..PARAMS + vars).collect(),
+        params,
+        vregs: params + vars,
+        vars: (1..params + vars).collect(),
         values: Vec::new(),
         insts: Vec::new(),
         sites: 0,
     };
     // Defines every variable that is not a parameter
-    for v in PARAMS..PARAMS + vars {
+    for v in params..params + vars {
         let n = b.random.pick(&NUMBERS);
         b.insts.push(Inst::Const(v, n));
     }
@@ -605,7 +641,7 @@ fn function(seed: u64) -> LirFn {
         .collect();
     LirFn {
         name: "f".to_owned(),
-        params: PARAMS,
+        params,
         vregs: b.vregs,
         blocks,
         stack_site: seed.is_multiple_of(2).then_some(0),
@@ -617,22 +653,24 @@ fn function(seed: u64) -> LirFn {
 
 #[test]
 fn release_selection_agrees_with_debug_selection_on_random_functions() {
-    let (mut ran, mut leaves) = (0, 0);
+    let (mut ran, mut leaves, mut saves) = (0, 0, 0);
     for seed in 1..=20_000 {
         let function = function(seed);
         let (debug, release) = (select(&function), select_release(&function));
         assert!(encode(&release).is_ok(), "{:?}", encode(&release));
-        leaves += u32::from(!release.iter().any(|prog| prog.as_ == PUSHQ));
+        let moves_sp = |prog: &Prog| matches!((prog.as_, &prog.to), (SUBQ, Addr::Reg(SP)));
+        saves += u32::from(release.iter().any(|prog| prog.as_ == PUSHQ));
+        leaves += u32::from(!release.iter().any(|p| p.as_ == PUSHQ || moves_sp(p)));
         let mut random = Random(seed);
         let args: Vec<i64> = std::iter::once(HEAP)
-            .chain((1..PARAMS).map(|_| random.pick(&NUMBERS)))
+            .chain((1..function.params).map(|_| random.pick(&NUMBERS)))
             .collect();
         // A function that loops too long says nothing
-        let Some(want) = run(&debug, &args) else {
+        let Some(want) = run(Abi::Stack, &debug, &args) else {
             continue;
         };
         ran += 1;
-        let got = run(&release, &args);
+        let got = run(Abi::Register, &release, &args);
         assert!(
             got.as_ref() == Some(&want),
             "seed {seed}, args {args:?}\n{}\n{}\nwant {:?} {:?}\ngot {:?}",
@@ -643,7 +681,10 @@ fn release_selection_agrees_with_debug_selection_on_random_functions() {
             got.map(|got| (got.stop, got.calls)),
         );
     }
-    assert!(ran > 10_000 && leaves > 1000, "{ran} ran, {leaves} leaves");
+    assert!(
+        ran > 10_000 && leaves > 1000 && saves > 1000,
+        "{ran} ran, {leaves} leaves, {saves} save registers"
+    );
 }
 
 fn one_block(params: u32, vregs: u32, insts: Vec<Inst>, term: Term) -> LirFn {
@@ -677,12 +718,11 @@ fn a_leaf_has_no_frame_and_folds_its_addresses_and_constants() {
     assert_eq!(
         dump(&select_release(&function)),
         "TEXT f(SB)
-  MOVQ  8(SP), BX
-  MOVQ  16(SP), SI
-  MOVQ  8(BX, SI, 8), BX
-  IMULQ $5, BX, BX
+  MOVQ  AX, R9
+  MOVQ  8(R9, BX, 8), R9
+  IMULQ $5, R9, R9
   JOS   L1
-  MOVQ  BX, 24(SP)
+  MOVQ  R9, AX
   RET
 LABEL L1
   LEAQ  site.1(SB), AX
@@ -697,12 +737,12 @@ fn an_address_is_not_folded_past_a_change_to_what_it_reads() {
     insts.insert(3, Inst::Const(1, 0));
     let function = one_block(2, 6, insts, Term::Ret(Some(5)));
     let text = dump(&select_release(&function));
-    assert!(text.contains("  LEAQ  0(BX, SI, 8), "), "{text}");
+    assert!(text.contains("  LEAQ  0("), "{text}");
 }
 
 #[test]
-fn only_what_a_call_would_clobber_gets_a_slot() {
-    // v1 = load v0; v2 = g(v1); v3 = v1 + v2, so v1 is spilled and v2 is not
+fn what_is_live_across_a_call_is_in_a_register_the_callee_saves() {
+    // v1 = load v0; v2 = g(v1); v3 = v1 + v2, so v1 outlives the call and v2 does not
     let insts = vec![
         Inst::Load(1, 0, 0),
         Inst::Call(Some(2), "g".to_owned(), vec![1]),
@@ -712,24 +752,18 @@ fn only_what_a_call_would_clobber_gets_a_slot() {
     assert_eq!(
         dump(&select_release(&function)),
         "TEXT f(SB)
-  LEAQ  -48(SP), R11
+  LEAQ  -24(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L1
-  PUSHQ BP
-  MOVQ  SP, BP
-  SUBQ  $32, SP
-  MOVQ  16(BP), BX
-  MOVQ  0(BX), AX
-  MOVQ  AX, -8(BP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  PUSHQ R12
+  MOVQ  AX, R9
+  MOVQ  0(R9), R12
+  MOVQ  R12, AX
   CALL  g(SB)
-  MOVQ  8(SP), BX
-  MOVQ  -8(BP), AX
-  ADDQ  AX, BX
-  MOVQ  BX, 24(BP)
-  MOVQ  BP, SP
-  POPQ  BP
+  MOVQ  AX, R9
+  ADDQ  R9, R12
+  MOVQ  R12, AX
+  POPQ  R12
   RET
 LABEL L1
   LEAQ  site.0(SB), AX
@@ -739,16 +773,69 @@ LABEL L1
 }
 
 #[test]
-fn a_tail_call_writes_back_only_the_parameters_that_changed() {
-    let insts = vec![Inst::Const(2, 1), Inst::Bin(BinOp::Add, 1, 1, 2)];
-    let function = one_block(2, 3, insts, Term::TailCall("g".to_owned()));
+fn a_seventh_argument_goes_on_the_stack() {
+    let call = Inst::Call(Some(8), "g".to_owned(), vec![1, 0, 2, 3, 4, 5, 6, 7]);
+    let function = one_block(8, 9, vec![call], Term::Ret(Some(8)));
     assert_eq!(
         dump(&select_release(&function)),
         "TEXT f(SB)
-  MOVQ  16(SP), BX
-  ADDQ  $1, BX
-  MOVQ  BX, 16(SP)
+  LEAQ  -56(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L1
+  PUSHQ R12
+  PUSHQ R13
+  SUBQ  $24, SP
+  MOVQ  AX, R9
+  MOVQ  CX, R10
+  MOVQ  48(SP), R12
+  MOVQ  56(SP), R13
+  MOVQ  R12, 0(SP)
+  MOVQ  R13, 8(SP)
+  MOVQ  BX, AX
+  MOVQ  R10, CX
+  MOVQ  R9, BX
+  CALL  g(SB)
+  ADDQ  $24, SP
+  POPQ  R13
+  POPQ  R12
+  RET
+LABEL L1
+  LEAQ  site.0(SB), AX
+  JMP   rt.fault(SB)
+"
+    );
+}
+
+#[test]
+fn a_tail_call_passes_as_many_registers_as_its_callee_takes() {
+    // g(v1, v0, 1) from a function of two parameters
+    let insts = vec![
+        Inst::Move(3, 0),
+        Inst::Move(0, 1),
+        Inst::Move(1, 3),
+        Inst::Const(2, 1),
+    ];
+    let function = one_block(2, 4, insts, Term::TailCall("g".to_owned(), 3));
+    assert_eq!(
+        dump(&select_release(&function)),
+        "TEXT f(SB)
+  MOVQ  AX, R9
+  MOVQ  R9, R10
+  MOVQ  BX, R9
+  MOVQ  R10, BX
+  MOVQ  R9, AX
+  MOVL  $1, CX
   JMP   g(SB)
 "
     );
+}
+
+#[test]
+fn a_tail_call_writes_back_only_the_stack_parameters_that_changed() {
+    let insts = vec![Inst::Const(8, 1), Inst::Bin(BinOp::Add, 7, 7, 8)];
+    let function = one_block(8, 9, insts, Term::TailCall("g".to_owned(), 8));
+    let text = dump(&select_release(&function));
+    assert!(text.contains("  MOVQ  24(SP), R12\n"), "{text}");
+    assert_eq!(text.matches(", 24(SP)\n").count(), 1, "{text}");
+    assert!(!text.contains(" 16(SP)"), "{text}");
 }

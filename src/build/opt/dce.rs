@@ -3,13 +3,13 @@
 
 use std::mem;
 
-use crate::build::lir::{Inst, LirFn, Term, VReg};
+use crate::build::lir::{Inst, LirFn, VReg};
 
 pub fn run(function: &mut LirFn) {
     coalesce(function);
     let live = live(function);
     let mut used = vec![false; function.vregs as usize];
-    used[..function.params as usize].fill(true);
+    used[..function.fixed() as usize].fill(true);
     for block in &mut function.blocks {
         block.insts.retain_mut(|inst| {
             if let Inst::Call(result, ..) = inst
@@ -72,8 +72,8 @@ fn coalesce(function: &mut LirFn) {
                 read[*v as usize] += 1;
             }
         }
-        if let Some(v) = block.term.operand_mut() {
-            read[*v as usize] += 1;
+        for v in (0..block.term.passed()).chain(block.term.operand()) {
+            read[v as usize] += 1;
         }
     }
     for block in &mut function.blocks {
@@ -125,9 +125,7 @@ fn live(function: &mut LirFn) -> Vec<bool> {
             }
         }
         work.extend(block.term.operand_mut().map(|v| *v));
-        if matches!(block.term, Term::TailCall(_)) {
-            work.extend(0..function.params);
-        }
+        work.extend(0..block.term.passed());
     }
     let mut live = vec![false; count];
     while let Some(v) = work.pop() {

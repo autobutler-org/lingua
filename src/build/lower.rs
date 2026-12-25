@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::Profile;
 use super::lir::{
-    BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, Report, ReportKind,
-    RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
+    Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, REGISTER_ARGS,
+    Report, ReportKind, RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
 use super::prog::Loc;
 use super::runtime;
@@ -35,13 +35,14 @@ pub fn function_symbol(symbol: &Symbol) -> String {
 struct Lowerer<'a> {
     tir: &'a TirProgram,
     profile: Profile,
+    abi: Abi,
     strings: Vec<String>,
     /// The bytes of each promoted compound literal, `const.<index>`. `Release` only.
     consts: Vec<Vec<u8>>,
     singletons: Vec<RoData>,
     sites: Vec<Site>,
-    /// Each user function's incoming area: its parameter count, or its tail-call group's
-    /// widest. The words past its own parameters are padding.
+    /// Each user function's parameter count, or its tail-call group's widest where the group
+    /// must share one incoming area. The words past its own parameters are padding.
     widths: HashMap<SymbolId, u32>,
     /// `(caller, callee)` for each tail call of another user function.
     tails: Vec<(SymbolId, SymbolId)>,
@@ -295,6 +296,27 @@ impl<'a> Lowerer<'a> {
             .copied()
             .ok_or_else(|| internal(&format!("symbol {id} is not a function in the link set")))
     }
+
+    // Whether functions of these widths can tail call each other: the caller's incoming area
+    // must fit both, and one that is all registers has no area
+    fn joins(&self, a: u32, b: u32) -> bool {
+        a == b || self.abi == Abi::Register && a.max(b) <= REGISTER_ARGS
+    }
+}
+
+/// With fewer different variants or integers than this, a match tests its arms in order.
+const MIN_SEARCH: usize = 5;
+
+// The arms of a match that is a search
+struct Cases<'a> {
+    /// The arms for each tag or integer, in source order.
+    by_key: BTreeMap<i64, Vec<&'a TirArm>>,
+    /// The arm for everything else.
+    default: Option<&'a TirArm>,
+    /// Whether the keys are tags.
+    variants: bool,
+    /// What the key can be.
+    range: (i64, i64),
 }
 
 // Per-function state
@@ -635,7 +657,7 @@ impl<'a> FnLowerer<'a, '_> {
 
     // `return e`. A returned call of a user function in this function's tail-call group reuses
     // the frame: the arguments are evaluated in order into temporaries and moved into the
-    // parameters, which the group shares (`Lowerer.widths`). A self call then restarts at the
+    // first registers, the parameters, which the group shares (`Lowerer.widths`). A self call then restarts at the
     // entry block, after the prologue's stack check; any other call is `TailCall`, which tears
     // the frame down and enters the callee through its prologue. A `Let` is the checker's
     // source-order binding of the arguments.
@@ -650,7 +672,8 @@ impl<'a> FnLowerer<'a, '_> {
                     self.program.tails.push((self.id, *callee));
                 }
                 // Not one group yet; `lower` widens the group and lowers again
-                if self.program.width(*callee)? != self.program.width(self.id)? {
+                let width = self.program.width(*callee)?;
+                if !self.program.joins(width, self.program.width(self.id)?) {
                     return self.ret_value(e);
                 }
                 let temps: Vec<VReg> = self
@@ -665,7 +688,7 @@ impl<'a> FnLowerer<'a, '_> {
                     self.b.jump(0);
                 } else {
                     let name = function_symbol(self.program.symbol(*callee)?);
-                    self.b.tail_call(&name);
+                    self.b.tail_call(&name, width);
                 }
                 Ok(())
             }
@@ -757,7 +780,11 @@ impl<'a> FnLowerer<'a, '_> {
             self.index_arms(list, index, arms, result, join)?;
         } else {
             let value = self.expr(scrutinee)?;
-            for arm in arms {
+            let cases = self.cases(&scrutinee.ty, arms)?;
+            if let Some(cases) = &cases {
+                self.search_arms(value, cases, result, join)?;
+            }
+            for arm in cases.map_or(arms, |_| &[]) {
                 let next = self.b.block();
                 self.pattern(value, &arm.pat, next)?;
                 self.arm_body(arm, result, join)?;
@@ -779,6 +806,106 @@ impl<'a> FnLowerer<'a, '_> {
         self.b.raise(site);
         self.b.switch(join);
         Ok(())
+    }
+
+    // The arms grouped by the variant or integer they are for, when a release build should
+    // search for the group instead of testing the arms in order
+    fn cases(&self, ty: &'a Type, arms: &'a [TirArm]) -> Lowered<Option<Cases<'a>>> {
+        let mut cases = Cases {
+            by_key: BTreeMap::new(),
+            default: None,
+            variants: false,
+            range: self.program.range(ty).unwrap_or((i64::MIN, i64::MAX)),
+        };
+        for arm in arms {
+            let key = match &arm.pat {
+                TirPat::Variant(variant, _) => {
+                    cases.variants = true;
+                    self.program.tag(*variant)?
+                }
+                TirPat::LitInt(n) => *n,
+                // Nothing reaches the arms after it
+                TirPat::Wild | TirPat::Bind(_) => {
+                    cases.default = Some(arm);
+                    break;
+                }
+                TirPat::LitText(_) | TirPat::List(_) => return Ok(None),
+            };
+            cases.by_key.entry(key).or_default().push(arm);
+        }
+        if let (true, Type::Nominal(id)) = (cases.variants, self.program.base(ty)) {
+            let variants = self.program.tir.symbols.iter().filter(
+                |symbol| matches!(symbol.kind, SymbolKind::Variant { parent, .. } if parent == *id),
+            );
+            cases.range = (0, i64::try_from(variants.count()).unwrap_or(i64::MAX) - 1);
+        }
+        let search = self.program.profile == Profile::Release && cases.by_key.len() >= MIN_SEARCH;
+        Ok(search.then_some(cases))
+    }
+
+    // A binary search for `value`'s tag, or `value` itself, then the arms for it in source
+    // order. Leaves the current block where no arm matched.
+    fn search_arms(
+        &mut self,
+        value: VReg,
+        cases: &Cases<'a>,
+        result: Option<VReg>,
+        join: BlockId,
+    ) -> Lowered<()> {
+        let key = if cases.variants {
+            self.b.load(value, 0)
+        } else {
+            value
+        };
+        let blocks: Vec<(i64, BlockId)> = cases
+            .by_key
+            .keys()
+            .map(|key| (*key, self.b.block()))
+            .collect();
+        let miss = self.b.block();
+        self.search(key, cases.range, &blocks, miss);
+        for ((key, block), arms) in blocks.into_iter().zip(cases.by_key.values()) {
+            self.b.switch(block);
+            for arm in arms {
+                let next = self.b.block();
+                if let TirPat::Variant(_, Some(inner)) = &arm.pat {
+                    let payload = self.payload(value, key);
+                    self.pattern(payload, inner, next)?;
+                }
+                self.arm_body(arm, result, join)?;
+                self.b.switch(next);
+            }
+            self.b.jump(miss);
+        }
+        self.b.switch(miss);
+        if let Some(arm) = cases.default {
+            self.pattern(value, &arm.pat, miss)?;
+            self.arm_body(arm, result, join)?;
+        }
+        Ok(())
+    }
+
+    // Branches to the block for `key`, which is in `lo ..= hi`, or to `miss`
+    fn search(&mut self, key: VReg, (lo, hi): (i64, i64), of: &[(i64, BlockId)], miss: BlockId) {
+        match *of {
+            [] => self.b.jump(miss),
+            [(only, block)] if lo == hi && only == lo => self.b.jump(block),
+            [(only, block)] => {
+                let equal = self.b.cmp_imm(CmpOp::Eq, key, only);
+                self.b.branch(equal, block, miss);
+            }
+            _ => {
+                let (low, high) = of.split_at(of.len() / 2);
+                let first = high[0].0;
+                let (below, above) = (self.b.block(), self.b.block());
+                let less = self.b.cmp_imm(CmpOp::Lt, key, first);
+                self.b.branch(less, below, above);
+                self.b.switch(below);
+                self.search(key, (lo, first - 1), low, miss);
+                self.b.switch(above);
+                self.search(key, (first, hi), high, miss);
+            }
+        }
     }
 
     fn arm_body(&mut self, arm: &'a TirArm, result: Option<VReg>, join: BlockId) -> Lowered<()> {
@@ -1003,6 +1130,9 @@ fn lower_fn<'a>(
     if program.profile == Profile::Debug {
         b.track(loc(file, function.span));
     }
+    if program.abi == Abi::Register {
+        b.reserve(REGISTER_ARGS);
+    }
     let mut lowerer = FnLowerer {
         program,
         module,
@@ -1062,12 +1192,12 @@ fn entry(main: &str, takes_process: bool, width: u32) -> LirFn {
 /// Lowers the runtime residue of `program`. Text literals are interned once per program, and
 /// under [`Profile::Release`] so is each compound literal made only of immediates.
 /// `Release` also fuses a matched checked index with its match and joins two or three text
-/// parts without a list.
+/// parts without a list. `abi` decides which functions tail calls can join without padding.
 ///
 /// # Errors
 /// An internal error for TIR that cannot reach the backend: an unknown symbol, a resource
 /// or comptime-only node, or a primitive other than `money.percent`.
-pub fn lower(program: &TirProgram, profile: Profile) -> Lowered<LirProgram> {
+pub fn lower(program: &TirProgram, profile: Profile, abi: Abi) -> Lowered<LirProgram> {
     let own: HashMap<SymbolId, u32> = program
         .modules
         .iter()
@@ -1078,12 +1208,19 @@ pub fn lower(program: &TirProgram, profile: Profile) -> Lowered<LirProgram> {
                 .map_err(|_| internal("too many params"))
         })
         .collect::<Lowered<_>>()?;
-    let (lowered, tails) = lower_with(program, profile, own.clone())?;
-    let widths = group_widths(own.clone(), &tails);
+    let (lowered, tails) = lower_with(program, profile, abi, own.clone())?;
+    let mut widths = group_widths(own.clone(), &tails);
+    if abi == Abi::Register {
+        for (id, width) in &mut widths {
+            if *width <= REGISTER_ARGS {
+                *width = own[id];
+            }
+        }
+    }
     if widths == own {
         Ok(lowered)
     } else {
-        Ok(lower_with(program, profile, widths)?.0)
+        Ok(lower_with(program, profile, abi, widths)?.0)
     }
 }
 
@@ -1091,7 +1228,8 @@ pub fn lower(program: &TirProgram, profile: Profile) -> Lowered<LirProgram> {
 // call leaves the callee's arguments in this frame's parameter slots and its result in this
 // function's result slot, so every member takes the group's widest parameter count and each
 // caller reserves that much. Widening the narrow members is a fixpoint over the tail edges.
-// ponytail: a group is as wide as its widest member, so a narrow function in a wide group
+// `Abi::Register` leaves a group alone when its widest member has no argument on the stack.
+// ponytail: any other group is as wide as its widest member, so a narrow function in a wide group
 // pays padding at every call; per-edge sliding of the return address is the upgrade, and needs
 // callers that do not assume `SP` survives a call.
 fn group_widths(
@@ -1120,11 +1258,13 @@ fn group_widths(
 fn lower_with(
     program: &TirProgram,
     profile: Profile,
+    abi: Abi,
     widths: HashMap<SymbolId, u32>,
 ) -> Lowered<(LirProgram, Vec<(SymbolId, SymbolId)>)> {
     let mut lowerer = Lowerer {
         tir: program,
         profile,
+        abi,
         strings: Vec::new(),
         consts: Vec::new(),
         singletons: Vec::new(),

@@ -58,7 +58,7 @@ fn is_small(function: &LirFn) -> bool {
         && !function
             .blocks
             .iter()
-            .any(|block| matches!(block.term, Term::TailCall(_)))
+            .any(|block| matches!(block.term, Term::TailCall(..)))
 }
 
 fn called(function: &LirFn) -> Vec<&str> {
@@ -67,7 +67,7 @@ fn called(function: &LirFn) -> Vec<&str> {
         .blocks
         .iter()
         .filter_map(|block| match &block.term {
-            Term::TailCall(callee) => Some(callee.as_str()),
+            Term::TailCall(callee, _) => Some(callee.as_str()),
             _ => None,
         });
     calls

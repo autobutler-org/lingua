@@ -384,7 +384,7 @@ fn references(function: &LirFn) -> Vec<String> {
         }
         match &block.term {
             Term::Raise(site, index) => raise(&mut found, *site, *index),
-            Term::TailCall(callee) => found.push(callee.clone()),
+            Term::TailCall(callee, _) => found.push(callee.clone()),
             _ => {}
         }
     }
@@ -441,7 +441,7 @@ fn tail_callees(function: &LirFn) -> impl Iterator<Item = &str> {
         .blocks
         .iter()
         .filter_map(|block| match &block.term {
-            Term::TailCall(callee) => Some(callee.as_str()),
+            Term::TailCall(callee, _) => Some(callee.as_str()),
             _ => None,
         })
 }
@@ -462,7 +462,7 @@ fn merge<'a>(group: &[&'a LirFn]) -> Result<(LirFn, HashMap<&'a str, BlockId>), 
             for target in block.term.targets_mut() {
                 *target += start;
             }
-            if let Term::TailCall(callee) = &block.term {
+            if let Term::TailCall(callee, _) = &block.term {
                 let to = starts.get(callee.as_str()).ok_or_else(|| {
                     internal(&format!("tail call of undefined function `{callee}`"))
                 })?;
@@ -589,6 +589,7 @@ impl<'a> Module<'a> {
         bss.retain(|word| reached.contains(word));
         if profile == Profile::Release {
             runtime::count_data(&mut rodata, &mut bss);
+            // Reports stay whole: `env.fault` takes the text in one piece
         }
         let mut data = Vec::new();
         let mut addresses = HashMap::new();
@@ -858,7 +859,7 @@ impl<'a> Emitter<'a> {
                 self.code.op("return", 0x0f);
             }
             Term::Raise(site, index) => self.module.raise(&mut self.code, *site, *index)?,
-            Term::TailCall(callee) => {
+            Term::TailCall(callee, _) => {
                 return Err(internal(&format!("tail call of `{callee}` was not merged")));
             }
         }
@@ -1318,7 +1319,7 @@ b3:
     fn functions_joined_by_tail_calls_become_one() {
         let hop = |name: &str, to: &str| {
             let mut b = FnBuilder::new(name, 0, None);
-            b.tail_call(to);
+            b.tail_call(to, 1);
             b.finish()
         };
         let mut plain = FnBuilder::new("m.main", 0, None);

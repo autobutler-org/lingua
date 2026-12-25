@@ -78,7 +78,7 @@ fn payloads(function: &mut LirFn, words: &Words) -> HashMap<VReg, VReg> {
     // Registers holding one of the known blocks, and ones that rule their group out. Entry
     // defines the parameters, and a `TailCall` reads them.
     let mut sources: Vec<VReg> = Vec::new();
-    let mut escaped: Vec<VReg> = (0..function.params).collect();
+    let mut escaped: Vec<VReg> = (0..function.fixed()).collect();
     for block in &mut function.blocks {
         // Fresh blocks still missing a word: whether each of the two is stored
         let mut unfilled: HashMap<VReg, [bool; 2]> = HashMap::new();

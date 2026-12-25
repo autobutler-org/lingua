@@ -24,7 +24,7 @@ fn line_subtotal_lowers_as_in_the_worked_example() {
         vec![line],
         TirBody::Stmts(vec![ret(at(mul(field_of(1), field_of(2)), 21, 10, 1))]),
     );
-    let lowered = lower(&p.finish(f), Profile::Debug).unwrap();
+    let lowered = lower(&p.finish(f), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn order.line_subtotal params=1 vregs=4 stack=site.0
@@ -84,7 +84,7 @@ fn a_returned_self_call_jumps_to_the_entry_and_any_other_call_stays_a_call() {
             call(count, vec![local(n, Type::Int)], Type::Int),
         ))]),
     );
-    let lowered = lower(&p.finish(count), Profile::Debug).unwrap();
+    let lowered = lower(&p.finish(count), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn m.swap params=2 vregs=4 stack=site.0
@@ -147,7 +147,7 @@ fn a_returned_call_of_another_function_tail_calls_and_its_group_shares_one_width
             call(narrow, vec![local(value, Type::Int)], Type::Int),
         ))]),
     );
-    let lowered = lower(&p.finish(outer), Profile::Debug).unwrap();
+    let lowered = lower(&p.finish(outer), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(
         dump(&lowered.functions, &lowered.sites),
         "fn m.narrow params=2 vregs=4 stack=site.0
@@ -182,7 +182,7 @@ site.3 fault L040 m.lf:1:1
 
 #[test]
 fn entry_builds_process_only_when_main_takes_it() {
-    let lowered = lower(&main_program("", vec![]), Profile::Debug).unwrap();
+    let lowered = lower(&main_program("", vec![]), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(
         dump(&[lowered.entry], &[]),
         "fn rt.entry params=0 vregs=1\nb0:\n  call m.main()\n  v0 = const 0\n  call rt.sys_exit(v0)\n  ret\n"
@@ -197,7 +197,7 @@ fn every_case_runs_in_the_lir_evaluator() {
         .iter()
         .flat_map(|case| [Profile::Debug, Profile::Release].map(|profile| (case, profile)))
     {
-        let lowered = lower(&case.program, profile).unwrap();
+        let lowered = lower(&case.program, profile, Abi::Stack).unwrap();
         let argv: Vec<&[u8]> = std::iter::once(&b"./lingua-out"[..])
             .chain(case.args.iter().map(Vec::as_slice))
             .collect();
@@ -215,7 +215,12 @@ fn every_case_runs_in_the_lir_evaluator() {
 #[test]
 fn comptime_and_resource_nodes_are_internal_errors() {
     let read = expr(Type::Nothing, TirKind::FsRead(Box::new(text("x"))));
-    let err = lower(&main_program("", vec![TirStmt::Expr(read)]), Profile::Debug).unwrap_err();
+    let err = lower(
+        &main_program("", vec![TirStmt::Expr(read)]),
+        Profile::Debug,
+        Abi::Stack,
+    )
+    .unwrap_err();
     assert!(err.starts_with("internal error: "), "{err}");
 }
 
@@ -226,7 +231,7 @@ fn only_money_percent_may_be_primitive() {
     let main = p.declare("main", Type::Nothing);
     p.define(main, 1, vec![], TirBody::Primitive);
     assert_eq!(
-        lower(&p.finish(main), Profile::Debug).unwrap_err(),
+        lower(&p.finish(main), Profile::Debug, Abi::Stack).unwrap_err(),
         "internal error: `m.main` is not an allowed primitive"
     );
 }
@@ -280,7 +285,7 @@ fn compounds() -> TirProgram {
 #[test]
 fn release_puts_compounds_of_immediates_in_rodata_once_each() {
     let program = compounds();
-    let lowered = lower(&program, Profile::Release).unwrap();
+    let lowered = lower(&program, Profile::Release, Abi::Stack).unwrap();
     assert_eq!(
         consts(&lowered),
         [
@@ -330,7 +335,7 @@ b0:
 
 #[test]
 fn debug_puts_no_compound_in_rodata() {
-    let lowered = lower(&compounds(), Profile::Debug).unwrap();
+    let lowered = lower(&compounds(), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(consts(&lowered), []);
 }
 
@@ -388,7 +393,7 @@ fn index_program(indices: &[i64]) -> TirProgram {
 fn a_matched_checked_index_is_fused_in_release_only() {
     let program = index_program(&[0, 1, 2, 3, -1, i64::MIN, i64::MAX]);
     for (profile, fused) in [(Profile::Debug, false), (Profile::Release, true)] {
-        let lowered = lower(&program, profile).unwrap();
+        let lowered = lower(&program, profile, Abi::Stack).unwrap();
         let text = dump(&lowered.functions, &lowered.sites);
         assert_eq!(text.contains("rt.list_index"), !fused, "{text}");
         assert_eq!(text.contains(" = ult "), fused, "{text}");
@@ -417,7 +422,7 @@ fn an_index_matched_by_a_catch_all_is_not_fused() {
                 vec![stmt_arm(pat, vec![log(text("any"))])],
             )],
         );
-        let lowered = lower(&program, Profile::Release).unwrap();
+        let lowered = lower(&program, Profile::Release, Abi::Stack).unwrap();
         assert!(dump(&lowered.functions, &[]).contains("rt.list_index"));
         assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, "any\n");
     }
@@ -432,10 +437,94 @@ fn only_two_and_three_part_texts_skip_the_list() {
         (4, "rt.text_concat("),
     ] {
         let body = vec![log(concat(vec![text("ab"); parts]))];
-        let lowered = lower(&main_program("", body), Profile::Release).unwrap();
+        let lowered = lower(&main_program("", body), Profile::Release, Abi::Stack).unwrap();
         let text = dump(&lowered.functions, &[]);
         assert!(text.contains(routine), "{text}");
         let want = format!("{}\n", "ab".repeat(parts));
         assert_eq!(run_program(&lowered, &[b"./lingua-out"]).1, want);
+    }
+}
+
+// `main` returns `first`, which tail calls `second`, and it `first`: `first` takes `narrow`
+// parameters and `second` `wide`
+fn uneven_group(narrow: usize, wide: usize) -> tir::TirProgram {
+    let mut p = Program::default();
+    p.module("m", "");
+    let (first, second) = (
+        p.declare("first", Type::Int),
+        p.declare("second", Type::Int),
+    );
+    for (id, takes, callee, passes) in
+        [(first, narrow, second, wide), (second, wide, first, narrow)]
+    {
+        let params: Vec<_> = (0..takes).map(|_| p.param("p", Type::Int)).collect();
+        let args = vec![local(params[0], Type::Int); passes];
+        let body = TirBody::Stmts(vec![ret(call(callee, args, Type::Int))]);
+        p.define(id, 1, params, body);
+    }
+    let main = p.declare("main", Type::Nothing);
+    let args = vec![int(7); narrow];
+    p.define(
+        main,
+        1,
+        vec![],
+        stmts(vec![log_int(call(first, args, Type::Int))]),
+    );
+    p.finish(main)
+}
+
+#[test]
+fn a_group_is_padded_only_when_it_has_arguments_on_the_stack() {
+    let params = |narrow, wide, abi| {
+        let lowered = lower(&uneven_group(narrow, wide), Profile::Release, abi).unwrap();
+        let text = dump(&lowered.functions, &[]);
+        assert!(text.contains("tailcall m.second") && text.contains("tailcall m.first"));
+        [lowered.functions[0].params, lowered.functions[1].params]
+    };
+    assert_eq!(params(2, 6, Abi::Stack), [6, 6]);
+    assert_eq!(params(2, 6, Abi::Register), [2, 6]);
+    assert_eq!(params(2, 7, Abi::Register), [7, 7]);
+}
+
+#[test]
+fn five_variants_or_integers_are_searched_in_release_only() {
+    // The arms are out of order, and `V1` has two
+    let build = |variants: usize| {
+        let mut p = Program::default();
+        p.module("m", "");
+        let names = ["V0", "V1", "V2", "V3", "V4", "V5"];
+        let payload = |i| (i == 1).then_some(Type::Int);
+        let of: Vec<_> = (0..variants).map(|i| (names[i], payload(i))).collect();
+        let ids = p.sum("Sum", &of);
+        let ty = p.symbols[ids[0] as usize].ty.clone();
+        let main = p.declare("main", Type::Nothing);
+        let mut arms = vec![arm(pvariant(ids[1], Some(TirPat::LitInt(4))), text("four"))];
+        arms.extend((0..variants).rev().map(|i| {
+            arm(
+                pvariant(ids[i], (i == 1).then_some(TirPat::Wild)),
+                text(names[i]),
+            )
+        }));
+        let mut values: Vec<_> = (0..variants)
+            .map(|i| variant(ids[i], (i == 1).then(|| int(5)), ty.clone()))
+            .collect();
+        values.push(variant(ids[1], Some(int(4)), ty));
+        let shown = values
+            .into_iter()
+            .map(|value| log(match_(value, arms.clone(), Type::Text)));
+        p.define(main, 1, vec![], stmts(shown.collect()));
+        (p.finish(main), names[..variants].join("\n") + "\nfour\n")
+    };
+    for (variants, profile, searched) in [
+        (4, Profile::Release, false),
+        (5, Profile::Release, true),
+        (6, Profile::Release, true),
+        (6, Profile::Debug, false),
+    ] {
+        let (program, want) = build(variants);
+        let lowered = lower(&program, profile, Abi::Stack).unwrap();
+        let text = dump(&lowered.functions, &[]);
+        assert_eq!(text.contains(" = lt "), searched, "{text}");
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]), (0, want));
     }
 }

@@ -60,7 +60,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 
 **Register allocation in amd64 release builds only.** In a debug build, and in every arm64 build, each virtual register gets a stack slot. Instruction selection loads operands into fixed scratch registers, does the operation, and stores the result. The code is slow and correct, and selection stays a pure per-instruction expansion. An amd64 release build allocates registers by linear scan (see [Release selection](#release-selection)). `ponytail:` arm64 still spills every vreg in release; `opt::regalloc` does not depend on the architecture, so a release selection for arm64 is the upgrade.
 
-**Lingua ABI is stack-based, like Go ABI0.** Arguments and the result pass in the caller's outgoing area on the stack. All registers are caller-saved. Only the per-target shims speak the OS calling convention. A stack bound check in every prologue turns stack exhaustion into a fault with a span, not a segfault.
+**Lingua ABI is stack-based, like Go ABI0, except in amd64 release builds.** Arguments and the result pass in the caller's outgoing area on the stack, and all registers are caller-saved. An amd64 release build passes the first six arguments and the result in registers, like Go's ABIInternal (see [Register ABI](#register-abi)). `Arch::abi` picks one ABI for a whole image, so the two never meet. Only the per-target shims speak the OS calling convention. A stack bound check in every prologue turns stack exhaustion into a fault with a span, not a segfault.
 
 **Uniform boxed values.** `Int`, `Bool`, and `Nothing` are immediate words. `Text`, `List`, products, and sums are pointers to heap or read-only blocks with fixed layouts. Nominal types have the representation of their base. Match lowering, field access, and equality each have one shape.
 
@@ -68,7 +68,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 
 **The runtime is LIR built in Rust.** Go writes its runtime in Go plus per-architecture assembly. Lingua has no second source language for the runtime, and writing it in `lingua1` would need raw memory access the language does not have. The runtime is therefore Rust code that builds LIR functions, compiled through the same selection and encoding as user code. Only process entry, the system-call shims, and the fault stub are written per target as `Prog` lists.
 
-**Pre-rendered fault reports.** The checker already renders the exception and fault shapes. At build time, each fault site's full report text is rendered by that same Rust function and stored in read-only data. The runtime prints those bytes and exits 1. The binary cannot drift from the interpreter's format because it does not format anything.
+**Pre-rendered fault reports.** The checker already renders the exception and fault shapes. At build time, each fault site's full report text is rendered by that same Rust function and stored in read-only data. The runtime prints those bytes and exits 1. A native release image stores the parts that reports have in common once. The binary cannot drift from the interpreter's format because it does not format anything.
 
 **No pointers in static data.** Read-only data holds integers and bytes only. Code materializes every address with a PC-relative instruction (`LEAQ sym(SB)` on amd64, `ADRP`+`ADD` on arm64). The linker therefore never emits a rebase, a darwin PIE needs no fixups for Lingua data, and the only load-time fixups in any binary are the import slots.
 
@@ -164,10 +164,10 @@ Term =
   | Branch(a, then: BlockId, else: BlockId)        (* a != 0 *)
   | Ret(Option<a>)
   | Raise(SiteId, index)                           (* report `index` of the site; never returns *)
-  | TailCall(SymName)                              (* tear down this frame, enter the callee *)
+  | TailCall(SymName, n)                           (* tear down this frame, enter the callee *)
 ```
 
-`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f)` expects `f`'s arguments already in this function's parameter vregs; `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Load8` and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR. Lowering uses `Bin` only for addresses and loop counters. `SDiv`, `SRem`, `SMulH`, `Sar`, and the one-check divisions come only from the optimizer.
+`Chk(Div)` and `Chk(Rem)` fault `L076` on a zero divisor and `L040` on `INT_MIN / -1` or `INT_MIN % -1`. The site carries the report for both codes, so a `Div` site has two pre-rendered texts (see [Fault sites](#fault-sites)). `TailCall(f, n)` expects `f`'s `n` arguments already in vregs `0` to `n - 1`. `n` is this function's own parameter count, except under the register ABI, where it can be any count up to six. `f` shares this function's incoming area and result slot (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)), so it returns straight to this function's caller. `Load8` and `Store8` are not produced by TIR lowering. They exist so the runtime can be written in LIR. Lowering uses `Bin` only for addresses and loop counters. `SDiv`, `SRem`, `SMulH`, `Sar`, and the one-check divisions come only from the optimizer.
 
 #### Lowering TIR to LIR
 
@@ -211,7 +211,9 @@ A folded value has no node of its own. The checker replaces each use of a `const
 
 **Tail calls.** A `return` of a call to a user function reuses the frame instead of growing the stack. The arguments are evaluated in source order into new vregs (through the checker's `Let` when named arguments are out of order), so an argument can still read the current parameters, and are then moved into the parameter vregs. A call of the enclosing function itself jumps to `blocks[0]`, after the prologue, so the stack check runs once per real call. A call of another function ends the block in `TailCall`, which tears the frame down and jumps to the callee's entry; its prologue and stack check run at the same depth as this function's did. Either way deep tail recursion, mutual or not, never faults `L077`. Only a call whose result is returned directly counts: `return 1 + g(n - 1)` still calls. Prelude calls are not tail calls.
 
-A tail call leaves the callee's arguments in this function's incoming area, which the caller sized, and the callee writes its result where the caller reads it. So functions joined by tail calls form a group with one width, the largest parameter count among them. Every member takes that many parameters (`params=` in the dump), the words past its own are padding, and every call to a member passes a `const 0` in each padding slot. The result slot is then the same word for every member. Lowering first runs with each function's own width, where a tail call between different widths stays a `Call`, and records the tail calls; if a group needs widening, it lowers again with the group widths. A function in no group keeps its own width, so its LIR is unchanged. `ponytail:` a narrow function in a wide group pays padding at every call; sliding the return address per tail call is the upgrade, and needs callers that do not assume `SP` survives a call.
+A tail call leaves the callee's arguments in this function's incoming area, which the caller sized, and the callee writes its result where the caller reads it. So functions joined by tail calls form a group with one width, the largest parameter count among them. Every member takes that many parameters (`params=` in the dump), the words past its own are padding, and every call to a member passes a `const 0` in each padding slot. The result slot is then the same word for every member. Lowering first runs with each function's own width, where a tail call between different widths stays a `Call`, and records the tail calls; if a group needs widening, it lowers again with the group widths. A function in no group keeps its own width, so its LIR is unchanged.
+
+Under the register ABI, a group whose widest member has at most six parameters has no incoming area to share, so nobody is widened and no call is padded. The arguments go into the first vregs, whatever the caller's own parameter count, and lowering reserves six vregs in every function for that. `ponytail:` in any other group, a narrow function pays padding at every call; sliding the return address per tail call is the upgrade, and needs callers that do not assume `SP` survives a call.
 
 There are no runtime bound checks on integer subtypes. `lingua1` narrows only through `int_in` and `int_at_least`, which return `Result`, and through static adoption. Overflow checks are the only integer checks the backend inserts.
 
@@ -229,6 +231,8 @@ There are no runtime bound checks on integer subtypes. `lingua1` narrows only th
 An expression-arm match writes each arm's value into one result vreg and jumps to a join block.
 
 A release build fuses a `Match` whose scrutinee is an `Index` with `checked = true`, which includes `xs[i] or fail` and `xs[i] or return`, so no `Result` is allocated. It loads the length and branches on `Cmp ULt(index, len)`, which is false for a negative index. The `Ok` arms' payload patterns are then tested in order against the loaded element, and the `Err` arms' against the `OutOfRange` singleton. A match with a top-level `Wild` or `Bind` arm, which the checker rejects on `Result` (`L032`), is not fused.
+
+A release build searches when a match names at least five different variants or integers at its top level. The arms are grouped by the variant or integer they name, and a binary tree of `Cmp Lt` finds the group. In a group, the arms that name the key and those that match anything are tested in source order, so the first arm that matches still wins. A key that no arm names goes to the arms that match anything. An equality test is left out where the comparisons before it leave one possible key, as in a match that names every variant. A match on `Text` or on lists is always tested in order.
 
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
@@ -250,7 +254,7 @@ site.0 fault L077 order.lf:14:1
 site.1 fault L040 order.lf:21:10
 ```
 
-A `TailCall` prints as `tailcall m.is_odd`. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed. A release dump ends with one line per promoted compound, its name and then its words in decimal: `const.0 3 10 20 30` is the list `[10, 20, 30]`.
+A `TailCall` prints as `tailcall m.is_odd`, followed by `args=n` when `n` is not the function's own parameter count. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed. A release dump ends with one line per promoted compound, its name and then its words in decimal: `const.0 3 10 20 30` is the list `[10, 20, 30]`.
 
 ### Value representation
 
@@ -318,7 +322,7 @@ The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the sam
 
 ### Lingua ABI
 
-All Lingua functions, user and runtime, use one convention. Only rt0 and the system-call shims also speak the OS convention, on the OS side of the shim.
+In one image, all Lingua functions, user and runtime, use one convention. This section describes the stack ABI, which every debug and arm64 image uses; amd64 release images use the [register ABI](#register-abi). Only rt0 and the system-call shims also speak the OS convention, on the OS side of the shim.
 
 - The caller stores argument `i` at `SP + 8i` and reserves `SP + 8n` for the result, where `n` is the argument count. The outgoing area sits at the bottom of the caller's frame and is sized for the caller's largest call.
 - `CALL` (amd64) pushes the return address. `BL` (arm64) puts it in the link register, and the callee's prologue saves it.
@@ -333,9 +337,20 @@ All Lingua functions, user and runtime, use one convention. Only rt0 and the sys
 | `FP - 8(k-params+1)` | slot of vreg `k`, for `k >= params` |
 | `SP + 0 ..` | this function's outgoing area |
 
-Parameters live in the caller's argument slots and are not copied. `n` is the callee's `params`, which for a function in a tail-call group is the group's width, so the caller's outgoing area also covers any function the callee tail calls (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)). The frame size `F` is `8 * (vregs - params) + 8 * (max_call_args + 1)`, rounded up to 16. `SP` is 16-byte aligned at every call on both architectures. An amd64 release frame has the same shape with fewer slots, or is left out (see [Release selection](#release-selection)).
+Parameters live in the caller's argument slots and are not copied. `n` is the callee's `params`, which for a function in a tail-call group is the group's width, so the caller's outgoing area also covers any function the callee tail calls (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)). The frame size `F` is `8 * (vregs - params) + 8 * (max_call_args + 1)`, rounded up to 16. `SP` is 16-byte aligned at every call on both architectures.
 
-All registers are caller-saved. There are no callee-saved registers in the Lingua ABI, so a shim must save any callee-saved register it uses on the OS side. `X18` is never used on arm64, because darwin reserves it.
+All registers are caller-saved. There are no callee-saved registers in the stack ABI, so a shim must save any callee-saved register it uses on the OS side. `X18` is never used on arm64, because darwin reserves it.
+
+#### Register ABI
+
+- Arguments 0 to 5 pass in `AX`, `BX`, `CX`, `DI`, `SI`, and `R8`. Argument `i` past those is at `SP + 8(i - 6)` when the caller executes `CALL`.
+- The result comes back in `AX`.
+- `R12`–`R15` are callee-saved: a function that writes one pushes it first and pops it before it returns or tail calls. The other registers are caller-saved.
+- `BP` is not a frame pointer. `SP` is still 16-byte aligned at every call.
+
+`_rt0`, `rt.fault`, and the shims for linux/amd64 take the ABI as a parameter and exist in both forms. `syscall` and the C ABI both keep `R12`–`R15`, so no shim saves them.
+
+#### Scratch registers and the stack
 
 **Scratch registers.** Selection uses fixed registers and nothing else, except that an amd64 release build also allocates the other registers.
 
@@ -346,7 +361,7 @@ All registers are caller-saved. There are no callee-saved registers in the Lingu
 
 **Stack.** rt0 maps a 64 MiB stack with `mmap` and switches `SP` to its top before calling `main`. The OS main-thread stack is not used for Lingua code, so the bound is known exactly on every OS. `rt.stack_limit` is the stack base plus a 64 KiB reserve. The reserve is for nosplit runtime functions and for the `libSystem` calls they make.
 
-Every function with a `stack_site` begins with a bound check, except an amd64 release function with no frame:
+Every function with a `stack_site` begins with a bound check, except an amd64 release function that calls nothing and whose frame is at most 1024 bytes, which the reserve covers:
 
 ```text
 amd64:  LEAQ -(F+16)(SP), R11
@@ -390,7 +405,7 @@ arm64 stub:  ADRP site.1, X9
              B    rt.fault(SB)
 ```
 
-`ponytail:` one rendered report per site, so binary size grows with the number of checked operations; sharing the source-line part of reports on the same line is the upgrade if size matters.
+**Compact reports.** A native release image does not store whole reports. At link time, `runtime::compact_reports` cuts each text where its line number begins and where its source line begins, and puts each different part once in one rodata block, `site.pool`. The site's own block is then 16 bytes: three 32-bit offsets into the pool, for the header and path, the position, and the source line, and the 16-bit offset and length of its spaces and carets in a run of spaces and carets that all sites share. `rt.die` writes the pieces and a newline to fd 2 one after the other. It allocates nothing, so it can report `L047`. Debug and wasm32 images keep whole texts; on wasm32 the host's `fault` takes the report in one piece.
 
 The span is the TIR node's span. A spliced node already has the call-site span (`lingua1.md`, Typed IR), so a fault inside a macro expansion points at the `comptime` call, as it does in the interpreter.
 
@@ -406,8 +421,8 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.free` | `(ptr)` | release only; to its free list, or `rt.sys_munmap` |
 | `rt.inc` | `(ptr)` | release only; one more owner |
 | `rt.drop` | `(ptr)` | release only; one owner fewer, and `rt.free` after the last |
-| `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register, not the stack, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
-| `rt.die` | `(report)` | writes the report to fd 2, exits 1. Also called directly by `rt.alloc` (`site.oom`) and `rt.split` |
+| `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register under both ABIs, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
+| `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` (`site.oom`) and `rt.split` |
 | `rt.write_all` | `(fd, ptr, len)` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
@@ -440,7 +455,7 @@ result = q + 1 if r >= 50 else q
 
 #### Per-target layer
 
-Each target supplies rt0 and one shim per system operation, written as `Prog` lists. A shim takes Lingua ABI arguments from its frame, moves them to OS argument registers, performs the call, and stores the result. There are two shim sets per architecture:
+Each target supplies rt0 and one shim per system operation, written as `Prog` lists. A shim takes Lingua ABI arguments from the stack, or in an amd64 release image from registers, moves them to OS argument registers, performs the call, and stores the result. There are two shim sets per architecture:
 
 - **Raw shims**, one set per `(os, arch)`, used by static Linux builds. They make the system call directly.
 - **C shims**, one set per architecture, used by every dynamic build: Linux with `--dynamic` and every darwin build. They call the C library through an import slot (see [Link modes and imports](#link-modes-and-imports)). The call sequence is the architecture's C ABI and does not depend on the OS. The OS supplies only the symbol names and constants below.
@@ -458,7 +473,7 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 
 `mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
 
-A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, scratch in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `write` returns `-1` on any error without reading `errno`, so `rt.write_all` gives up instead of retrying `EINTR`. A program with no signal handlers never sees `EINTR`, because the kernel restarts the call.
+A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `write` returns `-1` on any error without reading `errno`, so `rt.write_all` gives up instead of retrying `EINTR`. A program with no signal handlers never sees `EINTR`, because the kernel restarts the call.
 
 darwin has no affinity mask, only a CPU count. Its `rt.sys_getaffinity` writes one byte of `1` for each active CPU, up to the 128-byte buffer, and returns how many it wrote, so `rt.ncpu`'s popcount is the count.
 
@@ -474,7 +489,7 @@ Linux system-call numbers for the raw shims:
 | `clock_gettime` | 228 | 113 |
 | `exit_group` | 231 | 94 |
 
-Raw amd64 arguments go in `DI`, `SI`, `DX`, `R10`, `R8`, `R9`, and `syscall` clobbers `CX` and `R11`. Raw arm64 arguments go in `X0`–`X5`. C shims use `DI`, `SI`, `DX`, `CX`, `R8`, `R9` on amd64 and `X0`–`X7` on arm64. The Lingua ABI has no callee-saved registers, so a C shim needs no saves beyond its own frame.
+Raw amd64 arguments go in `DI`, `SI`, `DX`, `R10`, `R8`, `R9`, and `syscall` clobbers `CX` and `R11`. Raw arm64 arguments go in `X0`–`X5`. C shims use `DI`, `SI`, `DX`, `CX`, `R8`, `R9` on amd64 and `X0`–`X7` on arm64. The registers that Lingua functions rely on across a call, none or `R12`–`R15`, are callee-saved in C too, so a C shim needs no saves beyond its own frame.
 
 **rt0.** Every target's rt0 does the same steps:
 
@@ -594,13 +609,13 @@ The explicit `Div` tests come before the divide on both architectures. On amd64 
 
 #### Release selection
 
-`amd64::select_release` (`src/build/arch/amd64_release.rs`) replaces the table above for `--profile release`. The ABI is the same. `lingua asm --profile release` prints the result.
+`amd64::select_release` (`src/build/arch/amd64_release.rs`) replaces the table above for `--profile release` and uses the [register ABI](#register-abi). `lingua asm --profile release` prints the result.
 
 1. **Fold.** Within a block, an address computation that one instruction uses becomes part of that instruction, as long as nothing it reads changes in between. `Shl(i, 3)`, `Add(list, ..)`, and `Load(.., 8)` become `MOVQ 8(list, i, 8), dst`. A `Cmp` that only the branch after it reads becomes `CMPQ a, b; Jcc`. A register whose one definition is a `Const` or an `Addr` needs no home: it is an immediate where that fits in 32 bits, and is loaded where it is used otherwise.
-2. **Allocate.** `opt/regalloc.rs` runs Poletto and Sarkar's linear scan over `BX`, `SI`, `DI`, `R8`–`R10`, and `R12`–`R15`. `AX`, `CX`, `DX`, and `R11` stay scratch. An interval runs from the first to the last position where a register is live, found from block liveness, so a value used around a loop covers the whole body. All registers are caller-saved, so a value live across a `Call` goes to the frame. When registers run out, the interval that ends last does. Spilled values whose intervals do not overlap share a slot, and a spilled parameter stays in the slot it was passed in.
+2. **Allocate.** `opt/regalloc.rs` runs Poletto and Sarkar's linear scan over `BX`, `SI`, `DI`, `R8`–`R10`, and `R12`–`R15`. `AX`, `CX`, `DX`, and `R11` stay scratch. An interval runs from the first to the last position where a register is live, found from block liveness, so a value used around a loop covers the whole body. A value live across a `Call` can only have one of `R12`–`R15`. A value prefers the register it arrives in, is passed in, or is moved to or from. When registers run out, the value with the fewest uses goes to the frame, where a use counts ten times for each loop around it. Spilled values whose intervals do not overlap share a slot. A parameter passed on the stack is spilled to the slot it was passed in.
 3. **Emit.** A branch to the next block falls through. `XORL r, r` loads 0 and `MOVL $n, r` a constant that fits in 32 unsigned bits. `XORL` changes the flags, so no constant is loaded between a comparison and its jump.
 
-A function with no `Call` and no spilled value has no frame. It reads its parameters at `8 + 8i(SP)` and makes no stack check, because it writes nothing below its return address, which the stack reserve covers. A `TailCall` first writes back the parameters that the function assigns.
+From `SP` up, a frame is the outgoing arguments past the sixth, the spill slots, and the saved registers. A function with none of these and no `Call` has no frame. The moves into argument registers, and out of them on entry, happen as if at once: a cycle goes through `R11`. A `TailCall` moves its arguments the same way, writes back the stack parameters that the function assigns, pops the frame, and jumps. Checks that raise the same report share one stub.
 
 The unit test of `select_release` runs it and `select` on 20,000 random functions in a small amd64 simulator and requires the same result, calls, faults, and memory.
 
@@ -837,7 +852,7 @@ The module imports three functions from `env` and exports `memory` and `main() -
 
 **Control flow.** Each LIR block's code follows the `end` of its own wasm `block`, so a jump forward is one `br`. A jump back sets a local to the target block and branches to one `loop`, whose head is a `br_table` over that local. Any control-flow graph works, and a function with no jump back has no dispatch.
 
-**Tail calls.** WebAssembly 1.0 has no tail call instruction. Functions joined by `TailCall`s become one function, `tail.<first member>`, in which a tail call is a jump. They already share a parameter count. Each member keeps its own symbol as an entry that runs its stack check and calls the merged function with its starting block.
+**Tail calls.** WebAssembly 1.0 has no tail call instruction. Functions joined by `TailCall`s become one function, `tail.<first member>`, in which a tail call is a jump. They already share a parameter count, because wasm32 uses the stack ABI's groups in both profiles. Each member keeps its own symbol as an entry that runs its stack check and calls the merged function with its starting block.
 
 **Memory.** Rodata starts at `0x1000`, then the `.bss` words. The heap follows: `rt.alloc` is the LIR routine the native targets use, and its `rt.sys_mmap` is `memory.grow`. `L047` is reported when that fails. Linear memory never shrinks, so `rt.sys_munmap` puts a region on a free list for its size, and `rt.sys_mmap` looks there first. The bump pointer stays in `.bss`, which the shared routines address like any other memory.
 
@@ -873,7 +888,7 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. For amd64, `lingua asm` then prints the [release selection](#release-selection). The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, searches for the arm of a large match, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. For amd64, `lingua asm` then prints the [release selection](#release-selection). The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
 - `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. Its `rt.inc` and `rt.drop` calls go with it; `rt.drop.<type>` reads the payload, so it keeps the block. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
@@ -946,7 +961,7 @@ src/sha256.rs             SHA-256
 |---|---|---|
 | darwin rejects the binary after an OS update (fixup format, signature rules), or a glibc release changes what `ld.so` requires of an executable | Medium | Follow Go's darwin linker output, which Apple's releases are tested against in practice. Container tests check fields. Darwin end-to-end tests run before each release |
 | Encoder emits a wrong byte sequence for a rare operand class | Medium | One vector per table row, from a reference assembler. An operand combination with no row is an internal error, not a guess |
-| Spill-everything code is too slow for real programs | Medium | Acceptable for `lingua1`, whose programs are small CLIs. Release builds for amd64 use linear scan, and arm64 can take the same allocator without a change to the ABI or LIR |
+| Spill-everything code is too slow for real programs | Medium | Acceptable for `lingua1`, whose programs are small CLIs. Release builds for amd64 use linear scan, and arm64 can take the same allocator without a change to LIR |
 | A missing or extra reference count | Medium | The evaluator fails every case that leaks, frees twice, or reads a freed block |
 | A debug binary's never-free heap exhausts memory in a long loop | Low | `fault L047` with a clear header, not a crash. Release counts references |
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
@@ -966,7 +981,7 @@ src/sha256.rs             SHA-256
 
 **Ship the interpreter in the binary.** Serialize the TIR residue and link the interpreter as the runtime. Smallest backend by far, and parity is free. It still needs a native linker for the interpreter itself, makes every binary the size of the interpreter, and is not native code. Kept in reserve if the native backend stalls.
 
-**Register-based ABI.** Go moved from ABI0 to a register ABI in Go 1.17 for speed. Debug builds and arm64 have no register allocator, so they would gain nothing, and a stack ABI keeps their selection a per-instruction expansion. Revisit once every release target allocates registers.
+**Register-based ABI everywhere.** Amd64 release builds have one. Debug builds and arm64 have no register allocator, so they would gain nothing, and a stack ABI keeps their selection a per-instruction expansion. An arm64 release allocator should bring the register ABI with it.
 
 **Raw system calls on darwin.** What Go did before 1.11. It broke across macOS releases and does not solve the code-signing requirement. Rejected.
 

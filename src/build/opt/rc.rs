@@ -5,8 +5,8 @@
 //!
 //! The pass runs on LIR as lowering leaves it. Besides the facts in `opt`, it relies on:
 //! `LirFn.heap` names every register that holds a heap pointer; an address inside a list is
-//! computed by `Add` just before the `Load` that reads it; and the moves into parameters in a
-//! block that ends in `TailCall` are the callee's arguments.
+//! computed by `Add` just before the `Load` that reads it; and the moves into its arguments
+//! in a block that ends in `TailCall` hand them to the callee.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -269,7 +269,6 @@ struct Registers {
     /// A register that holds a pointer into, or loaded from, another's block and owns nothing:
     /// reading it reads that register.
     borrowed: HashMap<VReg, VReg>,
-    params: VReg,
 }
 
 impl Registers {
@@ -287,11 +286,11 @@ impl Registers {
         self.owners.contains_key(&root).then_some(root)
     }
 
-    fn effect(&self, inst: &mut Inst, tail: bool) -> Effect {
+    fn effect(&self, inst: &mut Inst, passed: u32) -> Effect {
         let owns = |v: VReg| (self.owners.contains_key(&v)).then_some(v);
         let mut effect = Effect::default();
         match inst {
-            Inst::Move(d, a) if tail && *d < self.params => effect.consumes.extend(self.owner(*a)),
+            Inst::Move(d, a) if *d < passed => effect.consumes.extend(self.owner(*a)),
             Inst::Move(d, a) if self.owners.contains_key(d) => {
                 effect.consumes.extend(self.owner(*a));
                 effect.owns = Some(*d);
@@ -381,7 +380,7 @@ fn count(function: &mut LirFn, drops: &Drops, called: &mut BTreeSet<ShapeId>) {
                 *target = block_id(first_edge + edges.len() - 1);
             }
         }
-        let tail = matches!(block.term, Term::TailCall(_));
+        let passed = block.term.passed();
         let mut live = live_out;
         // A returned register's reference goes to the caller
         if let Term::Ret(Some(v)) = block.term {
@@ -393,7 +392,7 @@ fn count(function: &mut LirFn, drops: &Drops, called: &mut BTreeSet<ShapeId>) {
                 mut consumes,
                 mut borrows,
                 owns,
-            } = registers.effect(&mut inst, tail);
+            } = registers.effect(&mut inst, passed);
             let used = owns.is_none_or(|d| live.remove(&d));
             if !used && matches!(inst, Inst::Move(..)) {
                 borrows.append(&mut consumes);
@@ -471,10 +470,10 @@ fn liveness(function: &mut LirFn, registers: &Registers) -> Vec<BTreeSet<VReg>> 
         .blocks
         .iter_mut()
         .map(|block| {
-            let tail = matches!(block.term, Term::TailCall(_));
+            let passed = block.term.passed();
             let (mut reads, mut owned) = (BTreeSet::new(), BTreeSet::new());
             for inst in &mut block.insts {
-                let effect = registers.effect(inst, tail);
+                let effect = registers.effect(inst, passed);
                 let read = effect.consumes.into_iter().chain(effect.borrows);
                 reads.extend(read.filter(|v| !owned.contains(v)));
                 owned.extend(effect.owns);
@@ -527,11 +526,7 @@ fn registers(function: &mut LirFn, types: &BTreeMap<VReg, ShapeId>) -> Registers
             _ => {}
         }
     }
-    let mut registers = Registers {
-        owners,
-        borrowed,
-        params: function.params,
-    };
+    let mut registers = Registers { owners, borrowed };
     // Every candidate borrows until one is found that cannot; that may cost others their turn
     loop {
         let mut keep: HashSet<VReg> = registers.borrowed.keys().copied().collect();
@@ -544,9 +539,7 @@ fn registers(function: &mut LirFn, types: &BTreeMap<VReg, ShapeId>) -> Registers
         }
         registers.borrowed.retain(|v, _| keep.contains(v));
     }
-    let Registers {
-        owners, borrowed, ..
-    } = &mut registers;
+    let Registers { owners, borrowed } = &mut registers;
     owners.retain(|v, _| !borrowed.contains_key(v));
     registers
 }
@@ -556,7 +549,7 @@ fn registers(function: &mut LirFn, types: &BTreeMap<VReg, ShapeId>) -> Registers
 // never does: that definition dominates every read. For any other, all the reads must follow
 // the borrower's definition in its own block, before the next change.
 fn restrict(block: &mut Block, registers: &Registers, single: &[bool], keep: &mut HashSet<VReg>) {
-    let tail = matches!(block.term, Term::TailCall(_));
+    let passed = block.term.passed();
     // The borrowers defined in this block whose roots have not changed since
     let mut valid: HashSet<VReg> = HashSet::new();
     let mut read = |v: VReg, valid: &HashSet<VReg>| {
@@ -577,7 +570,7 @@ fn restrict(block: &mut Block, registers: &Registers, single: &[bool], keep: &mu
                     .filter_map(|(i, v)| takes(name, i).then_some(*v)),
             ),
             Inst::Move(d, a)
-                if (tail && *d < registers.params)
+                if *d < passed
                     || (registers.owners.contains_key(d)
                         && !registers.borrowed.contains_key(d)) =>
             {

@@ -85,6 +85,7 @@ impl<'a> Machine<'a> {
         let mut bss = runtime::bss(profile);
         if machine.counted {
             runtime::count_data(&mut rodata, &mut bss);
+            runtime::compact_reports(&mut rodata);
         }
         for block in rodata {
             let at = machine.place(&block.bytes);
@@ -183,10 +184,10 @@ impl<'a> Machine<'a> {
         self.symbols[name]
     }
 
+    // As `rt.fault`
     fn raise(&mut self, symbol: &str) -> Stop {
-        let report = self.read_text(self.symbols[symbol]);
-        self.stderr.extend(report);
-        Stop::Exit(1)
+        let report = self.symbols[symbol];
+        self.call("rt.die", &[report]).unwrap_err()
     }
 
     fn shim(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
@@ -407,17 +408,16 @@ impl<'a> Machine<'a> {
                 }
                 // A tail call of a function runs it in this frame, at this depth, after the
                 // check `call` would make; only a shim goes back through `call`
-                Term::TailCall(ref callee) => {
+                Term::TailCall(ref callee, passed) => {
                     let Some(&next) = self.functions.get(callee.as_str()) else {
-                        let params = v[..function.params as usize].to_vec();
-                        return Ok(Exit::Tail(callee, params));
+                        return Ok(Exit::Tail(callee, v[..passed as usize].to_vec()));
                     };
-                    assert_eq!(function.params, next.params, "arity of {callee}");
+                    assert_eq!(passed, next.params, "arity of {callee}");
                     if let (Some(site), true) = (next.stack_site, self.depth > self.max_depth) {
                         return Err(self.raise(&site_symbol(site, 0)));
                     }
                     function = next;
-                    v.truncate(function.params as usize);
+                    v.truncate(passed as usize);
                     v.resize(function.vregs as usize, 0);
                     &function.blocks[0]
                 }

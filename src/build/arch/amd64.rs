@@ -815,7 +815,7 @@ impl Selector {
                 ]);
             }
             Term::Raise(site, index) => self.raise(&site_symbol(*site, *index)),
-            Term::TailCall(callee) => self.out.extend([
+            Term::TailCall(callee, _) => self.out.extend([
                 mov(reg(BP), reg(SP)),
                 op(POPQ, Addr::None, reg(BP)),
                 op(JMP, Addr::None, Addr::sym(callee)),
@@ -842,7 +842,7 @@ fn reenters(function: &LirFn) -> bool {
     function.blocks.iter().any(|block| match &block.term {
         Term::Jump(to) => *to == 0,
         Term::Branch(_, then, otherwise) => *then == 0 || *otherwise == 0,
-        Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => false,
+        Term::Ret(_) | Term::Raise(..) | Term::TailCall(..) => false,
     })
 }
 
@@ -911,7 +911,7 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
 
 #[path = "amd64_release.rs"]
 mod release;
-pub use release::select_release;
+pub use release::{ARGS, select_release};
 
 #[cfg(test)]
 #[path = "amd64_tests.rs"]

@@ -2,22 +2,33 @@
 //! that one instruction uses folds into that instruction, a comparison folds into the branch on
 //! it, `opt::regalloc` places what is left, and each piece becomes a few `Prog`s.
 //!
-//! `AX`, `CX`, `DX`, and `R11` are scratch, for spilled operands, `IDIVQ`, shift counts, and the
-//! stack check. No scratch register holds a value from one piece to the next.
+//! `AX`, `CX`, `DX`, and `R11` are scratch, for spilled operands, `IDIVQ`, shift counts, cycles
+//! of moves, and the stack check. No scratch register holds a value from one piece to the next.
 
 use super::{
-    ADDQ, ANDQ, AX, As, BP, BX, CMPQ, CQO, CX, DI, DIVQ, DX, IDIVQ, IMULQ, INT_MIN, JAE, JCS, JEQ,
-    JGE, JGT, JLE, JLT, JNE, JOS, LEAQ, MOVB, MOVBQZX, MOVL, MOVQ, NEGQ, ORQ, POPQ, PUSHQ, R8, R9,
-    R10, R11, R12, R13, R14, R15, SARQ, SHLQ, SHRQ, SI, SP, SUBQ, TESTQ, XORL, jump, max_args,
-    mem_at, op, raise, reenters, reg, setcc, word,
+    ADDQ, ANDQ, AX, As, BX, CMPQ, CQO, CX, DI, DIVQ, DX, IDIVQ, IMULQ, INT_MIN, JAE, JCS, JEQ, JGE,
+    JGT, JLE, JLT, JNE, JOS, LEAQ, MOVB, MOVBQZX, MOVL, MOVQ, NEGQ, ORQ, POPQ, PUSHQ, R8, R9, R10,
+    R11, R12, R13, R14, R15, SARQ, SHLQ, SHRQ, SI, SP, SUBQ, TESTQ, XORL, jump, max_args, mem_at,
+    op, raise, reenters, reg, setcc, word,
 };
 use crate::build::lir::{
-    BinOp, Block, BlockId, ChkOp, CmpOp, Inst, LirFn, SiteId, Term, VReg, site_symbol,
+    BinOp, Block, BlockId, ChkOp, CmpOp, Inst, LirFn, REGISTER_ARGS, SiteId, Term, VReg,
+    site_symbol,
 };
-use crate::build::opt::regalloc::{Home, Step, Steps, allocate};
+use crate::build::opt::regalloc::{Home, Registers, Step, Steps, allocate};
 use crate::build::prog::{Addr, CALL, JMP, LABEL, LabelId, Prog, RET, Reg, TEXT};
 
-const ALLOCATABLE: [Reg; 10] = [BX, SI, DI, R8, R9, R10, R12, R13, R14, R15];
+/// The registers that carry the first arguments. The result comes back in the first.
+pub const ARGS: [Reg; REGISTER_ARGS as usize] = [AX, BX, CX, DI, SI, R8];
+const REGISTERS: Registers = Registers {
+    // Those that carry arguments last, so that what arrives in them can stay
+    caller_saved: &[R9, R10, R8, SI, DI, BX],
+    callee_saved: &[R12, R13, R14, R15],
+    params: REGISTER_ARGS,
+};
+/// A function that calls nothing makes no stack check up to this size, in bytes: the 64 KiB
+/// reserve covers it.
+const UNCHECKED: i64 = 1024;
 
 /// `base + index * scale + off`.
 #[derive(Clone, Copy, Debug)]
@@ -104,7 +115,7 @@ impl<'a> Facts<'a> {
                     };
                 }
             }
-            if let Some(v) = block.term.operand() {
+            for v in (0..block.term.passed()).chain(block.term.operand()) {
                 facts.read[v as usize] += 1;
             }
         }
@@ -311,12 +322,13 @@ fn steps(pieces: &[Piece], end: &End, params: u32, facts: &Facts) -> Steps {
             let targets = match *term {
                 Term::Jump(to) => vec![to],
                 Term::Branch(_, then, otherwise) => vec![then, otherwise],
-                Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => vec![],
+                Term::Ret(_) | Term::Raise(..) | Term::TailCall(..) => vec![],
             };
             (term.operand().into_iter().collect(), targets)
         }
     };
-    if matches!(end, End::Term(Term::TailCall(_))) {
+    if let End::Term(Term::TailCall(_, passed)) = end {
+        last.extend(0..(*passed).min(REGISTER_ARGS));
         last.extend(changed_params(params, facts));
     }
     Steps {
@@ -339,9 +351,10 @@ fn steps(pieces: &[Piece], end: &End, params: u32, facts: &Facts) -> Steps {
     }
 }
 
-// The parameters a tail call must write back; the rest still hold what the caller passed
+// The parameters in the caller's frame that a tail call must write back; the rest of those still
+// hold what the caller passed
 fn changed_params(params: u32, facts: &Facts) -> impl Iterator<Item = VReg> {
-    (0..params).filter(|v| facts.defined[*v as usize] > 1)
+    (REGISTER_ARGS..params).filter(|v| facts.defined[*v as usize] > 1)
 }
 
 #[derive(Clone, Copy)]
@@ -351,9 +364,11 @@ enum Loc<'a> {
 }
 
 struct Selector<'a> {
-    params: u32,
-    /// No frame at all: `SP` still points at the return address, and `BP` is the caller's.
-    leaf: bool,
+    /// The bytes of outgoing arguments at `SP`, and of those and the slots after them.
+    outgoing: i64,
+    frame: i64,
+    /// The callee-saved registers this function uses, pushed above the frame.
+    saved: Vec<Reg>,
     locs: Vec<Loc<'a>>,
     /// The parameters a tail call must write back.
     changed: Vec<VReg>,
@@ -363,21 +378,25 @@ struct Selector<'a> {
 }
 
 impl Selector<'_> {
-    // Word `i` of the incoming area: the parameters, then the result
-    fn incoming(&self, i: u32) -> Addr {
-        let (base, first) = if self.leaf { (SP, 8) } else { (BP, 16) };
-        mem_at(base, first + 8 * i64::from(i))
+    // Where the caller passed parameter `v`, one past the registers
+    fn incoming(&self, v: VReg) -> Addr {
+        let above = self.frame + word(self.saved.len() + 1);
+        mem_at(SP, above + 8 * i64::from(v - REGISTER_ARGS))
     }
 
     fn emit(&mut self, as_: As, from: Addr, to: Addr) {
-        self.out.push(op(as_, from, to));
+        // Right after the move the other way, a move changes nothing
+        let undone = |last: &Prog| (last.as_, &last.from, &last.to) == (MOVQ, &to, &from);
+        if as_ != MOVQ || !self.out.last().is_some_and(undone) {
+            self.out.push(op(as_, from, to));
+        }
     }
 
     // `Addr::None` for a known value
     fn home(&self, v: VReg) -> Addr {
         match self.locs[v as usize] {
             Loc::Home(Home::Reg(r)) => reg(r),
-            Loc::Home(Home::Slot(slot)) => mem_at(BP, -8 * (i64::from(slot) + 1)),
+            Loc::Home(Home::Slot(slot)) => mem_at(SP, self.outgoing + 8 * i64::from(slot)),
             Loc::Home(Home::Param) => self.incoming(v),
             Loc::Known(_) => Addr::None,
         }
@@ -446,11 +465,67 @@ impl Selector<'_> {
         self.next_label - 1
     }
 
-    // A label whose stub raises report `index` of `site`
+    // The label of the stub that raises report `index` of `site`
     fn stub(&mut self, site: SiteId, index: usize) -> LabelId {
+        let symbol = site_symbol(site, index);
+        if let Some((label, _)) = self.stubs.iter().find(|(_, other)| *other == symbol) {
+            return *label;
+        }
         let label = self.label();
-        self.stubs.push((label, site_symbol(site, index)));
+        self.stubs.push((label, symbol));
         label
+    }
+
+    // Moves registers to registers, all at once. A cycle goes through R11.
+    fn shuffle(&mut self, mut moves: Vec<(Reg, Reg)>) {
+        moves.retain(|(from, to)| from != to);
+        while !moves.is_empty() {
+            let ready = moves
+                .iter()
+                .position(|(_, to)| moves.iter().all(|(from, _)| from != to));
+            if let Some(at) = ready {
+                let (from, to) = moves.swap_remove(at);
+                self.emit(MOVQ, reg(from), reg(to));
+            } else {
+                let held = moves[0].0;
+                self.emit(MOVQ, reg(held), reg(R11));
+                for (from, _) in moves.iter_mut().filter(|(from, _)| *from == held) {
+                    *from = R11;
+                }
+            }
+        }
+    }
+
+    // Puts `args` in the argument registers
+    fn pass(&mut self, args: impl Iterator<Item = VReg>) {
+        let mut moves = Vec::new();
+        let mut rest = Vec::new();
+        for (v, to) in args.zip(ARGS) {
+            match self.home(v) {
+                Addr::Reg(from) => moves.push((from, to)),
+                _ => rest.push((v, to)),
+            }
+        }
+        self.shuffle(moves);
+        for (v, to) in rest {
+            self.copy(v, to);
+        }
+    }
+
+    // Takes the parameters in `entry` from where the caller put them to their homes
+    fn receive(&mut self, entry: &[VReg]) {
+        let mut moves = Vec::new();
+        for (v, from) in (0..).zip(ARGS).filter(|(v, _)| entry.contains(v)) {
+            match self.home(v) {
+                Addr::Reg(to) => moves.push((from, to)),
+                slot => self.emit(MOVQ, reg(from), slot),
+            }
+        }
+        self.shuffle(moves);
+        for v in entry.iter().filter(|v| **v >= REGISTER_ARGS) {
+            let (from, to) = (self.incoming(*v), self.home(*v));
+            self.emit(MOVQ, from, to);
+        }
     }
 
     // The operand to read or take the address of `at`: relative to a symbol when it can be
@@ -675,15 +750,14 @@ impl Selector<'_> {
                 self.store(to, v);
             }
             Inst::Call(result, ref callee, ref args) => {
-                for (i, arg) in args.iter().enumerate() {
+                for (i, arg) in args.iter().skip(ARGS.len()).enumerate() {
                     let from = self.operand(*arg, AX);
                     self.emit(MOVQ, from, mem_at(SP, word(i)));
                 }
+                self.pass(args.iter().copied());
                 self.emit(CALL, Addr::None, Addr::sym(callee));
                 if let Some(v) = result {
-                    let to = self.target(v);
-                    self.emit(MOVQ, mem_at(SP, word(args.len())), reg(to));
-                    self.store(to, v);
+                    self.store(AX, v);
                 }
             }
             // Always `Piece::Load` and `Piece::Store`
@@ -726,9 +800,11 @@ impl Selector<'_> {
     }
 
     fn leave(&mut self) {
-        if !self.leaf {
-            self.emit(MOVQ, reg(BP), reg(SP));
-            self.emit(POPQ, Addr::None, reg(BP));
+        if self.frame > 0 {
+            self.emit(ADDQ, Addr::Imm(self.frame), reg(SP));
+        }
+        for r in self.saved.clone().into_iter().rev() {
+            self.emit(POPQ, Addr::None, reg(r));
         }
     }
 
@@ -746,9 +822,17 @@ impl Selector<'_> {
             End::Term(Term::Jump(to)) => self.go(*to, next),
             End::Term(Term::Ret(value)) => {
                 if let Some(v) = value {
-                    let from = self.operand(*v, AX);
-                    let result = self.incoming(self.params);
-                    self.emit(MOVQ, from, result);
+                    self.copy(*v, AX);
+                    // Nothing reads any other register after this
+                    if let Some(Prog {
+                        as_: MOVQ,
+                        from: Addr::Reg(AX),
+                        to: Addr::Reg(_),
+                        ..
+                    }) = self.out.last()
+                    {
+                        self.out.pop();
+                    }
                 }
                 self.leave();
                 self.emit(RET, Addr::None, Addr::None);
@@ -756,13 +840,14 @@ impl Selector<'_> {
             End::Term(Term::Raise(site, index)) => {
                 self.out.extend(raise(&site_symbol(*site, *index)));
             }
-            End::Term(Term::TailCall(callee)) => {
+            End::Term(Term::TailCall(callee, passed)) => {
                 for v in self.changed.clone() {
                     if let Loc::Home(Home::Reg(r)) = self.locs[v as usize] {
                         let slot = self.incoming(v);
                         self.emit(MOVQ, reg(r), slot);
                     }
                 }
+                self.pass(0..*passed);
                 self.leave();
                 self.emit(JMP, Addr::None, Addr::sym(callee));
             }
@@ -796,12 +881,28 @@ fn jcc(cmp: CmpOp) -> (As, As) {
     }
 }
 
-/// Instruction selection for [`Profile::Release`](crate::build::Profile::Release), with the same
-/// ABI and frame layout as [`select`](super::select), which debug builds keep.
+// The register each value would rather have: the one it arrives in, or is passed on in
+fn wants(function: &LirFn) -> Vec<Option<Reg>> {
+    let mut wants = vec![None; function.vregs as usize];
+    for (v, r) in wants.iter_mut().zip(ARGS).take(function.fixed() as usize) {
+        *v = Some(r);
+    }
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        if let Inst::Call(_, _, args) = inst {
+            for (arg, r) in args.iter().zip(ARGS) {
+                wants[*arg as usize].get_or_insert(r);
+            }
+        }
+    }
+    wants
+}
+
+/// Instruction selection for [`Profile::Release`](crate::build::Profile::Release), under
+/// [`Abi::Register`](crate::build::lir::Abi::Register) (docs/build.md, Release selection).
 ///
-/// Values live in registers, and only those that are spilled or live across a call have a frame
-/// slot. A function with no call and no such slot has no frame and makes no stack check: it
-/// touches nothing below its return address, which the 64 KiB reserve covers.
+/// Values live in registers, and only those that are spilled have a frame slot. From `SP` up, the
+/// frame is the outgoing arguments past the sixth, the slots, and the saved registers. There is no
+/// frame pointer: `SP` moves only on the way in and out.
 #[must_use]
 pub fn select_release(function: &LirFn) -> Vec<Prog> {
     let params = function.params;
@@ -811,12 +912,24 @@ pub fn select_release(function: &LirFn) -> Vec<Prog> {
         .iter()
         .map(|(pieces, end)| steps(pieces, end, params, &facts))
         .collect();
-    let allocation = allocate(&steps, params, function.vregs, &ALLOCATABLE);
-    let outgoing = max_args(function).map_or(0, |args| word(args + 1));
-    let frame = (8 * i64::from(allocation.slots) + outgoing + 15) & !15;
+    let allocation = allocate(&steps, params, function.vregs, &REGISTERS, &wants(function));
+    let saved: Vec<Reg> = REGISTERS
+        .callee_saved
+        .iter()
+        .copied()
+        .filter(|r| allocation.homes.contains(&Some(Home::Reg(*r))))
+        .collect();
+    let calls = max_args(function);
+    let outgoing = calls.map_or(0, |args| word(args.saturating_sub(ARGS.len())));
+    let mut frame = outgoing + 8 * i64::from(allocation.slots);
+    // `SP` is a multiple of 16 at a call, which pushes the return address
+    if calls.is_some() && (frame + word(saved.len() + 1)) % 16 != 0 {
+        frame += 8;
+    }
     let mut s = Selector {
-        params,
-        leaf: frame == 0,
+        outgoing,
+        frame,
+        saved,
         locs: facts
             .known
             .iter()
@@ -828,22 +941,22 @@ pub fn select_release(function: &LirFn) -> Vec<Prog> {
         next_label: LabelId::try_from(blocks.len()).unwrap_or(LabelId::MAX),
         stubs: Vec::new(),
     };
-    if !s.leaf {
-        if let Some(site) = function.stack_site {
-            let fault = s.stub(site, 0);
-            s.emit(LEAQ, mem_at(SP, -(frame + 16)), reg(R11));
-            s.emit(CMPQ, reg(R11), Addr::sym("rt.stack_limit"));
-            s.out.push(jump(JCS, fault));
-        }
-        s.emit(PUSHQ, reg(BP), Addr::None);
-        s.emit(MOVQ, reg(SP), reg(BP));
+    let size = frame + word(s.saved.len());
+    if let Some(site) = function.stack_site
+        && (calls.is_some() || size > UNCHECKED)
+    {
+        let fault = s.stub(site, 0);
+        s.emit(LEAQ, mem_at(SP, -(size + 16)), reg(R11));
+        s.emit(CMPQ, reg(R11), Addr::sym("rt.stack_limit"));
+        s.out.push(jump(JCS, fault));
+    }
+    for r in s.saved.clone() {
+        s.emit(PUSHQ, reg(r), Addr::None);
+    }
+    if frame > 0 {
         s.emit(SUBQ, Addr::Imm(frame), reg(SP));
     }
-    for v in allocation.entry {
-        let from = s.incoming(v);
-        let to = s.home(v);
-        s.emit(MOVQ, from, to);
-    }
+    s.receive(&allocation.entry);
     let entry_label = reenters(function);
     for (id, (pieces, end)) in (0..).zip(&blocks) {
         if id > 0 || entry_label {

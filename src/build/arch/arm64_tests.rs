@@ -895,7 +895,7 @@ fn a_tail_call_restores_the_frame_and_branches_to_the_callee() {
         vregs: 1,
         blocks: vec![Block {
             insts: vec![],
-            term: Term::TailCall("m.g".to_owned()),
+            term: Term::TailCall("m.g".to_owned(), 1),
         }],
         stack_site: None,
         heap: std::collections::BTreeMap::new(),

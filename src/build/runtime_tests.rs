@@ -469,3 +469,58 @@ fn copy_and_bytes_eq_work_in_words() {
     assert!(has(&copy(), |i| matches!(i, Inst::Store(..))));
     assert!(has(&bytes_eq(), |i| matches!(i, Inst::Load(..))));
 }
+
+#[test]
+fn compact_reports_print_what_was_rendered_and_share_their_source_line() {
+    use crate::ast::Span;
+    use crate::lex::Location;
+    use crate::report::{exception, fault};
+
+    // Carets, gutters, colons, and a tail that looks like carets, in the source itself
+    let line = "    return a::b | c * \u{e9} ^^ | ^^";
+    let source = format!("fail \"x\"\n\n{}{line}\n", "\n".repeat(1200));
+    let span = |line, column, end| Span {
+        start: Location { line, column },
+        end: Location { line, column: end },
+    };
+    let wide = format!("{}x", " ".repeat(70_000));
+    let texts = [
+        fault("L040", "a:b.lf", &source, Some(span(1203, 12, 20))),
+        fault("L076", "a:b.lf", &source, Some(span(1203, 12, 20))),
+        fault("L040", "a:b.lf", &source, Some(span(1203, 1, 35))),
+        exception("two\nlines | ^^", "m.lf", &source, span(1, 1, 5)),
+        exception("", "m.lf", &source, span(1, 6, 6)),
+        // Past the end of the source, and a column too wide for 16 bits
+        fault("L077", "m.lf", "", Some(span(9, 1, 2))),
+        fault("L077", "m.lf", &wide, Some(span(1, 70_001, 70_002))),
+        fault("L047", "", "", None),
+        "internal error: no match arm matched at m.lf:3:4\n".to_owned(),
+    ];
+    let rodata: Vec<RoData> = (0..)
+        .zip(&texts)
+        .map(|(i, text): (u32, _)| text_block(&format!("site.{i}"), text))
+        .collect();
+    let functions = functions(Profile::Release);
+    for (i, text) in texts.iter().enumerate() {
+        let mut m = Machine::new(&functions, &rodata, Profile::Release);
+        // It may be out of memory
+        m.mmap_fails = true;
+        m.short_writes = (i % 2 == 0).then_some(5000);
+        let report = m.symbol(&format!("site.{i}"));
+        assert_eq!(m.call("rt.die", &[report]), Err(Stop::Exit(1)));
+        assert_eq!(String::from_utf8_lossy(&m.stderr), *text);
+        assert_eq!(m.allocs, 0);
+    }
+
+    let mut compact = rodata[..3].to_vec();
+    compact_reports(&mut compact);
+    let [reports @ .., pool] = compact.as_slice() else {
+        panic!("no pool");
+    };
+    assert!(reports.iter().all(|report| report.bytes.len() == 16));
+    let times = pool
+        .bytes
+        .windows(line.len())
+        .filter(|w| *w == line.as_bytes());
+    assert_eq!(times.count(), 1);
+}

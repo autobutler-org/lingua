@@ -1,0 +1,122 @@
+fn digits(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int
+  pure
+  example "in order"
+    a: 1
+    b: 2
+    c: 3
+    d: 4
+    e: 5
+    f: 6
+    g: 7
+    h: 8
+    -> 12345678
+  end
+
+  let high = ((a * 10 + b) * 10 + c) * 10 + d
+  return (((high * 10 + e) * 10 + f) * 10 + g) * 10 + h
+end fn digits
+
+fn backward(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int
+  pure
+  example "reversed"
+    a: 1
+    b: 2
+    c: 3
+    d: 4
+    e: 5
+    f: 6
+    g: 7
+    h: 8
+    -> 87654321
+  end
+
+  return digits(a: h, b: g, c: f, d: e, e: d, f: c, g: b, h: a)
+end fn backward
+
+fn narrow(n: Int, label: Text) -> Text
+  pure
+  example "hands on to a wider function"
+    n: 0
+    label: "x"
+    -> "x a b 0"
+  end
+
+  return wide(first: "{label} a", second: "b", spare: "unused", sum: 0, n: n)
+end fn narrow
+
+fn wide(n: Int, sum: Int, first: Text, second: Text, spare: Text) -> Text
+  pure
+  example "done"
+    n: 0
+    sum: 3
+    first: "a"
+    second: "b"
+    spare: ""
+    -> "a b 3"
+  end
+
+  if n == 0
+    return "{first} {second} {sum}"
+  end
+  return swap(first: second, second: first, sum: sum + n, n: n - 1)
+end fn wide
+
+fn swap(n: Int, first: Text, second: Text, sum: Int) -> Text
+  pure
+  example "back"
+    n: 0
+    first: "b"
+    second: "a"
+    sum: 1
+    -> "a b 1"
+  end
+
+  return wide(n: n, sum: sum, first: second, second: first, spare: second)
+end fn swap
+
+fn spread(n: Int, seed: Int) -> Int
+  pure
+  example "through a function with arguments on the stack"
+    n: 2
+    seed: 1
+    -> 43
+  end
+
+  if n == 0
+    return seed
+  end
+  return gather(a: seed, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: n)
+end fn spread
+
+fn gather(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int
+  pure
+  example "one round"
+    a: 1
+    b: 1
+    c: 2
+    d: 3
+    e: 4
+    f: 5
+    g: 6
+    h: 1
+    -> 22
+  end
+
+  return spread(n: h - 1, seed: a + b + c + d + e + f + g)
+end fn gather
+
+fn main() -> Nothing
+  pure
+
+  log("{digits(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8)}")
+  log("{backward(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8)}")
+  log(narrow(n: 300000, label: "tail"))
+  log("{spread(n: 300000, seed: 0)}")
+  var total = 0
+  for i in 0 until 5
+    let here = digits(a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: i, h: total)
+    set total = total + here - 9 * i
+  end
+  log("{total}")
+  return nothing
+end fn main

@@ -34,7 +34,7 @@ use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
 use link::{Objects, elf, macho, wasm};
-use lir::LirProgram;
+use lir::{Abi, LirProgram};
 pub use runner::Runner;
 use target::{darwin_arm64, linux_amd64, linux_arm64};
 
@@ -73,16 +73,17 @@ pub fn check(paths: &[PathBuf], options: &check::Options) -> Result<TirProgram, 
 /// # Errors
 /// An internal lowering error.
 pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
-    lower_with(program, Profile::Debug)
+    lower_with(program, Profile::Debug, Abi::Stack)
 }
 
 /// Lowers a checked program to LIR for `profile`: [`Profile::Release`] puts compound literals
 /// of immediates in rodata, picks lowerings that allocate less, and runs [`opt::optimize`].
+/// `abi` is the target's, from [`Arch::abi`].
 ///
 /// # Errors
 /// An internal lowering error.
-pub fn lower_with(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
-    let mut lowered = lower::lower(program, profile).map_err(Error::Internal)?;
+pub fn lower_with(program: &TirProgram, profile: Profile, abi: Abi) -> Result<LirProgram, Error> {
+    let mut lowered = lower::lower(program, profile, abi).map_err(Error::Internal)?;
     if profile == Profile::Release {
         opt::optimize(&mut lowered);
     }
@@ -107,7 +108,7 @@ pub fn select_with(
     arch: Arch,
 ) -> Result<Vec<Vec<prog::Prog>>, Error> {
     let select = selector(arch, profile).map_err(Error::Internal)?;
-    let lowered = lower_with(program, profile)?;
+    let lowered = lower_with(program, profile, arch.abi(profile))?;
     Ok(lowered.functions.iter().map(select).collect())
 }
 
@@ -144,7 +145,7 @@ pub fn view_with(
     match stage {
         Stage::Tir => Ok(crate::tir::dump(program)),
         Stage::Lir => {
-            let lowered = lower_with(program, profile)?;
+            let lowered = lower_with(program, profile, arch.abi(profile))?;
             Ok(lir::dump(&lowered.functions, &lowered.sites) + &lir::dump_consts(&lowered.rodata))
         }
         Stage::Asm => {
@@ -152,7 +153,7 @@ pub fn view_with(
                 Arch::Amd64 => amd64::dump,
                 Arch::Arm64 => arm64::dump,
                 Arch::Wasm32 => {
-                    return wasm::dump(&lower_with(program, profile)?, profile)
+                    return wasm::dump(&lower_with(program, profile, Abi::Stack)?, profile)
                         .map_err(Error::Internal);
                 }
             };
@@ -216,7 +217,8 @@ fn build_with(
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     if target == Target::Wasm32 {
-        return wasm::link(&lower_with(program, profile)?, profile).map_err(Error::Internal);
+        return wasm::link(&lower_with(program, profile, Abi::Stack)?, profile)
+            .map_err(Error::Internal);
     }
     let Objects {
         functions,
@@ -245,14 +247,15 @@ fn objects(
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Objects, Error> {
     type EncodeArch = fn(&[prog::Prog]) -> Result<Encoded, String>;
+    let abi = target.arch().abi(profile);
     let (encode_arch, rt0, fault, shims, target_rodata): (EncodeArch, _, _, _, _) = match target {
         Target::LinuxAmd64 => (
             amd64::encode,
-            linux_amd64::rt0(),
-            linux_amd64::fault(),
+            linux_amd64::rt0(abi),
+            linux_amd64::fault(abi),
             match link {
-                Link::Static => linux_amd64::shims(),
-                Link::Dynamic => linux_amd64::c_shims(),
+                Link::Static => linux_amd64::shims(abi),
+                Link::Dynamic => linux_amd64::c_shims(abi),
             },
             linux_amd64::rodata(),
         ),
@@ -275,7 +278,7 @@ fn objects(
         ),
         Target::Wasm32 => return Err(Error::Internal(NO_PROGS.to_owned())),
     };
-    let program = lower_with(program, profile)?;
+    let program = lower_with(program, profile, abi)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions = std::iter::once(encode_arch(&rt0))
         .chain(
@@ -313,6 +316,7 @@ fn objects(
     if profile == Profile::Release {
         objects.trim();
         runtime::count_data(&mut objects.rodata, &mut objects.bss);
+        runtime::compact_reports(&mut objects.rodata);
     }
     Ok(objects)
 }
@@ -414,7 +418,8 @@ mod tests {
                     "site.0",
                     "rt.newline.count",
                     "rt.newline",
-                    runtime::OOM
+                    runtime::OOM,
+                    "site.pool"
                 ]
             );
             assert_eq!(release.bss, ["rt.stack_limit", "rt.argp"]);
@@ -431,10 +436,18 @@ mod tests {
         }
     }
 
+    // 23_872 bytes with every argument on the stack and a whole report for every site
+    #[test]
+    fn a_release_euler_is_small() {
+        let image = build_tir(&program("euler/euler.lf"), Link::Static, Profile::Release);
+        let size = image.unwrap().len();
+        assert!(size < 22_500, "{size} bytes");
+    }
+
     #[test]
     fn thousand_digits_is_one_address_in_release() {
         let program = program("euler/euler.lf");
-        let lowered = lower_with(&program, Profile::Release).unwrap();
+        let lowered = lower_with(&program, Profile::Release, Abi::Register).unwrap();
         let block = lowered.rodata.iter().find(|b| b.name == "const.0").unwrap();
         assert_eq!(block.bytes.len(), 8 + 8 * 1000);
         assert_eq!(

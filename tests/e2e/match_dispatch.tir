@@ -1,0 +1,139 @@
+(program
+  (main "main")
+  (module "match_dispatch" "match_dispatch.lf"
+    (types
+      (type "Op" sum)
+      (variant "Add" "Op" 0 nil)
+      (variant "Sub" "Op" 1 nil)
+      (type "Token" sum)
+      (variant "Number" "Token" 0 int)
+      (variant "Name" "Token" 1 text)
+      (variant "Open" "Token" 2 nil)
+      (variant "Close" "Token" 3 nil)
+      (variant "Sign" "Token" 4 (nominal "Op"))
+      (variant "End" "Token" 5 nil))
+    (functions
+      (fn "show"
+        (params (param "token#58" (nominal "Token")))
+        text
+        pure
+        (examples
+          (example "the first arm that matches" function
+            (inputs
+              (input "token#58"
+                (variant "Number" (int 0 : int) : (nominal "Token"))))
+            (value (text "zero" : text)))
+          (example "a later arm of the same variant" function
+            (inputs
+              (input "token#58"
+                (variant "Number" (int 4 : int) : (nominal "Token"))))
+            (value (text "number 4" : text))))
+        (statements
+          (return
+            (match
+              (local "token#58" : (nominal "Token"))
+              (arms
+                (arm (variant "Number" (lit-int 0)) (expr (text "zero" : text)))
+                (arm
+                  (variant "Name" (lit-text "if"))
+                  (expr (text "keyword" : text)))
+                (arm (variant "Open") (expr (text "(" : text)))
+                (arm
+                  (variant "Sign" (variant "Sub"))
+                  (expr (text "minus" : text)))
+                (arm (variant "Number" (lit-int 1)) (expr (text "one" : text)))
+                (arm
+                  (variant "Name" (bind "name"))
+                  (expr
+                    (concat (text "name " : text) (local "name" : text) : text)))
+                (arm (variant "Close") (expr (text ")" : text)))
+                (arm
+                  (variant "Number" (bind "n#61"))
+                  (expr
+                    (concat (text "number " : text) (local "n#61" : int) : text)))
+                (arm
+                  (variant "Sign" (variant "Add"))
+                  (expr (text "plus" : text)))
+                (arm (variant "End") (expr (text "end" : text))))
+              :
+              text))))
+      (fn "weight"
+        (params (param "n#59" int))
+        int
+        pure
+        (examples
+          (example "listed" function
+            (inputs (input "n#59" (int 5 : int)))
+            (value (int 50 : int)))
+          (example "between two listed" function
+            (inputs (input "n#59" (int 4 : int)))
+            (value (int 4 : int))))
+        (statements
+          (match
+            (local "n#59" : int)
+            (arms
+              (arm (lit-int 3) (statements (return (int 30 : int))))
+              (arm (lit-int -1) (statements (return (int 10 : int))))
+              (arm (lit-int 1) (statements (return (int 11 : int))))
+              (arm (lit-int int-max) (statements (return (int 99 : int))))
+              (arm (lit-int 2) (statements (return (int 20 : int))))
+              (arm (lit-int 5) (statements (return (int 50 : int))))
+              (arm (lit-int 0) (statements (return (int 1 : int))))
+              (arm (bind "other") (statements (return (local "other" : int))))))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "tokens"
+            (list
+              (variant "Number" (int 0 : int) : (nominal "Token"))
+              (variant "Number" (int 1 : int) : (nominal "Token"))
+              (variant "Number" (int 2 : int) : (nominal "Token"))
+              (variant "Name" (text "if" : text) : (nominal "Token"))
+              (variant "Name" (text "x" : text) : (nominal "Token"))
+              (variant "Open" : (nominal "Token"))
+              (variant "Close" : (nominal "Token"))
+              (variant "Sign"
+                (variant "Add" : (nominal "Op"))
+                :
+                (nominal "Token"))
+              (variant "Sign"
+                (variant "Sub" : (nominal "Op"))
+                :
+                (nominal "Token"))
+              (variant "End" : (nominal "Token"))
+              :
+              (list (nominal "Token"))))
+          (for-list "token#64"
+            (local "tokens" : (list (nominal "Token")))
+            (statements
+              (expr
+                (log
+                  (call "show" (local "token#64" : (nominal "Token")) : text)
+                  :
+                  nothing))))
+          (let "numbers"
+            (list
+              (int -2 : int)
+              (int -1 : int)
+              (int 0 : int)
+              (int 1 : int)
+              (int 2 : int)
+              (int 3 : int)
+              (int 4 : int)
+              (int 5 : int)
+              (int 6 : int)
+              (int int-max : int)
+              :
+              (list int)))
+          (for-list "number"
+            (local "numbers" : (list int))
+            (statements
+              (expr
+                (log
+                  (concat (call "weight" (local "number" : int) : int) : text)
+                  :
+                  nothing))))
+          (return (nothing : nothing)))))))

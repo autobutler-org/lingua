@@ -1,107 +1,91 @@
 TEXT while_collatz.main(SB)
-  LEAQ  -64(SP), R11
+  LEAQ  -40(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L10
-  PUSHQ BP
-  MOVQ  SP, BP
-  SUBQ  $48, SP
-  XORL  BX, BX
-  MOVL  $27, SI
-  XORL  DI, DI
-  MOVL  $27, AX
-  MOVQ  AX, -8(BP)
+  PUSHQ R12
+  PUSHQ R13
+  PUSHQ R14
+  XORL  R9, R9
+  MOVL  $27, R10
+  XORL  R8, R8
+  MOVL  $27, R12
 LABEL L1
-  TESTQ BX, BX
+  TESTQ R9, R9
   JNE   L9
 LABEL L2
-  MOVQ  SI, R8
-  MOVQ  -8(BP), CX
-  CMPQ  SI, CX
+  MOVQ  R10, SI
+  CMPQ  R10, R12
   JLE   L4
 LABEL L3
-  MOVQ  R8, -8(BP)
+  MOVQ  SI, R12
 LABEL L4
-  CMPQ  R8, $1
+  CMPQ  SI, $1
   JNE   L6
 LABEL L5
-  MOVL  $1, BX
-  XORL  SI, SI
+  MOVL  $1, R9
+  XORL  R10, R10
   JMP   L1
 LABEL L6
-  ADDQ  $1, DI
+  ADDQ  $1, R8
   JOS   L11
-  MOVQ  R8, R9
-  SARQ  $63, R9
-  ANDQ  $1, R9
-  ADDQ  R8, R9
-  ANDQ  $-2, R9
-  MOVQ  R8, AX
-  SUBQ  R9, AX
-  MOVQ  AX, R9
-  TESTQ R9, R9
+  MOVQ  SI, DI
+  SARQ  $63, DI
+  ANDQ  $1, DI
+  ADDQ  SI, DI
+  ANDQ  $-2, DI
+  MOVQ  SI, AX
+  SUBQ  DI, AX
+  MOVQ  AX, DI
+  TESTQ DI, DI
   JNE   L8
 LABEL L7
-  MOVQ  R8, R9
-  SARQ  $63, R9
-  ANDQ  $1, R9
-  ADDQ  R8, R9
-  SARQ  $1, R9
-  XORL  BX, BX
-  MOVQ  R9, SI
+  MOVQ  SI, DI
+  SARQ  $63, DI
+  ANDQ  $1, DI
+  ADDQ  SI, DI
+  SARQ  $1, DI
+  XORL  R9, R9
+  MOVQ  DI, R10
   JMP   L1
 LABEL L8
-  IMULQ $3, R8, R8
+  IMULQ $3, SI, SI
   JOS   L12
-  ADDQ  $1, R8
+  ADDQ  $1, SI
   JOS   L13
-  XORL  BX, BX
-  MOVQ  R8, SI
+  XORL  R9, R9
+  MOVQ  SI, R10
   JMP   L1
 LABEL L9
-  MOVQ  DI, 0(SP)
+  MOVQ  R8, AX
   CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -16(BP)
+  MOVQ  AX, R13
+  MOVQ  R13, BX
   LEAQ  str.0(SB), AX
-  MOVQ  AX, 0(SP)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 8(SP)
   CALL  rt.text_concat2(SB)
-  MOVQ  16(SP), AX
-  MOVQ  AX, -24(BP)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  AX, R14
+  MOVQ  R13, AX
   CALL  rt.drop(SB)
-  MOVQ  -24(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R14, AX
   CALL  rt.log(SB)
-  MOVQ  -24(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R14, AX
   CALL  rt.drop(SB)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R12, AX
   CALL  rt.int_to_text(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -8(BP)
+  MOVQ  AX, R12
+  MOVQ  R12, BX
   LEAQ  str.1(SB), AX
-  MOVQ  AX, 0(SP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 8(SP)
   CALL  rt.text_concat2(SB)
-  MOVQ  16(SP), AX
-  MOVQ  AX, -16(BP)
-  MOVQ  -8(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  AX, R13
+  MOVQ  R12, AX
   CALL  rt.drop(SB)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R13, AX
   CALL  rt.log(SB)
-  MOVQ  -16(BP), AX
-  MOVQ  AX, 0(SP)
+  MOVQ  R13, AX
   CALL  rt.drop(SB)
-  MOVQ  $0, 16(BP)
-  MOVQ  BP, SP
-  POPQ  BP
+  XORL  AX, AX
+  POPQ  R14
+  POPQ  R13
+  POPQ  R12
   RET
 LABEL L10
   LEAQ  site.0(SB), AX

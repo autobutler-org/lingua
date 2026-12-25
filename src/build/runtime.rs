@@ -12,6 +12,8 @@
 //! block has its size at `ptr - 16`. A routine borrows its arguments and returns an owned
 //! block, except that `rt.join` takes over `left`, and `rt.ok` and `rt.err` their payload.
 
+use std::collections::HashMap;
+
 use super::Profile;
 use super::lir::{BinOp, CmpOp, FnBuilder, LirFn, RoData, VReg, singleton_block, text_block};
 use super::prog::SymName;
@@ -19,6 +21,8 @@ use crate::report;
 
 /// The `fault L047: out of memory` report, which has no span.
 pub const OOM: &str = "site.oom";
+/// What release reports share ([`compact_reports`]).
+const REPORT_POOL: &str = "site.pool";
 pub const OUT_OF_RANGE: &str = "var.prelude.BoundsError.OutOfRange";
 pub const NOT_AN_INTEGER: &str = "var.prelude.BoundsError.NotAnInteger";
 
@@ -65,7 +69,7 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         vec![alloc(), join()]
     };
     functions.extend([
-        die(),
+        die(counted),
         write_all(),
         log(),
         clock_now(counted),
@@ -136,6 +140,83 @@ pub fn count_data(rodata: &mut Vec<RoData>, bss: &mut Vec<SymName>) {
         bss.remove(at);
         bss.push(FREE_LISTS.to_owned());
         bss.extend((1..FREE_LISTS_WORDS).map(|i| format!("{FREE_LISTS}.{i}")));
+    }
+}
+
+// The text `report` renders, without its last newline, in parts that other reports are likely to
+// share: `fault L040: arithmetic overflow\n  --> path:`, then `line:column`, then everything up to
+// the last gutter. After those come some spaces and some carets. A report of another shape is all
+// in the first part.
+fn parts(text: &str) -> ([&str; 3], u16, u16) {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let split = || {
+        let indented = text.trim_end_matches('^');
+        let gutter = indented.trim_end_matches(' ').strip_suffix('|')?.len() + "| ".len();
+        let spaces = u16::try_from(indented.len().checked_sub(gutter)?).ok()?;
+        let carets = u16::try_from(text.len() - indented.len()).ok()?;
+        spaces.checked_add(carets)?;
+        let (source, _) = text[..gutter].rmatch_indices('\n').nth(2)?;
+        let (colon, _) = text[..source].rmatch_indices(':').nth(1)?;
+        let parts = [
+            &text[..=colon],
+            &text[colon + 1..source],
+            &text[source..gutter],
+        ];
+        Some((parts, spaces, carets))
+    };
+    split().unwrap_or(([text, "", ""], 0, 0))
+}
+
+/// Rewrites each report of linked `Release` data for `rt.die`, and adds the pool they share, so
+/// that a source line is stored once however many sites are on it. A report becomes 16 bytes: the
+/// offsets in the pool of its three parts, 32 bits each, then the offset and the length of its
+/// spaces and carets, 16 bits each. A part is `{len, bytes}`, unaligned. The pool starts with the
+/// longest runs of spaces and of carets, one after the other, and each report's are a slice of
+/// that. Offsets, because static data holds no pointers.
+pub fn compact_reports(rodata: &mut Vec<RoData>) {
+    let texts: Vec<Option<String>> = rodata
+        .iter()
+        .map(|block| {
+            let report = block.name.starts_with("site.");
+            report.then(|| {
+                let (len, bytes) = block.bytes.split_at(8.min(block.bytes.len()));
+                let len = len.try_into().map_or(0, u64::from_le_bytes);
+                let len = usize::try_from(len).unwrap_or(usize::MAX).min(bytes.len());
+                String::from_utf8_lossy(&bytes[..len]).into_owned()
+            })
+        })
+        .collect();
+    let reports = || texts.iter().flatten().map(|text| parts(text));
+    let spaces = reports().map(|(_, spaces, _)| spaces).max().unwrap_or(0);
+    let carets = reports().map(|(_, _, carets)| carets).max().unwrap_or(0);
+    let mut pool = [
+        vec![b' '; usize::from(spaces)],
+        vec![b'^'; usize::from(carets)],
+    ]
+    .concat();
+    let mut offsets: HashMap<&str, u32> = HashMap::new();
+    for (block, text) in rodata.iter_mut().zip(&texts) {
+        let Some(text) = text else { continue };
+        let (parts, indent, carets) = parts(text);
+        block.bytes.clear();
+        for part in parts {
+            let offset = *offsets.entry(part).or_insert_with(|| {
+                let at = u32::try_from(pool.len()).unwrap_or(u32::MAX);
+                pool.extend((part.len() as u64).to_le_bytes());
+                pool.extend(part.as_bytes());
+                at
+            });
+            block.bytes.extend(offset.to_le_bytes());
+        }
+        block.bytes.extend((spaces - indent).to_le_bytes());
+        block.bytes.extend((indent + carets).to_le_bytes());
+    }
+    if !offsets.is_empty() {
+        pool.resize(pool.len().next_multiple_of(8), 0);
+        rodata.push(RoData {
+            name: REPORT_POOL.to_owned(),
+            bytes: pool,
+        });
     }
 }
 
@@ -397,13 +478,40 @@ fn drop_leaf() -> LirFn {
     b.finish()
 }
 
-// rt.die(report): write the pre-rendered report to stderr and exit 1
-fn die() -> LirFn {
+// rt.die(report): write the pre-rendered report to stderr and exit 1. A release report is what
+// `compact_reports` made of it.
+fn die(compact: bool) -> LirFn {
     let mut b = FnBuilder::new("rt.die", 1, None);
     let fd = b.konst(STDERR);
-    let len = b.load(0, 0);
-    let bytes = add_n(&mut b, 0, 8);
-    b.call_void("rt.write_all", &[fd, bytes, len]);
+    if compact {
+        let pool = b.addr(REPORT_POOL);
+        let (low, thirty_two, sixteen) = (b.konst(0xffff_ffff), b.konst(32), b.konst(16));
+        let first = b.load(0, 0);
+        let second = b.load(0, 8);
+        let header = b.bin(BinOp::And, first, low);
+        let position = b.bin(BinOp::Shr, first, thirty_two);
+        let source = b.bin(BinOp::And, second, low);
+        for off in [header, position, source] {
+            let text = add(&mut b, pool, off);
+            let len = b.load(text, 0);
+            let bytes = add_n(&mut b, text, 8);
+            b.call_void("rt.write_all", &[fd, bytes, len]);
+        }
+        let carets = b.bin(BinOp::Shr, second, thirty_two);
+        let mask = b.konst(0xffff);
+        let from = b.bin(BinOp::And, carets, mask);
+        let from = add(&mut b, pool, from);
+        let len = b.bin(BinOp::Shr, carets, sixteen);
+        b.call_void("rt.write_all", &[fd, from, len]);
+        let newline = b.addr("rt.newline");
+        let newline = add_n(&mut b, newline, 8);
+        let one = b.konst(1);
+        b.call_void("rt.write_all", &[fd, newline, one]);
+    } else {
+        let len = b.load(0, 0);
+        let bytes = add_n(&mut b, 0, 8);
+        b.call_void("rt.write_all", &[fd, bytes, len]);
+    }
     let one = b.konst(1);
     b.call_void("rt.sys_exit", &[one]);
     b.ret(None);
