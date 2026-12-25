@@ -246,16 +246,16 @@
           (expr
             (log
               (concat
-                (field (local "kept" : (nominal "Pair")) 0 : text)
+                (field (local "kept" : (nominal "Pair")) "left" : text)
                 (text " " : text)
-                (field (local "kept" : (nominal "Pair")) 1 : text)
+                (field (local "kept" : (nominal "Pair")) "right" : text)
                 (text " " : text)
                 (local "after" : text)
                 :
                 text)
               :
               nothing))
-          (for-list "name#77"
+          (for-list "name"
             (local "names" : (list text))
-            (statements (expr (log (local "name#77" : text) : nothing))))
+            (statements (expr (log (local "name" : text) : nothing))))
           (return (nothing : nothing)))))))

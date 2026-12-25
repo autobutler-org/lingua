@@ -33,14 +33,14 @@
             (value (text "order 7 ada active" : text))))
         (statements
           (if
-            (field (local "row" : (nominal "OrderRow")) 2 : bool)
+            (field (local "row" : (nominal "OrderRow")) "active" : bool)
             (then
               (return
                 (concat
                   (text "order " : text)
-                  (field (local "row" : (nominal "OrderRow")) 0 : int)
+                  (field (local "row" : (nominal "OrderRow")) "id" : int)
                   (text " " : text)
-                  (field (local "row" : (nominal "OrderRow")) 1 : text)
+                  (field (local "row" : (nominal "OrderRow")) "name" : text)
                   (text " active" : text)
                   :
                   text)))
@@ -48,9 +48,9 @@
           (return
             (concat
               (text "order " : text)
-              (field (local "row" : (nominal "OrderRow")) 0 : int)
+              (field (local "row" : (nominal "OrderRow")) "id" : int)
               (text " " : text)
-              (field (local "row" : (nominal "OrderRow")) 1 : text)
+              (field (local "row" : (nominal "OrderRow")) "name" : text)
               (text " closed" : text)
               :
               text))))
@@ -117,16 +117,24 @@
           (return
             (concat
               (text "offer " : text)
-              (field (local "offer" : (nominal "Offer")) 0 : int)
+              (field (local "offer" : (nominal "Offer")) "id" : int)
               (text ": " : text)
-              (field (local "offer" : (nominal "Offer")) 2 : (bound 1 100))
+              (field
+                (local "offer" : (nominal "Offer"))
+                "quantity"
+                :
+                (bound 1 100))
               (text " x " : text)
-              (field (local "offer" : (nominal "Offer")) 1 : (nominal "Cents"))
+              (field
+                (local "offer" : (nominal "Offer"))
+                "price"
+                :
+                (nominal "Cents"))
               (text ", " : text)
               (call "promo_text"
                 (field
                   (local "offer" : (nominal "Offer"))
-                  3
+                  "promo"
                   :
                   (nominal "Promo"))
                 :
@@ -171,13 +179,13 @@
             (log
               (concat
                 (text "point " : text)
-                (field (local "p" : (nominal "Point")) 0 : int)
+                (field (local "p" : (nominal "Point")) "x" : int)
                 (text "," : text)
-                (field (local "p" : (nominal "Point")) 1 : int)
+                (field (local "p" : (nominal "Point")) "y" : int)
                 (text " sum " : text)
                 (add
-                  (field (local "p" : (nominal "Point")) 0 : int)
-                  (field (local "p" : (nominal "Point")) 1 : int)
+                  (field (local "p" : (nominal "Point")) "x" : int)
+                  (field (local "p" : (nominal "Point")) "y" : int)
                   :
                   int)
                 :

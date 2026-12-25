@@ -125,7 +125,7 @@
                     (int 4 : int)
                     :
                     (nominal "Pair"))
-                  0
+                  "name"
                   :
                   text)
                 (text " " : text)
@@ -135,7 +135,7 @@
                     (int 4 : int)
                     :
                     (nominal "Pair"))
-                  1
+                  "count"
                   :
                   int)
                 :

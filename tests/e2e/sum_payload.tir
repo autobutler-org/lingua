@@ -42,8 +42,8 @@
                 (statements
                   (return
                     (mul
-                      (field (local "dims" : (nominal "Dims")) 0 : int)
-                      (field (local "dims" : (nominal "Dims")) 1 : int)
+                      (field (local "dims" : (nominal "Dims")) "width" : int)
+                      (field (local "dims" : (nominal "Dims")) "height" : int)
                       :
                       int))))
               (arm (variant "Dot") (statements (return (int 0 : int))))))))

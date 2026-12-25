@@ -259,7 +259,7 @@ fn objects(
                 .functions
                 .iter()
                 .chain([&program.entry])
-                .chain(&runtime::functions())
+                .chain(&runtime::functions(profile))
                 .map(&encode),
         )
         .chain(
@@ -283,11 +283,12 @@ fn objects(
     let mut objects = Objects {
         functions,
         rodata,
-        bss: runtime::bss(),
+        bss: runtime::bss(profile),
         imports,
     };
     if profile == Profile::Release {
         objects.trim();
+        runtime::count_data(&mut objects.rodata, &mut objects.bss);
     }
     Ok(objects)
 }
@@ -381,18 +382,28 @@ mod tests {
                 ]
             );
             let rodata: Vec<&str> = release.rodata.iter().map(|b| b.name.as_str()).collect();
-            assert_eq!(rodata, ["str.0", "site.0", "rt.newline", runtime::OOM]);
+            assert_eq!(
+                rodata,
+                [
+                    "str.0.count",
+                    "str.0",
+                    "site.0",
+                    "rt.newline.count",
+                    "rt.newline",
+                    runtime::OOM
+                ]
+            );
             assert_eq!(release.bss, ["rt.stack_limit", "rt.argp"]);
             assert_eq!(release.imports, imports);
 
             let debug = objects(Profile::Debug).unwrap();
-            let runtime = runtime::functions();
+            let runtime = runtime::functions(Profile::Debug);
             assert!(
                 runtime
                     .iter()
                     .all(|f| debug.functions.iter().any(|d| d.name == f.name))
             );
-            assert_eq!(debug.bss, runtime::bss());
+            assert_eq!(debug.bss, runtime::bss(Profile::Debug));
         }
     }
 

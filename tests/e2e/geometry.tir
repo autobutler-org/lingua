@@ -47,8 +47,8 @@
                 (statements
                   (return
                     (mul
-                      (field (local "corner" : (nominal "Point")) 0 : int)
-                      (field (local "corner" : (nominal "Point")) 1 : int)
+                      (field (local "corner" : (nominal "Point")) "x" : int)
+                      (field (local "corner" : (nominal "Point")) "y" : int)
                       :
                       int))))))))
       (fn "shape_name"

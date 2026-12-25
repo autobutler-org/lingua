@@ -18,10 +18,11 @@ const MAP_PRIVATE_ANON: i64 = 0x1002;
 const ACTIVE_CPU: &str = "rt.activecpu";
 
 /// The `libSystem` functions the shims call, one import slot each.
-pub const IMPORTS: [&str; 7] = [
+pub const IMPORTS: [&str; 8] = [
     "_write",
     "__exit",
     "_mmap",
+    "_munmap",
     "_clock_gettime",
     "_getpid",
     "_pthread_threadid_np",

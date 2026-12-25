@@ -4,9 +4,12 @@
 //! Registers joined by `Move` form a group, which is replaced or kept as a whole. Every
 //! definition in a replaced group is a constant two-word block in rodata, a fresh `rt.alloc(16)` whose two
 //! words are stored in the same block before anything else touches it, or a move within the
-//! group; every other use is a load of one of the two words. The block is then never written
+//! group; every other use is a load of one of the two words, or a count of `rc`'s. The block is then never written
 //! again and its address is never seen, so copying the words behaves as copying the pointer.
 //! That holds for any 16-byte block, so a two-field product is replaced too.
+//!
+//! The counts go with the block. `rt.drop` is for blocks that hold no pointers, so nothing in
+//! the block needs dropping; an `rt.drop.<type>` keeps its group.
 
 use std::collections::HashMap;
 
@@ -48,6 +51,9 @@ pub fn run(function: &mut LirFn, words: &Words) {
                         (Some(Inst::Const(v, tag)), Some(Inst::Const(p, constant)))
                     }
                     Inst::Call(Some(v), ..) if payload(v).is_some() => (None, None),
+                    Inst::Call(None, _, ref args) if args.iter().any(|v| payload(*v).is_some()) => {
+                        (None, None)
+                    }
                     Inst::Move(v, a) if let (Some(p), Some(from)) = (payload(v), payload(a)) => {
                         (Some(inst), Some(Inst::Move(p, from)))
                     }
@@ -102,6 +108,7 @@ fn payloads(function: &mut LirFn, words: &Words) -> HashMap<VReg, VReg> {
                     sources.push(*v);
                     unfilled.insert(*v, [false; 2]);
                 }
+                Inst::Call(None, callee, _) if matches!(callee.as_str(), "rt.inc" | "rt.drop") => {}
                 Inst::Move(v, a) => groups.join(*v, *a),
                 Inst::Load(d, _, 0 | 8) => escaped.push(*d),
                 _ => escaped.extend(touched),

@@ -1,6 +1,7 @@
 //! The reduced divisions, run in the evaluator against Rust's own.
 
 use super::*;
+use crate::build::Profile;
 use crate::build::lir::{FnBuilder, dump};
 use crate::build::lir_eval::Machine;
 
@@ -62,7 +63,7 @@ fn a_constant_divisor_needs_no_division_and_gives_the_same_result() {
                 let functions = [reduced(rem, d, range)];
                 let text = dump(&functions, &[]);
                 assert!(!text.contains("sdiv") && !text.contains("srem"), "{text}");
-                let mut machine = Machine::new(&functions, &[]);
+                let mut machine = Machine::new(&functions, &[], Profile::Release);
                 for a in dividends() {
                     if range.is_some() && a < 0 {
                         continue;

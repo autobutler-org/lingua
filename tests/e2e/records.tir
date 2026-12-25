@@ -51,19 +51,19 @@
               (field
                 (field
                   (local "segment" : (nominal "Segment"))
-                  1
+                  "finish"
                   :
                   (nominal "Point"))
-                0
+                "x"
                 :
                 int)
               (field
                 (field
                   (local "segment" : (nominal "Segment"))
-                  0
+                  "start"
                   :
                   (nominal "Point"))
-                0
+                "x"
                 :
                 int)
               :
@@ -73,19 +73,19 @@
               (field
                 (field
                   (local "segment" : (nominal "Segment"))
-                  1
+                  "finish"
                   :
                   (nominal "Point"))
-                1
+                "y"
                 :
                 int)
               (field
                 (field
                   (local "segment" : (nominal "Segment"))
-                  0
+                  "start"
                   :
                   (nominal "Point"))
-                1
+                "y"
                 :
                 int)
               :
@@ -116,9 +116,9 @@
             (log
               (concat
                 (text "corner " : text)
-                (field (local "corner" : (nominal "Point")) 0 : int)
+                (field (local "corner" : (nominal "Point")) "x" : int)
                 (text "," : text)
-                (field (local "corner" : (nominal "Point")) 1 : int)
+                (field (local "corner" : (nominal "Point")) "y" : int)
                 :
                 text)
               :
@@ -139,10 +139,10 @@
                 (field
                   (field
                     (local "seg" : (nominal "Segment"))
-                    0
+                    "start"
                     :
                     (nominal "Point"))
-                  1
+                  "y"
                   :
                   int)
                 :
@@ -155,9 +155,9 @@
             (log
               (concat
                 (text "flipped " : text)
-                (field (local "flipped" : (nominal "Point")) 0 : int)
+                (field (local "flipped" : (nominal "Point")) "x" : int)
                 (text " " : text)
-                (field (local "flipped" : (nominal "Point")) 1 : int)
+                (field (local "flipped" : (nominal "Point")) "y" : int)
                 :
                 text)
               :
@@ -171,9 +171,9 @@
           (expr
             (log
               (concat
-                (field (local "ada" : (nominal "Person")) 0 : text)
+                (field (local "ada" : (nominal "Person")) "name" : text)
                 (text " is " : text)
-                (field (local "ada" : (nominal "Person")) 1 : int)
+                (field (local "ada" : (nominal "Person")) "age" : int)
                 :
                 text)
               :
