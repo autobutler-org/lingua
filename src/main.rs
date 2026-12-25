@@ -22,6 +22,11 @@ commands:
                       `--coverage` prints to stdout how many branches the examples took, and
                       each one they did not; `--min-coverage N` does too, and is exit 1 when
                       that is less than N percent (0 through 100)
+  check --mutate [--fn NAME] [PATH ...]
+                      check, then make one small change at a time to each function in the
+                      modules PATH names, or only to NAME (`<` to `<=`, `+` to `-`, an `if`
+                      negated, an integer off by one), and print each change that no example
+                      of the function and no package example notices. Exit 1 if there is one
   check --explain L031
                       print the catalog text for a diagnostic code
   fmt [--check] [--source-root PATH] [PATH ...]
@@ -162,33 +167,18 @@ fn main() -> ExitCode {
         }
         ["pack", rest @ ..] => {
             // `--fn NAME` and `--callers` are pack's own; the rest are the shared flags
-            let focus = rest
-                .iter()
-                .position(|a| *a == "--fn")
-                .map(|i| rest.get(i + 1).copied());
-            let callers = rest.contains(&"--callers");
-            let rest: Vec<&str> = rest
-                .iter()
-                .enumerate()
-                .filter(|&(i, a)| {
-                    *a != "--fn" && *a != "--callers" && !(i > 0 && rest[i - 1] == "--fn")
-                })
-                .map(|(_, a)| *a)
-                .collect();
-            let focus = match focus {
-                Some(Some(name)) if !name.starts_with('-') => Some(name),
-                Some(_) => {
-                    return usage_error(
-                        "--fn needs a declaration name, e.g. `lingua pack --fn order_total order.lf`",
-                    );
-                }
-                None if callers => {
-                    return usage_error(
-                        "--callers needs --fn NAME, e.g. `lingua pack --fn order_total --callers order.lf`",
-                    );
-                }
-                None => None,
+            let (focus, mut rest) = match fn_flag(rest, "pack --fn order_total order.lf") {
+                Ok(parsed) => parsed,
+                Err(code) => return code,
             };
+            let given = rest.len();
+            rest.retain(|arg| *arg != "--callers");
+            let callers = rest.len() < given;
+            if callers && focus.is_none() {
+                return usage_error(
+                    "--callers needs --fn NAME, e.g. `lingua pack --fn order_total --callers order.lf`",
+                );
+            }
             pack(&rest, focus, callers)
         }
         ["probe", rest @ ..] => probe(rest),
@@ -416,8 +406,26 @@ fn check_command(args: &[&str]) -> ExitCode {
         rest.retain(|arg| *arg != flag);
         rest.len() < given
     };
+    let mutate = take("--mutate");
     let costs = take("--profile-examples").then(lingua::eval::Costs::default);
     let coverage = (take("--coverage") || min.is_some()).then(lingua::eval::Coverage::default);
+    let (only, rest) = match fn_flag(&rest, "check --mutate --fn order_total order.lf") {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    if only.is_some() && !mutate {
+        return usage_error(
+            "--fn needs --mutate, e.g. `lingua check --mutate --fn order_total order.lf`",
+        );
+    }
+    if mutate && json {
+        return usage_error("`--mutate` prints text; drop `--format json`");
+    }
+    if mutate && coverage.is_some() {
+        return usage_error(
+            "`--mutate` does not take `--coverage` or `--min-coverage`; run each alone",
+        );
+    }
     with_flags("check", &rest, false, |paths, options, _| {
         let options = Options {
             costs: costs.clone(),
@@ -426,6 +434,8 @@ fn check_command(args: &[&str]) -> ExitCode {
         };
         let code = if json {
             check_json(&paths, &options)
+        } else if mutate {
+            check_mutants(&paths, &options, only)
         } else {
             run_stopped(paths, options, Stage::Check)
         };
@@ -455,6 +465,49 @@ fn check_command(args: &[&str]) -> ExitCode {
             _ => code,
         }
     })
+}
+
+// Takes `--fn NAME` out of the arguments: the name, and the rest
+fn fn_flag<'a>(
+    args: &[&'a str],
+    example: &str,
+) -> Result<(Option<&'a str>, Vec<&'a str>), ExitCode> {
+    let Some(i) = args.iter().position(|arg| *arg == "--fn") else {
+        return Ok((None, args.to_vec()));
+    };
+    match args.get(i + 1) {
+        Some(name) if !name.starts_with('-') => {
+            let rest = args[..i].iter().chain(&args[i + 2..]).copied().collect();
+            Ok((Some(name), rest))
+        }
+        _ => Err(usage_error(&format!(
+            "--fn needs a declaration name, e.g. `lingua {example}`"
+        ))),
+    }
+}
+
+// `lingua check --mutate`: the check, then the mutants no example notices and the score
+fn check_mutants(paths: &[PathBuf], options: &Options, only: Option<&str>) -> ExitCode {
+    let checked = match check::check(paths, options) {
+        Ok(checked) => checked,
+        Err(err) => return build_error(err.into()),
+    };
+    let Some(score) = lingua::mutate::run(&checked, only) else {
+        return usage_error(&format!(
+            "no function `{}` to mutate; name one with a runtime body, other than `main`, in a module PATH names",
+            only.unwrap_or_default()
+        ));
+    };
+    for survivor in &score.survivors {
+        println!("{survivor}");
+    }
+    let killed = score.total - score.survivors.len();
+    println!("mutation score: {killed} / {}", score.total);
+    if score.survivors.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 // Takes `--min-coverage N` out of `check`'s arguments: `N`, and the rest
