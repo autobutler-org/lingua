@@ -161,7 +161,23 @@ pub enum Inst {
 }
 
 impl Inst {
-    /// The register it defines, then the ones it reads, as places to rewrite.
+    /// The register it defines, then the ones it reads.
+    #[must_use]
+    pub fn operands(&self) -> (Option<VReg>, Vec<VReg>) {
+        match self {
+            Inst::Const(d, _) | Inst::Addr(d, _) => (Some(*d), vec![]),
+            Inst::Move(d, a) | Inst::Load(d, a, _) | Inst::Load8(d, a, _) | Inst::Neg(d, a, _) => {
+                (Some(*d), vec![*a])
+            }
+            Inst::Store(a, _, b) | Inst::Store8(a, _, b) => (None, vec![*a, *b]),
+            Inst::Bin(_, d, a, b) | Inst::Chk(_, d, a, b, _) | Inst::Cmp(_, d, a, b) => {
+                (Some(*d), vec![*a, *b])
+            }
+            Inst::Call(d, _, args) => (*d, args.clone()),
+        }
+    }
+
+    /// As [`Inst::operands`], as places to rewrite.
     pub fn operands_mut(&mut self) -> (Option<&mut VReg>, Vec<&mut VReg>) {
         match self {
             Inst::Const(d, _) | Inst::Addr(d, _) => (Some(d), vec![]),
@@ -288,6 +304,15 @@ pub enum Term {
 
 impl Term {
     /// The register it reads. A `TailCall` also reads every parameter.
+    #[must_use]
+    pub fn operand(&self) -> Option<VReg> {
+        match self {
+            Term::Branch(v, _, _) | Term::Ret(Some(v)) => Some(*v),
+            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(_) => None,
+        }
+    }
+
+    /// As [`Term::operand`], as a place to rewrite.
     pub fn operand_mut(&mut self) -> Option<&mut VReg> {
         match self {
             Term::Branch(v, _, _) | Term::Ret(Some(v)) => Some(v),

@@ -43,7 +43,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 - Re-running examples as native code. `lingua1.md` already excludes this.
 - A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
 - Lazy binding and PLT stubs. Every import is bound at load.
-- Register allocation or SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)); `debug` runs none.
+- SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)) and allocates registers on amd64; `debug` does neither.
 - Full debug info. A debug ELF image has a symbol table and a line table (see [ELF64](#elf64-linux)), but no `.debug_info`, so no types, variables, or scopes. A Mach-O image has neither table.
 - Windows, `darwin/amd64`, 32-bit native targets.
 - A garbage collector or any freeing of memory.
@@ -58,7 +58,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 
 **LIR: one word per value, explicit checks.** Every Lingua value is one 64-bit word: an integer, a boolean, or a pointer. LIR is three-address code over virtual registers in basic blocks. Overflow, division by zero, and other faults are explicit ops that carry a site id. Nothing in LIR is target-specific except the sizes, which are fixed at 8 bytes on every v1 target.
 
-**No register allocation in v1.** Every virtual register gets a stack slot. Instruction selection loads operands into fixed scratch registers, does the operation, and stores the result. The code is slow and correct, and selection stays a pure per-instruction expansion. `ponytail:` every vreg is spilled, so expect several times the instruction count of optimized code; linear-scan allocation over LIR is the upgrade path and does not change the ABI.
+**Register allocation in amd64 release builds only.** In a debug build, and in every arm64 build, each virtual register gets a stack slot. Instruction selection loads operands into fixed scratch registers, does the operation, and stores the result. The code is slow and correct, and selection stays a pure per-instruction expansion. An amd64 release build allocates registers by linear scan (see [Release selection](#release-selection)). `ponytail:` arm64 still spills every vreg in release; `opt::regalloc` does not depend on the architecture, so a release selection for arm64 is the upgrade.
 
 **Lingua ABI is stack-based, like Go ABI0.** Arguments and the result pass in the caller's outgoing area on the stack. All registers are caller-saved. Only the per-target shims speak the OS calling convention. A stack bound check in every prologue turns stack exhaustion into a fault with a span, not a segfault.
 
@@ -333,11 +333,11 @@ All Lingua functions, user and runtime, use one convention. Only rt0 and the sys
 | `FP - 8(k-params+1)` | slot of vreg `k`, for `k >= params` |
 | `SP + 0 ..` | this function's outgoing area |
 
-Parameters live in the caller's argument slots and are not copied. `n` is the callee's `params`, which for a function in a tail-call group is the group's width, so the caller's outgoing area also covers any function the callee tail calls (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)). The frame size `F` is `8 * (vregs - params) + 8 * (max_call_args + 1)`, rounded up to 16. `SP` is 16-byte aligned at every call on both architectures.
+Parameters live in the caller's argument slots and are not copied. `n` is the callee's `params`, which for a function in a tail-call group is the group's width, so the caller's outgoing area also covers any function the callee tail calls (see Tail calls under [Lowering TIR to LIR](#lowering-tir-to-lir)). The frame size `F` is `8 * (vregs - params) + 8 * (max_call_args + 1)`, rounded up to 16. `SP` is 16-byte aligned at every call on both architectures. An amd64 release frame has the same shape with fewer slots, or is left out (see [Release selection](#release-selection)).
 
 All registers are caller-saved. There are no callee-saved registers in the Lingua ABI, so a shim must save any callee-saved register it uses on the OS side. `X18` is never used on arm64, because darwin reserves it.
 
-**Scratch registers.** Selection uses fixed registers and nothing else.
+**Scratch registers.** Selection uses fixed registers and nothing else, except that an amd64 release build also allocates the other registers.
 
 | Arch | Operand scratch | Notes |
 |---|---|---|
@@ -346,7 +346,7 @@ All registers are caller-saved. There are no callee-saved registers in the Lingu
 
 **Stack.** rt0 maps a 64 MiB stack with `mmap` and switches `SP` to its top before calling `main`. The OS main-thread stack is not used for Lingua code, so the bound is known exactly on every OS. `rt.stack_limit` is the stack base plus a 64 KiB reserve. The reserve is for nosplit runtime functions and for the `libSystem` calls they make.
 
-Every function with a `stack_site` begins with a bound check:
+Every function with a `stack_site` begins with a bound check, except an amd64 release function with no frame:
 
 ```text
 amd64:  LEAQ -(F+16)(SP), R11
@@ -592,6 +592,18 @@ Selection is a function per architecture from `Inst` to `Prog`s. Each `Inst` loa
 
 The explicit `Div` tests come before the divide on both architectures. On amd64 `IDIV` traps on both cases, and on arm64 `SDIV` returns a value instead of faulting, so neither instruction's own behavior is the Lingua semantics.
 
+#### Release selection
+
+`amd64::select_release` (`src/build/arch/amd64_release.rs`) replaces the table above for `--profile release`. The ABI is the same. `lingua asm --profile release` prints the result.
+
+1. **Fold.** Within a block, an address computation that one instruction uses becomes part of that instruction, as long as nothing it reads changes in between. `Shl(i, 3)`, `Add(list, ..)`, and `Load(.., 8)` become `MOVQ 8(list, i, 8), dst`. A `Cmp` that only the branch after it reads becomes `CMPQ a, b; Jcc`. A register whose one definition is a `Const` or an `Addr` needs no home: it is an immediate where that fits in 32 bits, and is loaded where it is used otherwise.
+2. **Allocate.** `opt/regalloc.rs` runs Poletto and Sarkar's linear scan over `BX`, `SI`, `DI`, `R8`–`R10`, and `R12`–`R15`. `AX`, `CX`, `DX`, and `R11` stay scratch. An interval runs from the first to the last position where a register is live, found from block liveness, so a value used around a loop covers the whole body. All registers are caller-saved, so a value live across a `Call` goes to the frame. When registers run out, the interval that ends last does. Spilled values whose intervals do not overlap share a slot, and a spilled parameter stays in the slot it was passed in.
+3. **Emit.** A branch to the next block falls through. `XORL r, r` loads 0 and `MOVL $n, r` a constant that fits in 32 unsigned bits. `XORL` changes the flags, so no constant is loaded between a comparison and its jump.
+
+A function with no `Call` and no spilled value has no frame. It reads its parameters at `8 + 8i(SP)` and makes no stack check, because it writes nothing below its return address, which the stack reserve covers. A `TailCall` first writes back the parameters that the function assigns.
+
+The unit test of `select_release` runs it and `select` on 20,000 random functions in a small amd64 simulator and requires the same result, calls, faults, and memory.
+
 #### Encoding tables
 
 Each architecture has one table in `src/build/arch/<arch>.rs`, keyed by opcode and operand classes, after Go's `optab`:
@@ -602,7 +614,7 @@ Each architecture has one table in `src/build/arch/<arch>.rs`, keyed by opcode a
 
 Operand classes are coarse: register, small immediate, large immediate, memory with 8-bit offset, memory with 32-bit offset, symbol, label. The table picks the encoding from the class. On arm64 a negative or unaligned memory offset selects the unscaled form (`LDUR`/`STUR`), and a large constant expands to `MOVZ` plus up to three `MOVK`. An operand combination with no row is an internal compiler error that names the `Prog`.
 
-Branches inside a function are resolved by the table in a second pass over the function. amd64 always uses the 32-bit-displacement form of `Jcc` and `JMP`. arm64 conditional branches reach ±1 MiB, and a function larger than that is an internal error. `ponytail:` no branch shortening on amd64, so jumps are 4 bytes larger than they need to be; span-dependent shortening is the upgrade if text size matters.
+Branches inside a function are resolved by the table in a second pass over the function. On amd64 every `Jcc` and `JMP` to a label starts in its 2-byte form with an 8-bit displacement. The pass lengthens each one whose target is out of reach to the 32-bit form, and repeats until none grows, since a longer branch can push another out of reach. Both profiles do this. arm64 conditional branches reach ±1 MiB, and a function larger than that is an internal error.
 
 | Reloc | Arch | Patched field |
 |---|---|---|
@@ -861,7 +873,7 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. For amd64, `lingua asm` then prints the [release selection](#release-selection). The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
 - `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. Its `rt.inc` and `rt.drop` calls go with it; `rt.drop.<type>` reads the payload, so it keeps the block. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
@@ -878,7 +890,7 @@ Frames change size, so the depth at which recursion faults `L077` differs betwee
 | Layer | Test | Files |
 |---|---|---|
 | Lowering | `lingua lir` against a checked-in `.lir` per fixture | `examples/build/*.lf`, `*.lir` |
-| Selection | `lingua asm --target T` against a checked-in `.<arch>.asm` per fixture and arch | `examples/build/*.amd64.asm`, `*.arm64.asm` |
+| Selection | `lingua asm --target T` against a checked-in `.<arch>.asm` per fixture and arch; three programs again in release | `examples/build/*.amd64.asm`, `*.arm64.asm`, `tests/release_asm/*.amd64.asm` |
 | Encoding | one row per table entry: `Prog` text, expected bytes in hex | `src/build/arch/<arch>_tests.rs` |
 | Runtime | each `rt.*` routine run through the LIR interpreter below, plus `percent` against `u128` | `src/build/runtime` |
 | Containers | parse the written ELF (static and `--dynamic`) and Mach-O headers back and check the fields in the tables above; check the import slots, `GLOB_DAT` entries, bind opcodes, and CodeDirectory hashes | `tests/build_container.rs` |
@@ -934,7 +946,7 @@ src/sha256.rs             SHA-256
 |---|---|---|
 | darwin rejects the binary after an OS update (fixup format, signature rules), or a glibc release changes what `ld.so` requires of an executable | Medium | Follow Go's darwin linker output, which Apple's releases are tested against in practice. Container tests check fields. Darwin end-to-end tests run before each release |
 | Encoder emits a wrong byte sequence for a rare operand class | Medium | One vector per table row, from a reference assembler. An operand combination with no row is an internal error, not a guess |
-| Spill-everything code is too slow for real programs | Medium | Acceptable for `lingua1`, whose programs are small CLIs. Linear scan is the upgrade and does not change the ABI or LIR |
+| Spill-everything code is too slow for real programs | Medium | Acceptable for `lingua1`, whose programs are small CLIs. Release builds for amd64 use linear scan, and arm64 can take the same allocator without a change to the ABI or LIR |
 | A missing or extra reference count | Medium | The evaluator fails every case that leaks, frees twice, or reads a freed block |
 | A debug binary's never-free heap exhausts memory in a long loop | Low | `fault L047` with a clear header, not a crash. Release counts references |
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
@@ -954,7 +966,7 @@ src/sha256.rs             SHA-256
 
 **Ship the interpreter in the binary.** Serialize the TIR residue and link the interpreter as the runtime. Smallest backend by far, and parity is free. It still needs a native linker for the interpreter itself, makes every binary the size of the interpreter, and is not native code. Kept in reserve if the native backend stalls.
 
-**Register-based ABI.** Go moved from ABI0 to a register ABI in Go 1.17 for speed. Without a register allocator there is nothing to gain, and a stack ABI keeps selection a per-instruction expansion. Revisit with linear scan.
+**Register-based ABI.** Go moved from ABI0 to a register ABI in Go 1.17 for speed. Debug builds and arm64 have no register allocator, so they would gain nothing, and a stack ABI keeps their selection a per-instruction expansion. Revisit once every release target allocates registers.
 
 **Raw system calls on darwin.** What Go did before 1.11. It broke across macOS releases and does not solve the code-signing requirement. Rejected.
 

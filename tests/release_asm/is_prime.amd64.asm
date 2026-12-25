@@ -1,0 +1,61 @@
+TEXT helpers.is_prime(SB)
+  MOVQ  8(SP), BX
+  CMPQ  BX, $2
+  JGE   L2
+LABEL L1
+  MOVQ  $0, 16(SP)
+  RET
+LABEL L2
+  CMPQ  BX, $4
+  JGE   L4
+LABEL L3
+  MOVQ  $1, 16(SP)
+  RET
+LABEL L4
+  MOVQ  BX, SI
+  ANDQ  $1, SI
+  TESTQ SI, SI
+  JNE   L6
+LABEL L5
+  MOVQ  $0, 16(SP)
+  RET
+LABEL L6
+  MOVL  $3, SI
+  XORL  DI, DI
+LABEL L7
+  TESTQ DI, DI
+  JNE   L9
+LABEL L8
+  MOVQ  SI, R8
+  IMULQ SI, R8
+  JOS   L14
+  CMPQ  R8, BX
+  JGT   L10
+  JMP   L11
+LABEL L9
+  MOVQ  $1, 16(SP)
+  RET
+LABEL L10
+  MOVL  $1, DI
+  JMP   L7
+LABEL L11
+  MOVQ  BX, AX
+  CQO
+  IDIVQ SI
+  MOVQ  DX, R8
+  TESTQ R8, R8
+  JNE   L13
+LABEL L12
+  MOVQ  $0, 16(SP)
+  RET
+LABEL L13
+  ADDQ  $2, SI
+  JOS   L15
+  XORL  DI, DI
+  JMP   L7
+LABEL L14
+  LEAQ  site.6(SB), AX
+  JMP   rt.fault(SB)
+LABEL L15
+  LEAQ  site.8(SB), AX
+  JMP   rt.fault(SB)
