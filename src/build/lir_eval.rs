@@ -313,7 +313,9 @@ impl<'a> Machine<'a> {
                     &function.blocks[if v[c as usize] == 0 { otherwise } else { then } as usize]
                 }
                 Term::Ret(value) => return Ok(Exit::Ret(value.map_or(0, |r| v[r as usize]))),
-                Term::Raise(site) => return Err(self.raise(&site_symbol(site, 0))),
+                Term::Raise(site, index) => {
+                    return Err(self.raise(&site_symbol(site, index)));
+                }
                 // A tail call of a function runs it in this frame, at this depth, after the
                 // check `call` would make; only a shim goes back through `call`
                 Term::TailCall(ref callee) => {

@@ -43,7 +43,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 - Re-running examples as native code. `lingua1.md` already excludes this.
 - A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
 - Lazy binding and PLT stubs. Every import is bound at load.
-- Register allocation, SSA, inlining, or any optimization pass. Constant folding already happened at comptime.
+- Register allocation or SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)); `debug` runs none.
 - Debug info. No DWARF and no symbol table in v1. Both are later work.
 - Windows, `darwin/amd64`, 32-bit targets.
 - A garbage collector or any freeing of memory.
@@ -158,7 +158,7 @@ Term =
   | Jump(BlockId)
   | Branch(a, then: BlockId, else: BlockId)        (* a != 0 *)
   | Ret(Option<a>)
-  | Raise(SiteId)                                  (* exception or fault; never returns *)
+  | Raise(SiteId, index)                           (* report `index` of the site; never returns *)
   | TailCall(SymName)                              (* tear down this frame, enter the callee *)
 ```
 
@@ -788,7 +788,14 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. The optimizer is the identity so far. Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. It repeats these passes until nothing changes, up to three times, so `lingua lir --profile release` is their dump:
+
+- `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
+- `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
+- `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
+- `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
+
+Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 

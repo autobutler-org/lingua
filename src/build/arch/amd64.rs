@@ -620,7 +620,7 @@ impl Selector {
                     op(RET, Addr::None, Addr::None),
                 ]);
             }
-            Term::Raise(site) => self.raise(&site_symbol(*site, 0)),
+            Term::Raise(site, index) => self.raise(&site_symbol(*site, *index)),
             Term::TailCall(callee) => self.out.extend([
                 mov(reg(BP), reg(SP)),
                 op(POPQ, Addr::None, reg(BP)),
@@ -678,7 +678,7 @@ pub fn select(function: &LirFn) -> Vec<Prog> {
     let entry_label = function.blocks.iter().any(|block| match &block.term {
         Term::Jump(to) => *to == 0,
         Term::Branch(_, then, otherwise) => *then == 0 || *otherwise == 0,
-        Term::Ret(_) | Term::Raise(_) | Term::TailCall(_) => false,
+        Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => false,
     });
     for (id, block) in function.blocks.iter().enumerate() {
         if id > 0 || entry_label {
