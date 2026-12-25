@@ -19,14 +19,14 @@ const ROUNDS: usize = 3;
 /// Rewrites `program` in place without changing what it prints or how it exits. Only the
 /// depth at which recursion faults `L077` may differ, since frames change size.
 pub fn optimize(program: &mut LirProgram) {
-    let tags = sroa::tags(&program.rodata);
+    let words = sroa::words(&program.rodata);
     let simplify_all = |functions: &mut Vec<LirFn>| {
         for function in functions {
-            simplify(function, &tags);
+            simplify(function, &words);
         }
     };
     simplify_all(&mut program.functions);
-    simplify(&mut program.entry, &tags);
+    simplify(&mut program.entry, &words);
     // Before inlining, so that a function inlined into a loop still resets on every iteration
     arena::run(program);
     simplify_all(&mut program.functions);
@@ -39,12 +39,12 @@ pub fn optimize(program: &mut LirProgram) {
     }
 }
 
-fn simplify(function: &mut LirFn, tags: &sroa::Tags) {
+fn simplify(function: &mut LirFn, words: &sroa::Words) {
     // First, so that no unreachable definition counts against a register
     cfg::run(function);
     for _ in 0..ROUNDS {
         let before = function.clone();
-        sroa::run(function, tags);
+        sroa::run(function, words);
         constprop::run(function);
         cfg::run(function);
         dce::run(function);

@@ -1,11 +1,12 @@
 //! End-to-end harness: build each `tests/e2e/*.lf` with the real `lingua build` command, run
-//! the executable, and compare its stdout, stderr, and exit code. Each case builds twice:
-//! static, and `--dynamic` (which loads `libc.so.6`), and both must match.
+//! the executable, and compare its stdout, stderr, and exit code. Each case builds four times:
+//! static and `--dynamic` (which loads `libc.so.6`), each as debug and as release, and all must
+//! match.
 //!
 //! To add a case, add `tests/e2e/NAME.lf` and its expected output beside it:
 //! `NAME.stderr` and `NAME.stdout` (each empty when the file is missing) and `NAME.exit`
 //! (the exit code, 0 when missing). Each case builds in `target/tmp/e2e/NAME/` (and
-//! `target/tmp/e2e-dynamic/NAME/`), where its `lingua-out` is left for inspection.
+//! `target/tmp/e2e-dynamic/NAME/`, and each with `-release`), where its `lingua-out` is left for inspection.
 //!
 //! The executables are linux/amd64, so this only runs there. `make e2e` runs it in Docker
 //! on any other host.
@@ -46,6 +47,11 @@ fn run(source: &Path, dir: &Path, flags: &[&str]) -> Result<(), String> {
             build.status,
             String::from_utf8_lossy(&build.stderr)
         ));
+    }
+    // `process.program` prints the file name, so a release binary runs under the same one
+    if flags.contains(&"release") {
+        std::fs::rename(dir.join("lingua-out-release"), dir.join("lingua-out"))
+            .map_err(|err| format!("rename lingua-out-release: {err}"))?;
     }
     let output = Command::new(dir.join("lingua-out"))
         .current_dir(dir)
@@ -89,6 +95,19 @@ fn e2e() {
 #[test]
 fn e2e_dynamic() {
     run_all("e2e-dynamic", &["--dynamic"]);
+}
+
+#[test]
+fn e2e_release() {
+    run_all("e2e-release", &["--profile", "release"]);
+}
+
+#[test]
+fn e2e_dynamic_release() {
+    run_all(
+        "e2e-dynamic-release",
+        &["--dynamic", "--profile", "release"],
+    );
 }
 
 fn run_all(suite: &str, flags: &[&str]) {

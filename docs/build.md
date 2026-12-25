@@ -92,13 +92,13 @@ flowchart TD
   res[Scan residue for resource ops: L072]
   lower[Lower TIR to LIR]
   rt[Add runtime LIR and target shims]
-  reach[Keep functions reachable from rt0]
   sel[Select Prog per function]
   enc[Encode: bytes and relocs]
+  reach[Release: keep what rt0 reaches]
   link[Lay out, resolve relocs]
   write[Write ELF or Mach-O, sign on darwin]
   out[./lingua-out]
-  check --> set --> mains --> res --> lower --> rt --> reach --> sel --> enc --> link --> write --> out
+  check --> set --> mains --> res --> lower --> rt --> sel --> enc --> reach --> link --> write --> out
 ```
 
 The order of the first four steps is `lingua1.md`'s. The link mode (static, or `--dynamic`) is fixed before `check` runs and only changes the shims and the container writer. `L072` is a scan of the whole link set's residue, not of reachable code, which matches `lingua1.md`: building a directory that contains `fulfillment.lf` fails even if `main` never calls `open_orders`. Reachability runs later and only trims the output.
@@ -199,7 +199,9 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Fail(m)` | `Raise` of a new exception site |
 | prelude `trim`, `lower`, `split`, `join`, `length`, `max` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` is `Cmp` and a branch |
 
-A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above: a `List<Int>` const is an `rt.alloc` and one store per element at each use. `ponytail:` a large const used inside a loop is rebuilt on every iteration; a rodata block per const, laid out like the heap value, is the upgrade.
+A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above. In debug, a `List<Int>` const is an `rt.alloc` and one store per element at each use.
+
+**Promoted compounds.** Under `--profile release`, a `List`, a `Record`, or a `Variant` with a payload whose every word is an `Int`, `Bool`, or `Nothing` literal lowers to one `Addr` of a rodata block `const.<n>`, laid out like the heap value. This covers folded consts and literals written in place. Equal blocks are one, which no program can observe because values are immutable. A block never holds a pointer, so static data needs no relocations or rebases in a position-independent image. A compound that contains a `Text`, another compound, or a zero-payload variant is therefore still built on the heap, with the promotable compounds inside it as addresses. `ponytail:` such a const used inside a loop is still rebuilt on every iteration; relocated rodata is the upgrade.
 
 `FsRead`, `CatalogColumns`, `ResourceCall`, `Quote`, and `Unquote` cannot appear in the runtime residue. `lingua1.md` rejects the first three before this point and removes the last two at splice. Lowering treats any of them as an internal compiler error, not a diagnostic.
 
@@ -226,7 +228,7 @@ A release build fuses a `Match` whose scrutinee is an `Index` with `checked = tr
 
 **Loops.** `ForList` keeps an index vreg and the length loaded once. `ForRange` evaluates `low` and `high` once, as `lingua1.md` requires, and increments with `Bin(Add)`: `i < high <= INT_MAX`, so `i + 1` cannot overflow. `WhileIs` tests the variant at the loop head, binds the payload, runs the body, and jumps back. None of the loops count fuel; `lingua1.md` makes fuel interpreter-only.
 
-**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps and never in the binary, which has no symbol table in v1.
+**Symbol names.** A user function is `<module>.<name>` (`order.line_subtotal`). A runtime routine is `rt.<name>`. A rodata Text block is `str.<n>`, a promoted compound is `const.<n>`, a variant singleton is `var.<module>.<Type>.<Variant>`, and a site report is `site.<n>`. The names are internal. They appear in dumps and never in the binary, which has no symbol table in v1.
 
 #### LIR dump
 
@@ -244,7 +246,7 @@ site.0 fault L077 order.lf:14:1
 site.1 fault L040 order.lf:21:10
 ```
 
-A `TailCall` prints as `tailcall m.is_odd`. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed.
+A `TailCall` prints as `tailcall m.is_odd`. Site lines name the code and the source position so a golden file shows which span each check will report. The report text itself is not printed. A release dump ends with one line per promoted compound, its name and then its words in decimal: `const.0 3 10 20 30` is the list `[10, 20, 30]`.
 
 ### Value representation
 
@@ -377,7 +379,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 ### Runtime
 
-The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program and trimmed by reachability like user code. `ponytail:` reachability is not implemented yet, so every runtime routine is linked into every binary (about 10 KiB); add the walk under [Linker](#linker) when size matters.
+The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every runtime routine (about 10 KiB).
 
 Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits 0. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
@@ -389,7 +391,9 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.write_all` | `(fd, ptr, len)` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
-| `rt.text_eq` | `(a, b) -> 0/1` | length, then bytes |
+| `rt.bytes_eq` | `(p, q, n) -> 0/1` | 8 bytes at a time, then the last `n % 8` one at a time |
+| `rt.copy` | `(dst, src, n) -> 0` | the same two loops; the runs do not overlap |
+| `rt.text_eq` | `(a, b) -> 0/1` | length, then `rt.bytes_eq` |
 | `rt.text_concat` | `(list) -> text` | one allocation of the summed length |
 | `rt.text_concat2`, `rt.text_concat3` | `(a, b) -> text`, `(a, b, c) -> text` | the same without a list; release only |
 | `rt.int_to_text` | `(n) -> text` | decimal, `-` only if negative, handles `INT_MIN` |
@@ -698,9 +702,9 @@ The byte columns are illustrative and are the kind of row the encoder tests chec
 
 ### Linker
 
-The linker takes every reachable function's encoded bytes and relocations, the rodata blocks, and the `.bss` words, and produces the file.
+The linker takes each function's encoded bytes and relocations, the rodata blocks, and the `.bss` words, and produces the file.
 
-**Reachability.** Start at rt0. Follow `Call`, `Addr`, and site references. Keep what is reached. Unreached user functions and runtime routines are dropped.
+**Reachability.** Under `--profile release`, `Objects::trim` (`src/build/link/mod.rs`) starts at rt0 and follows each kept function's relocations, which cover calls, addresses, and fault sites. Unreached functions, rodata blocks, `.bss` words, and imports are dropped, and the rest keep their layout order. Rodata holds no pointers, so it adds no edges. Debug keeps everything.
 
 **Layout.** Order is deterministic so that output is reproducible: rt0, then user functions in module order and source order, then runtime routines in a fixed order, then shims. Functions are 16-byte aligned. Rodata blocks are 8-byte aligned. Segments are aligned to the target's page size from the [Targets](#targets) table.
 
@@ -803,10 +807,10 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. Release lowering also fuses matched checked indexes and passes the parts of short texts as arguments (see [Lowering](#lowering-tir-to-lir)). The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. The optimizer repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
 
 - `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
-- `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a zero-payload singleton or a block filled where it is allocated, and is only read by loads of those two words. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
+- `sroa.rs` keeps a variant in two registers, its tag and payload, instead of an `rt.alloc(16)` block. It applies to registers joined by moves when each is only ever a constant two-word rodata block (a zero-payload singleton or a promoted compound) or a block filled where it is allocated, and is only read by loads of those two words. If any of them is a parameter, or is passed, stored, returned, or read some other way, the whole group stays as it is.
 - `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
 - `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
 - `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.

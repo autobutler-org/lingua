@@ -1,13 +1,13 @@
 //! Scalar replacement: which variant blocks become two registers, and which stay.
 
-use super::{run, tags};
-use crate::build::lir::{BinOp, CmpOp, FnBuilder, LirFn, VReg, dump, singleton_block};
+use super::{run, words};
+use crate::build::lir::{BinOp, CmpOp, FnBuilder, LirFn, RoData, VReg, dump, singleton_block};
 use crate::build::lir_eval::Machine;
 use crate::build::runtime;
 
 fn after(b: FnBuilder) -> (LirFn, String) {
     let mut function = b.finish();
-    run(&mut function, &tags(&[singleton_block("var.m.T.Done", 1)]));
+    run(&mut function, &words(&[singleton_block("var.m.T.Done", 1)]));
     let text = dump(&[function.clone()], &[]);
     (function, text)
 }
@@ -118,7 +118,7 @@ fn a_parameter_an_unknown_symbol_and_a_partial_block_stay() {
     b.jump(0);
     let before = b.finish();
     let mut function = before.clone();
-    run(&mut function, &tags(&[]));
+    run(&mut function, &words(&[]));
     assert_eq!(function, before);
 
     // `rt.heap_ptr` is memory, not a variant
@@ -157,10 +157,35 @@ fn a_variant_inside_a_scalarized_variant_follows_on_the_next_run() {
     let tag = b.load(inner, 0);
     b.ret(Some(tag));
     let mut function = b.finish();
-    let tags = tags(&[singleton_block("var.m.T.Done", 1)]);
-    run(&mut function, &tags);
+    let words = words(&[singleton_block("var.m.T.Done", 1)]);
+    run(&mut function, &words);
     assert!(!dump(&[function.clone()], &[]).contains("rt.alloc"));
-    run(&mut function, &tags);
+    run(&mut function, &words);
     assert!(!dump(&[function.clone()], &[]).contains("load"));
     assert_eq!(eval(function, 0), (1, 0));
+}
+
+#[test]
+fn only_a_two_word_constant_is_replaced() {
+    for (constant, replaced) in [(&[4, 7][..], true), (&[4, 7, 9], false), (&[4], false)] {
+        let block = RoData {
+            name: "const.0".to_owned(),
+            bytes: constant
+                .iter()
+                .flat_map(|w: &i64| w.to_le_bytes())
+                .collect(),
+        };
+        let mut b = FnBuilder::new("m.f", 1, None);
+        let at = b.addr("const.0");
+        let (tag, payload) = (b.load(at, 0), b.load(at, 8));
+        let sum = b.bin(BinOp::Add, tag, payload);
+        b.ret(Some(sum));
+        let mut function = b.finish();
+        run(&mut function, &words(&[block]));
+        let text = dump(&[function.clone()], &[]);
+        assert_eq!(!text.contains("addr const.0"), replaced, "{text}");
+        if replaced {
+            assert_eq!(eval(function, 0), (11, 0));
+        }
+    }
 }

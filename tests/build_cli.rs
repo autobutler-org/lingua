@@ -464,6 +464,10 @@ fn both_profiles_write_their_own_files() {
     let release = std::fs::read(dir.join("lingua-out-release")).unwrap();
     assert_eq!(&debug[..4], MAGIC);
     assert_eq!(&release[..4], MAGIC);
+    assert!(
+        release.len() < debug.len(),
+        "release links only what it reaches"
+    );
     assert!(!dir.join("lingua-out.tmp").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
     assert_eq!(stderr(&output), "", "the host can run it");

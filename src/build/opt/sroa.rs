@@ -2,7 +2,7 @@
 //! block nothing else sees becomes two registers, the tag and the payload.
 //!
 //! Registers joined by `Move` form a group, which is replaced or kept as a whole. Every
-//! definition in a replaced group is a variant's singleton, a fresh `rt.alloc(16)` whose two
+//! definition in a replaced group is a constant two-word block in rodata, a fresh `rt.alloc(16)` whose two
 //! words are stored in the same block before anything else touches it, or a move within the
 //! group; every other use is a load of one of the two words. The block is then never written
 //! again and its address is never seen, so copying the words behaves as copying the pointer.
@@ -14,24 +14,25 @@ use crate::build::lir::{Inst, LirFn, RoData, VReg};
 use crate::build::prog::SymName;
 use crate::build::runtime;
 
-/// The tag in each variant singleton.
-pub type Tags = HashMap<SymName, i64>;
+/// The words of each two-word constant block.
+pub type Words = HashMap<SymName, [i64; 2]>;
 
-/// The singletons of `rodata` and of the runtime.
-pub fn tags(rodata: &[RoData]) -> Tags {
+/// The variant singletons and promoted compounds of `rodata` and of the runtime that are two
+/// words long.
+pub fn words(rodata: &[RoData]) -> Words {
     rodata
         .iter()
         .chain(&runtime::rodata())
-        .filter(|block| block.name.starts_with("var."))
-        .filter_map(|block| {
-            let tag = block.bytes.first_chunk()?;
-            Some((block.name.clone(), i64::from_le_bytes(*tag)))
+        .filter(|block| block.name.starts_with("var.") || block.name.starts_with("const."))
+        .filter_map(|block| match block.bytes.as_chunks().0 {
+            [tag, payload] => Some((block.name.clone(), [*tag, *payload].map(i64::from_le_bytes))),
+            _ => None,
         })
         .collect()
 }
 
-pub fn run(function: &mut LirFn, tags: &Tags) {
-    let payloads = payloads(function, tags);
+pub fn run(function: &mut LirFn, words: &Words) {
+    let payloads = payloads(function, words);
     if payloads.is_empty() {
         return;
     }
@@ -43,7 +44,8 @@ pub fn run(function: &mut LirFn, tags: &Tags) {
                 let payload = |v: VReg| payloads.get(&v).copied();
                 let (first, second) = match inst {
                     Inst::Addr(v, ref sym) if let Some(p) = payload(v) => {
-                        (Some(Inst::Const(v, tags[sym])), Some(Inst::Const(p, 0)))
+                        let [tag, constant] = words[sym];
+                        (Some(Inst::Const(v, tag)), Some(Inst::Const(p, constant)))
                     }
                     Inst::Call(Some(v), ..) if payload(v).is_some() => (None, None),
                     Inst::Move(v, a) if let (Some(p), Some(from)) = (payload(v), payload(a)) => {
@@ -64,7 +66,7 @@ pub fn run(function: &mut LirFn, tags: &Tags) {
 }
 
 // The new payload register of each register to replace
-fn payloads(function: &mut LirFn, tags: &Tags) -> HashMap<VReg, VReg> {
+fn payloads(function: &mut LirFn, words: &Words) -> HashMap<VReg, VReg> {
     let sixteen = always_sixteen(function);
     let mut groups = Groups((0..function.vregs).collect());
     // Registers holding one of the known blocks, and ones that rule their group out. Entry
@@ -93,7 +95,7 @@ fn payloads(function: &mut LirFn, tags: &Tags) -> HashMap<VReg, VReg> {
             };
             escaped.extend(touched.iter().filter(|&v| unfilled.contains_key(v)));
             match inst {
-                Inst::Addr(v, sym) if tags.contains_key(sym) => sources.push(*v),
+                Inst::Addr(v, sym) if words.contains_key(sym) => sources.push(*v),
                 Inst::Call(Some(v), callee, args)
                     if callee == "rt.alloc" && sixteen[args[0] as usize] =>
                 {

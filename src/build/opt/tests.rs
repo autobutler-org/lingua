@@ -171,7 +171,7 @@ fn release_binaries_behave_as_debug_binaries() {
 
 // The dump of `function` after `simplify`
 fn simplified(mut function: LirFn) -> String {
-    super::simplify(&mut function, &super::sroa::tags(&[]));
+    super::simplify(&mut function, &super::sroa::words(&[]));
     dump(&[function], &[])
 }
 
@@ -554,9 +554,9 @@ fn inlining_keeps_sites_and_skips_recursion_and_tail_calls() {
         calls("m.tailer", "m.tail"),
     ];
     assert!(super::inline::run(&mut functions));
-    let tags = super::sroa::tags(&[]);
+    let words = super::sroa::words(&[]);
     for function in &mut functions {
-        super::simplify(function, &tags);
+        super::simplify(function, &words);
     }
     let user = dump(&functions[1..2], &[]);
     assert!(!user.contains("call"), "{user}");
