@@ -64,7 +64,7 @@ pub fn site_symbol(site: SiteId, index: usize) -> SymName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct LirFn {
     pub name: SymName,
     pub params: u32,
@@ -76,13 +76,13 @@ pub struct LirFn {
     pub stack_site: Option<SiteId>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Block {
     pub insts: Vec<Inst>,
     pub term: Term,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Inst {
     Const(VReg, i64),
     /// The address of a function, rodata, or bss symbol.
@@ -107,7 +107,7 @@ pub enum Inst {
     Call(Option<VReg>, SymName, Vec<VReg>),
 }
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub enum BinOp {
     Add,
     Sub,
@@ -120,7 +120,7 @@ pub enum BinOp {
     URem,
 }
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub enum ChkOp {
     Add,
     Sub,
@@ -130,7 +130,7 @@ pub enum ChkOp {
 }
 
 /// Signed, except `ULt`.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub enum CmpOp {
     Eq,
     Ne,
@@ -141,7 +141,7 @@ pub enum CmpOp {
     ULt,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Term {
     Jump(BlockId),
     /// To `then` when `a != 0`.

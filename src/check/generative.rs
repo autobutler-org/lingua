@@ -122,6 +122,7 @@ impl Checker<'_> {
                 self.offline(m, name, name_span);
                 None
             } else {
+                self.loaded.set_live();
                 match self.eval_root(m, Root::Body(&stmts, name_span), &format!("`type {name}`")) {
                     Some(Value::Type(generated)) => self.spell(m, name, name_span, &generated),
                     _ => None,
@@ -290,6 +291,7 @@ impl Checker<'_> {
                 cached
             }
             Some(steps) => {
+                self.loaded.set_live();
                 let built = self.run_block(m, span, &steps, provides.len());
                 provides
                     .iter()

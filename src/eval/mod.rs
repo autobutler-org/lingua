@@ -128,7 +128,7 @@ pub(crate) type Functions<'a> = HashMap<SymbolId, (usize, &'a TirFn)>;
 struct Machine<'a> {
     symbols: &'a [Symbol],
     /// The source root `fs.read` resolves against; `None` outside a comptime root.
-    root: Option<&'a std::path::Path>,
+    root: Option<&'a crate::check::Loaded>,
     files: Vec<File<'a>>,
     functions: Functions<'a>,
     fuel: u64,
@@ -501,7 +501,7 @@ impl<'a> Machine<'a> {
         let root = self
             .root
             .ok_or_else(|| internal("`fs.read` outside a comptime root"))?;
-        let error = match crate::provider::fs_read(root, path) {
+        let error = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;
                 return self.variant(span, prelude::OK, Some(text));
@@ -1248,7 +1248,7 @@ pub(crate) enum Root<'t> {
 
 /// Evaluates the comptime root `root` in module `m` with fuel `100_000`: a `const` initializer,
 /// a bound, a `comptime` expression, or a provider body, which `what` names for `L058`.
-/// `fs.read` resolves against `source_root`. Call it from [`on_big_stack`].
+/// `fs.read` resolves against the source root of `loaded`. Call it from [`on_big_stack`].
 ///
 /// # Errors
 /// A missing function, or the root's fault (`L040`, `L042`, `L076`, `L046`), exception
@@ -1257,13 +1257,13 @@ pub(crate) fn fold(
     symbols: &[Symbol],
     files: Vec<File<'_>>,
     functions: Functions<'_>,
-    source_root: &std::path::Path,
+    loaded: &crate::check::Loaded,
     m: usize,
     root: Root<'_>,
     what: &str,
 ) -> Result<Value, Unfolded> {
     let mut machine = Machine::with(symbols, files, functions);
-    machine.root = Some(source_root);
+    machine.root = Some(loaded);
     machine.reset(m, FUEL);
     let (ran, span) = match root {
         Root::Expr(e) => (machine.eval(e, &mut Env::new()), e.span),

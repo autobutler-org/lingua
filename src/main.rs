@@ -417,7 +417,7 @@ fn serve_command(paths: &[PathBuf], options: &Options, profiles: &[build::Profil
         listener.path().display()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let mut runner = build::Runner::new();
+    let mut runner = build::Runner::new().cached();
     match listener.run(&mut runner) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => serve_exit(err),
