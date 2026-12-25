@@ -767,6 +767,16 @@ lingua asm [--target OS/ARCH] PATH
 
 `lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
 
+A standing runner (`lingua build --serve`) keeps parsed modules, check results, and encoded functions in memory between jobs. One-shot builds do not. Each entry is under a hash of its inputs, never a modification time:
+
+| Kept | Key |
+|---|---|
+| parsed module | file bytes, module key |
+| check result, diagnostics included | source root, `--offline`, `lingua.toml`, the requested modules, and the source and `provided/` file of each module in the import closure; the same for `build.lf` |
+| encoded function | its LIR, profile |
+
+A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
+
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
 ### Testing

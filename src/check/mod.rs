@@ -32,7 +32,9 @@ pub(crate) mod types;
 mod tests;
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::ast::Span;
 use crate::report;
@@ -41,6 +43,7 @@ use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 pub use catalog::explain;
 pub use pack::pack;
 pub use package::{Cache, Options, is_module_key, resolve};
+pub(crate) use package::{Loaded, Parse, parse_module};
 
 /// The code for a construct that is legal Lingua but that this checker cannot handle yet.
 /// Not an `L` code.
@@ -173,14 +176,85 @@ pub struct Checked {
 /// A usage error, or every diagnostic.
 /// A source root's `build.lf` is checked too, as [`compile_program`].
 pub fn check(paths: &[PathBuf], options: &Options) -> Result<Checked, Error> {
-    let checked = check_loaded(&package::load(paths, options)?);
-    match (checked, compile_program(paths, options)) {
-        (Err(Error::Diagnostics(mut a)), Err(Error::Diagnostics(b))) => {
-            a.extend(b);
-            Err(Error::Diagnostics(finish(a)))
+    Package::load(paths, options, &parse_module)?
+        .check()
+        .map_err(Error::Diagnostics)
+}
+
+/// What one check reads: the modules `paths` name with their import closure, and the source
+/// root's `build.lf` with its own.
+#[derive(Debug)]
+pub(crate) struct Package {
+    modules: Loaded,
+    program: Option<Loaded>,
+}
+
+/// What [`check`] and then [`link`] make of a [`Package`].
+#[derive(Debug, Clone)]
+pub(crate) enum Verdict {
+    /// The package does not check.
+    Unchecked(Vec<Diagnostic>),
+    /// It checks and breaks a link-set rule.
+    Unlinked(Vec<Diagnostic>),
+    Linked(Arc<TirProgram>),
+}
+
+impl Package {
+    /// # Errors
+    /// A usage error: a path that does not exist, or paths that imply different roots.
+    pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Self, Error> {
+        Ok(Self {
+            modules: package::load(paths, options, parse)?,
+            program: package::load_compile_program(paths, options, parse)?,
+        })
+    }
+
+    /// See [`Loaded::inputs`].
+    pub fn inputs(&self) -> impl Hash {
+        (
+            self.modules.inputs(),
+            self.program.as_ref().map(Loaded::inputs),
+        )
+    }
+
+    /// See [`Loaded::live`].
+    pub fn live(&self) -> bool {
+        self.modules.live() || self.program.as_ref().is_some_and(Loaded::live)
+    }
+
+    fn check(&self) -> Result<Checked, Vec<Diagnostic>> {
+        let checked = check_loaded(&self.modules);
+        let program = match &self.program {
+            Some(program) => check_program(program).map(drop),
+            None => Ok(()),
+        };
+        match (checked, program) {
+            (Err(mut a), Err(b)) => {
+                a.extend(b);
+                Err(finish(a))
+            }
+            (Err(e), Ok(())) | (Ok(_), Err(e)) => Err(e),
+            (Ok(checked), Ok(())) => Ok(checked),
         }
-        (Err(e), _) | (_, Err(e)) => Err(e),
-        (Ok(checked), Ok(_)) => Ok(checked),
+    }
+
+    pub fn verdict(&self) -> Verdict {
+        Verdict::of(self.check())
+    }
+}
+
+impl Verdict {
+    fn of(checked: Result<Checked, Vec<Diagnostic>>) -> Self {
+        match checked.map(link_checked) {
+            Err(diagnostics) => Self::Unchecked(diagnostics),
+            Ok(Err(diagnostics)) => Self::Unlinked(diagnostics),
+            Ok(Ok(program)) => Self::Linked(Arc::new(program)),
+        }
+    }
+
+    /// For one source buffer, with no source root: the playground's input.
+    pub fn of_source(key: &str, source: &str) -> Self {
+        Self::of(check_loaded(&package::load_memory(key, source)))
     }
 }
 
@@ -207,16 +281,18 @@ pub fn compile_program(
     paths: &[PathBuf],
     options: &Options,
 ) -> Result<Option<CompileProgram>, Error> {
-    let Some(loaded) = package::load_compile_program(paths, options)? else {
+    let Some(loaded) = package::load_compile_program(paths, options, &parse_module)? else {
         return Ok(None);
     };
-    decl::compile_entry(check_loaded(&loaded)?)
-        .map(Some)
-        .map_err(|d| Error::Diagnostics(finish(d)))
+    check_program(&loaded).map(Some).map_err(Error::Diagnostics)
+}
+
+fn check_program(loaded: &Loaded) -> Result<CompileProgram, Vec<Diagnostic>> {
+    decl::compile_entry(check_loaded(loaded)?).map_err(finish)
 }
 
 /// Checks one module already in memory. Same rules as [`check`], including examples.
-fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
+fn check_loaded(loaded: &Loaded) -> Result<Checked, Vec<Diagnostic>> {
     let mut diagnostics = loaded.diagnostics.clone();
     // Comptime roots and examples may recurse deeper than the main thread's stack allows
     let (checked, more) = crate::eval::on_big_stack(|| {
@@ -234,7 +310,7 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
     if diagnostics.is_empty() {
         Ok(checked)
     } else {
-        Err(Error::Diagnostics(finish(diagnostics)))
+        Err(finish(diagnostics))
     }
 }
 
@@ -246,7 +322,7 @@ fn check_loaded(loaded: &package::Loaded) -> Result<Checked, Error> {
 /// # Errors
 /// A usage error.
 pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagnostic>), Error> {
-    let loaded = package::load(paths, options)?;
+    let loaded = package::load(paths, options, &parse_module)?;
     let mut diagnostics = loaded.diagnostics.clone();
     let (checked, more) = crate::eval::on_big_stack(|| decl::check_package(&loaded));
     diagnostics.extend(more);
@@ -258,7 +334,7 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
             Some(pack::residue(
                 &checked,
                 m,
-                loaded.sources[m].module.as_ref()?,
+                loaded.sources[m].module.as_deref()?,
             ))
         })
         .collect::<Vec<_>>()
@@ -270,7 +346,7 @@ pub fn expand(paths: &[PathBuf], options: &Options) -> Result<(String, Vec<Diagn
 // all run too, since a function with a diagnostic may be missing from the residue. Sources
 // come imports first, so one pass sees every import before its importer. `diagnostics` must
 // include the loader's.
-fn runnable(loaded: &package::Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
+fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
     let mut out = HashSet::new();
     for source in &loaded.sources {
         let Some(module) = &source.module else {
@@ -295,20 +371,22 @@ fn runnable(loaded: &package::Loaded, diagnostics: &[Diagnostic]) -> HashSet<Str
 /// # Errors
 /// As [`check`], plus the link-set diagnostics.
 pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
-    link_checked(check(paths, options)?)
+    link_checked(check(paths, options)?).map_err(Error::Diagnostics)
 }
 
-/// [`check`] for one source buffer, as [`link_source`] loads it.
+/// [`check`] for one source buffer.
+#[cfg(test)]
 pub(crate) fn check_source(key: &str, source: &str) -> Result<Checked, Error> {
-    check_loaded(&package::load_memory(key, source))
+    check_loaded(&package::load_memory(key, source)).map_err(Error::Diagnostics)
 }
 
-/// [`link`] for one source buffer. Used by the playground, which has no source root.
+/// [`link`] for one source buffer.
+#[cfg(test)]
 pub(crate) fn link_source(key: &str, source: &str) -> Result<TirProgram, Error> {
-    link_checked(check_loaded(&package::load_memory(key, source))?)
+    link_checked(check_source(key, source)?).map_err(Error::Diagnostics)
 }
 
-fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
+fn link_checked(checked: Checked) -> Result<TirProgram, Vec<Diagnostic>> {
     let mut diagnostics: Vec<Diagnostic> = checked
         .resource_calls
         .iter()
@@ -353,7 +431,7 @@ fn link_checked(checked: Checked) -> Result<TirProgram, Error> {
         diagnostics.push(d.help("add `fn main() -> Nothing`"));
     }
     if !diagnostics.is_empty() {
-        return Err(Error::Diagnostics(finish(diagnostics)));
+        return Err(finish(diagnostics));
     }
     let (m, i) = mains[0];
     let main = checked.modules[m].functions[i].id;

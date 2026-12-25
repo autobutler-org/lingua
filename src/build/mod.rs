@@ -4,6 +4,7 @@
 //! `--dynamic`.
 
 pub mod arch;
+mod cache;
 mod job;
 pub mod link;
 pub mod lir;
@@ -24,7 +25,8 @@ use std::path::{Path, PathBuf};
 use crate::check::{self, Diagnostic};
 
 use crate::tir::TirProgram;
-use arch::amd64;
+use arch::{Encoded, amd64};
+pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, compile_jobs};
 use link::elf;
 use lir::LirProgram;
@@ -112,27 +114,40 @@ pub fn view(stage: Stage, program: &TirProgram) -> Result<String, Error> {
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
 pub fn build_tir(program: &TirProgram, link: Link) -> Result<Vec<u8>, Error> {
+    build_with(program, link, encode)
+}
+
+/// One LIR function as machine code.
+fn encode(function: &lir::LirFn) -> Result<Encoded, String> {
+    amd64::encode(&amd64::select(function))
+}
+
+/// [`build_tir`] with `encode` in place of [`encode`], for the standing runner's cache.
+fn build_with(
+    program: &TirProgram,
+    link: Link,
+    encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
+) -> Result<Vec<u8>, Error> {
     let (shims, imports) = match link {
         Link::Static => (linux_amd64::shims(), &[][..]),
         Link::Dynamic => (linux_amd64::c_shims(), &linux_amd64::IMPORTS[..]),
     };
     let program = lower::lower(program).map_err(Error::Internal)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims
-    let functions: Vec<Vec<prog::Prog>> = std::iter::once(linux_amd64::rt0())
+    let encoded = std::iter::once(amd64::encode(&linux_amd64::rt0()))
         .chain(
             program
                 .functions
                 .iter()
                 .chain([&program.entry])
                 .chain(&runtime::functions())
-                .map(amd64::select),
+                .map(encode),
         )
-        .chain([linux_amd64::fault()])
-        .chain(shims)
-        .collect();
-    let encoded = functions
-        .iter()
-        .map(|progs| amd64::encode(progs))
+        .chain(
+            std::iter::once(linux_amd64::fault())
+                .chain(shims)
+                .map(|progs| amd64::encode(&progs)),
+        )
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::Internal)?;
     let rodata: Vec<_> = program

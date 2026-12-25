@@ -50,7 +50,7 @@ pub fn pack(
                 .into(),
         ));
     }
-    let loaded = package::load(std::slice::from_ref(file), options)?;
+    let loaded = package::load(std::slice::from_ref(file), options, &package::parse_module)?;
     let bytes = std::fs::read(file).map_err(|err| {
         Error::Usage(format!(
             "cannot read `{}`: {err}; check the path and try again",
@@ -67,7 +67,7 @@ pub fn pack(
         .first()
         .and_then(|k| loaded.index(k))
         .map(|i| &loaded.sources[i]);
-    let module = source.and_then(|s| s.module.as_ref());
+    let module = source.and_then(|s| s.module.as_deref());
 
     // `--fn NAME`: the lines of its declaration, and every identifier on them
     let focused = focus
