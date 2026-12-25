@@ -21,6 +21,9 @@ commands:
                       folded to literals, generated types and macro splices in place
   pack FILE           print FILE for a prompt, its imports' declarations and signatures first
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
+  run [PATH] [-- ARGS...]
+                      check like build, then run `main` on the interpreter on this host;
+                      ARGS fill `Process.args`, and nothing is written
   tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
   asm PATH            print the amd64 instructions that `build` selects for PATH
@@ -29,10 +32,15 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, pack, and build:
+flags for check, expand, pack, build, and run:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
+
+flags for run:
+  --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
+                      like a built binary. `log` writes stderr as it runs, `clock.now` reads
+                      the host clock, and an exception or fault is exit 1
 
 flags for build:
   --dynamic           link the system C library (libc.so.6 through /lib64/ld-linux-x86-64.so.2)
@@ -130,6 +138,7 @@ fn main() -> ExitCode {
                 build_paths(&paths, &options, &profiles, link)
             })
         }
+        ["run", rest @ ..] => run(rest),
         ["tir", path] => view(path, Stage::Tir),
         ["tir"] => usage_error("tir needs a path, e.g. `lingua tir tests/e2e/hello.lf`"),
         ["lir", path] => view(path, Stage::Lir),
@@ -531,4 +540,69 @@ fn run_stopped(paths: Vec<PathBuf>, options: Options, stage: Stage) -> ExitCode 
         ..build::Job::new(paths, options, build::Profile::Debug, PathBuf::new())
     };
     report_outcomes(&[PathBuf::new()], vec![job.run()])
+}
+
+// `lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [PATH] [-- ARGS...]`
+fn run(args: &[&str]) -> ExitCode {
+    let (flags, forwarded) = match args.iter().position(|&arg| arg == "--") {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &[][..]),
+    };
+    let mut options = Options::default();
+    let mut path = None;
+    let mut fuel = None;
+    let (mut refresh, mut offline) = (false, false);
+    let mut flags = flags.iter();
+    while let Some(&arg) = flags.next() {
+        match arg {
+            "--source-root" => match flags.next() {
+                Some(root) => options.source_root = Some(PathBuf::from(root)),
+                None => return usage_error("--source-root needs a directory"),
+            },
+            "--refresh" => refresh = true,
+            "--offline" => offline = true,
+            "--fuel" => match flags.next().map(|n| n.parse::<u64>()) {
+                Some(Ok(n)) if n > 0 => fuel = Some(n),
+                _ => {
+                    return usage_error(
+                        "`--fuel` needs a positive number of steps, e.g. `lingua run --fuel 1000000 main.lf`",
+                    );
+                }
+            },
+            flag if flag.starts_with('-') => {
+                return usage_error(&format!(
+                    "unknown flag `{flag}` for run; put program arguments after `--`"
+                ));
+            }
+            name if path.is_none() => path = Some(name),
+            name => {
+                return usage_error(&format!(
+                    "run takes one path, and `{name}` is a second; put program arguments after `--`"
+                ));
+            }
+        }
+    }
+    options.cache = match (refresh, offline) {
+        (true, true) => {
+            return usage_error("--refresh and --offline cannot be used together; pick one");
+        }
+        (true, false) => Cache::Refresh,
+        (false, true) => Cache::Offline,
+        (false, false) => Cache::Default,
+    };
+    let paths: Vec<PathBuf> = path.map(PathBuf::from).into_iter().collect();
+    let program = match build::check(&paths, &options) {
+        Ok(program) => program,
+        Err(err) => return build_error(err),
+    };
+    let config = lingua::eval::RunConfig {
+        argv: forwarded.iter().map(|&arg| arg.to_owned()).collect(),
+        program_name: path.unwrap_or(".").to_owned(),
+        fuel,
+        live_clock: true,
+        stream_logs: true,
+    };
+    let (tail, exit) = lingua::eval::run(&program, &config);
+    eprint!("{tail}");
+    ExitCode::from(exit)
 }

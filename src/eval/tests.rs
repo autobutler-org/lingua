@@ -687,3 +687,82 @@ fn a_compile_program_exception_is_its_diagnostic() {
         "L058: exception \"boom\" aborted the comptime evaluation of `build` at build.lf:15:5"
     );
 }
+
+fn run_config(argv: &[&str]) -> super::RunConfig {
+    super::RunConfig {
+        argv: argv.iter().map(|&a| a.to_owned()).collect(),
+        program_name: "prog.lf".to_owned(),
+        fuel: None,
+        live_clock: true,
+        stream_logs: false,
+    }
+}
+
+#[test]
+fn run_passes_a_process_built_from_the_config() {
+    let source = "fn main(process: Process) -> Nothing
+  pure
+
+  log(\"{process.program} {length(process.args)} {process.os} {process.arch}\")
+  for arg in process.args
+    log(arg)
+  end
+  log(\"{process.thread.id} {process.thread.name}\")
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("prog", source).expect("prog checks");
+    // `run_main` still runs only a parameterless `main`
+    assert_eq!(super::run_main(&program, 1_000), None);
+    let (text, exit) = super::run(&program, &run_config(&["-x", "y"]));
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    assert_eq!(text, format!("prog.lf 2 {os} {arch}\n-x\ny\n1 main\n"));
+    assert_eq!(exit, 0);
+}
+
+#[test]
+fn run_reads_the_live_clock_and_exits_one_on_a_fault() {
+    let source = "fn main() -> Nothing
+  reads clock
+
+  let now = clock.now()
+  log(\"{now / now}\")
+  log(\"{now - now - now - now - 9223372036854775807}\")
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("clocked", source).expect("clocked checks");
+    let (text, exit) = super::run(&program, &run_config(&[]));
+    assert!(text.starts_with("1\nfault L040: "), "{text}");
+    assert_eq!(exit, 1);
+}
+
+#[test]
+fn run_fuel_names_its_flag() {
+    let source = "type Loop
+  Go
+end type Loop
+
+fn main() -> Nothing
+  pure
+
+  var state: Loop = Go
+  while state is Go
+    set state = Go
+  end
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("spin", source).expect("spin checks");
+    let config = super::RunConfig {
+        fuel: Some(10),
+        ..run_config(&[])
+    };
+    let (text, exit) = super::run(&program, &config);
+    assert!(
+        text.starts_with("fault L042: fuel exceeded (10 steps)\n"),
+        "{text}"
+    );
+    assert!(text.contains("`--fuel`"), "{text}");
+    assert_eq!(exit, 1);
+}

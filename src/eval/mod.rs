@@ -143,6 +143,10 @@ struct Machine<'a> {
     module: usize,
     /// The last expression entered, which a statement or back-edge out of fuel points at.
     last: Span,
+    /// `clock.now` reads the host clock instead of popping the script (`lingua run`).
+    live_clock: bool,
+    /// `log` writes stderr as it runs instead of only buffering in `logs` (`lingua run`).
+    stream_logs: bool,
 }
 
 fn internal(what: &str) -> Stop {
@@ -182,6 +186,8 @@ impl<'a> Machine<'a> {
             sink: None,
             module: 0,
             last: NOWHERE,
+            live_clock: false,
+            stream_logs: false,
         }
     }
 
@@ -388,6 +394,7 @@ impl<'a> Machine<'a> {
             }
             TirKind::IntIn(source, lo, hi) => self.int_in(e.span, source, *lo, *hi, env),
             TirKind::IntAtLeast(source, lo) => self.int_in(e.span, source, *lo, i64::MAX, env),
+            TirKind::ClockNow if self.live_clock => Ok(Value::Int(unix_seconds())),
             TirKind::ClockNow => self.pop(e.span, "clock"),
             TirKind::ResourceCall(op, args) => {
                 let values = args
@@ -407,7 +414,12 @@ impl<'a> Machine<'a> {
             }
             TirKind::Log(message) => {
                 let message = self.texts(message, env)?;
-                self.logs.push(message.to_string());
+                if self.stream_logs {
+                    // `eprintln!` takes the lock per line, and stderr is unbuffered
+                    eprintln!("{message}");
+                } else {
+                    self.logs.push(message.to_string());
+                }
                 Ok(Value::Nothing)
             }
             TirKind::Let(binds, body) => {
@@ -1333,7 +1345,77 @@ pub(crate) fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// Runs `main` with no arguments on the interpreter with `fuel` steps, and returns what the
 /// native binary would write to stderr; `None` when `main` takes parameters.
 pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
-    on_big_stack(|| interpret_main(program, fuel))
+    let main = program
+        .modules
+        .iter()
+        .flat_map(|m| &m.functions)
+        .find(|f| f.id == program.main)?;
+    if !main.params.is_empty() {
+        return None;
+    }
+    let config = RunConfig {
+        argv: Vec::new(),
+        program_name: String::new(),
+        fuel: Some(fuel),
+        live_clock: false,
+        stream_logs: false,
+    };
+    let help = "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap";
+    Some(on_big_stack(|| interpret_main(program, &config, help)).0)
+}
+
+/// How `lingua run` runs `main`.
+#[derive(Debug, Clone)]
+pub struct RunConfig {
+    /// `Process.args`: the arguments after `--`.
+    pub argv: Vec<String>,
+    /// `Process.program`: the path or module name given to `lingua run`.
+    pub program_name: String,
+    /// The step cap; `None` is unlimited, like the native binary.
+    pub fuel: Option<u64>,
+    /// `clock.now` reads the host's Unix seconds.
+    pub live_clock: bool,
+    /// `log` writes each line to stderr as it runs.
+    pub stream_logs: bool,
+}
+
+/// Runs a linked program's `main` on the interpreter as `config` says, passing a `Process`
+/// built from the host when `main` takes one. Returns the stderr text not already streamed
+/// (the buffered logs, then the exception or fault report) and the exit status: 0 when
+/// `main` returns, 1 on an exception or fault.
+#[must_use]
+pub fn run(program: &crate::tir::TirProgram, config: &RunConfig) -> (String, u8) {
+    let help = "`--fuel` stops `main` after this many steps; omit it to run without a cap, like a built binary";
+    on_big_stack(|| interpret_main(program, config, help))
+}
+
+// Unix seconds now, clamped to `Int`; 0 before 1970
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+// The `Process` the native runtime would fill for `config`
+fn process(config: &RunConfig) -> Value {
+    let text = |t: &str| Value::Text(t.into());
+    let args = config.argv.iter().map(|a| text(a)).collect();
+    let parallelism = std::thread::available_parallelism()
+        .map_or(1, |n| i64::try_from(n.get()).unwrap_or(i64::MAX));
+    let thread = Value::Record(prelude::THREAD, [Value::Int(1), text("main")].into());
+    Value::Record(
+        prelude::PROCESS,
+        [
+            text(&config.program_name),
+            Value::List(args),
+            text(std::env::consts::OS),
+            text(std::env::consts::ARCH),
+            Value::Int(i64::from(std::process::id())),
+            thread,
+            Value::Int(parallelism),
+        ]
+        .into(),
+    )
 }
 
 /// `50_000_000`, matching the `100_000` spelling in the `L042` catalog line.
@@ -1349,14 +1431,26 @@ fn fuel_digits(fuel: u64) -> String {
     out
 }
 
-fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
+fn interpret_main(
+    program: &crate::tir::TirProgram,
+    config: &RunConfig,
+    fuel_help: &str,
+) -> (String, u8) {
     let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
-    let &(m, f) = machine.functions.get(&program.main)?;
-    if !f.params.is_empty() {
-        return None;
-    }
+    machine.live_clock = config.live_clock;
+    machine.stream_logs = config.stream_logs;
+    let Some(&(m, f)) = machine.functions.get(&program.main) else {
+        return ("internal error: the program has no `main`\n".to_owned(), 1);
+    };
+    let args = if f.params.is_empty() {
+        Vec::new()
+    } else {
+        vec![process(config)]
+    };
+    let fuel = config.fuel.unwrap_or(u64::MAX);
     machine.reset(m, fuel);
-    let result = machine.call_fn(f.span, f.id, Vec::new());
+    let result = machine.call_fn(f.span, f.id, args);
+    let exit = u8::from(result.is_err());
     let module = |at: At| &program.modules[at.module];
     let tail = match result {
         Ok(_) => String::new(),
@@ -1373,9 +1467,7 @@ fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String>
                     &header,
                     &file.path,
                     Some((at.span, crate::report::line_of(&file.source, at.span))),
-                    Some(
-                        "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap",
-                    ),
+                    Some(fuel_help),
                 )
             } else {
                 crate::report::fault(code, &file.path, &file.source, Some(at.span))
@@ -1384,5 +1476,5 @@ fn interpret_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String>
         Err(stop) => format!("{stop:?}\n"),
     };
     let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
-    Some(logs + &tail)
+    (logs + &tail, exit)
 }
