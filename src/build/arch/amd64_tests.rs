@@ -699,7 +699,7 @@ fn every_lir_form_selects_to_encodable_progs() {
             },
             Block {
                 insts: vec![],
-                term: Term::Raise(0),
+                term: Term::Raise(0, 0),
             },
         ],
         stack_site: Some(1),

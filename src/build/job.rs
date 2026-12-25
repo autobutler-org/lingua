@@ -33,8 +33,8 @@ pub enum Stage {
 
 /// `debug` or `release`. Check does not read this.
 ///
-/// Release runs the LIR optimizer ([`super::opt`]), which so far changes nothing, so both
-/// profiles emit the same image.
+/// Release runs the LIR optimizer ([`super::opt`]), so its image
+/// differs from debug's but behaves the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.
