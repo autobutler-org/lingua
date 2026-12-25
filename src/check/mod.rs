@@ -241,9 +241,9 @@ pub struct Checked {
     /// Resource operation calls in each module's residue, for `L072`.
     resource_calls: Vec<(String, Diagnostic)>,
     /// Functions whose examples do not run (see the module docs).
-    skip: HashSet<SymbolId>,
+    pub(crate) skip: HashSet<SymbolId>,
     /// Each product's fields in declaration order.
-    fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
+    pub(crate) fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
     /// Folded consts as literal TIR.
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.

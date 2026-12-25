@@ -37,7 +37,7 @@ use vm::Machine;
 pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
 
 /// Steps per example: one per expression evaluated, statement entered, or loop back-edge.
-const FUEL: u64 = 100_000;
+pub(crate) const FUEL: u64 = 100_000;
 /// Live bytes per example, sized as the native heap would allocate them (docs/build.md, Value
 /// representation). A block counts until its last reference drops, unlike in that bump heap.
 const HEAP: usize = 64 << 20;
@@ -403,7 +403,7 @@ pub(crate) fn diff_values(
 }
 
 // The source text `span` covers on its first line
-fn snippet(source: &str, span: Span) -> String {
+pub(crate) fn snippet(source: &str, span: Span) -> String {
     let line = source
         .lines()
         .nth(span.start.line.saturating_sub(1))
@@ -497,8 +497,9 @@ impl<'a> Machine<'a> {
         f: &'a TirFn,
         ex: &'a TirExample,
         fields: &Fields,
+        fuel: u64,
     ) -> Option<Diagnostic> {
-        self.reset(FUEL);
+        self.reset(fuel);
         let result = self.call_example(m, f, ex);
         let label = &ex.label;
         let arrow = At {
@@ -564,8 +565,8 @@ impl<'a> Machine<'a> {
 
     // Runs one package example in module `m`: its statements, then the arrow; `None` when it
     // passes
-    fn package_example(&mut self, m: usize, ex: &'a TirExample) -> Option<Diagnostic> {
-        self.reset(FUEL);
+    fn package_example(&mut self, m: usize, ex: &'a TirExample, fuel: u64) -> Option<Diagnostic> {
+        self.reset(fuel);
         let label = &ex.label;
         let arrow = At {
             module: m,
@@ -731,7 +732,7 @@ pub(crate) fn run_examples(
         for f in module.functions.iter().filter(|f| !skip.contains(&f.id)) {
             for ex in &f.examples {
                 if ex.kind == ExampleKind::Function {
-                    out.extend(machine.example(m, f, ex, fields));
+                    out.extend(machine.example(m, f, ex, fields, FUEL));
                     let at = At {
                         module: m,
                         span: ex.span,
@@ -744,7 +745,7 @@ pub(crate) fn run_examples(
     }
     for &(m, module) in &run {
         for ex in &module.examples {
-            out.extend(machine.package_example(m, ex));
+            out.extend(machine.package_example(m, ex, FUEL));
             let at = At {
                 module: m,
                 span: ex.span,
@@ -753,6 +754,28 @@ pub(crate) fn run_examples(
         }
     }
     out
+}
+
+/// Whether every example of `f`, in module `m`, and every package example passes on `fuel`
+/// steps each with `body` run in place of `f`. Stops at the first that fails.
+pub(crate) fn passes(
+    checked: &crate::check::Checked,
+    m: usize,
+    f: &TirFn,
+    body: &TirFn,
+    fuel: u64,
+) -> bool {
+    let mut machine = Machine::new(&checked.symbols, &checked.modules, &checked.skip);
+    machine.replace(body);
+    f.examples
+        .iter()
+        .all(|ex| machine.example(m, f, ex, &checked.fields, fuel).is_none())
+        && checked.modules.iter().enumerate().all(|(m, module)| {
+            module
+                .examples
+                .iter()
+                .all(|ex| machine.package_example(m, ex, fuel).is_none())
+        })
 }
 
 /// Why a comptime root has no value.

@@ -182,6 +182,13 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// Runs `f` in place of the function with its id. Call it before anything compiles.
+    pub fn replace(&mut self, f: &'a TirFn) {
+        if let Some((_, old)) = self.functions.get_mut(&f.id) {
+            *old = f;
+        }
+    }
+
     /// The index in `fns` of `id`, or `None` when this run was not given it.
     pub fn function(&mut self, id: SymbolId) -> Option<u32> {
         if let Some(&i) = self.fn_index.get(&id) {

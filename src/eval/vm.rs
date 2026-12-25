@@ -119,6 +119,11 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Runs `f` in place of the function with its id. Call it before the first run.
+    pub fn replace(&mut self, f: &'a TirFn) {
+        self.code.replace(f);
+    }
+
     /// A fresh budget for the next roots.
     pub fn reset(&mut self, fuel: u64) {
         self.fuel = fuel;

@@ -2400,7 +2400,7 @@ The lingua1 toolchain is `check`, `fmt`, `pack`, `expand`, `build`, `run`, and `
 | Exit | When |
 |---|---|
 | 0 | The command succeeded. `--explain` of a known code also exits 0. `lingua run` exits as the program would: 0 when `main` returns, 1 on an exception or fault. A built binary is not this table: its own `assert` / `fail` exits 1, and its own overflow exits 1, using the shapes in [Value errors and exceptions](#value-errors-and-exceptions). |
-| 1 | One or more Lingua diagnostics, or `fmt --check` would change a file. |
+| 1 | One or more Lingua diagnostics, `fmt --check` would change a file, or a mutant survived `check --mutate`. |
 | 2 | Usage error: unknown flag, `--explain` of an unknown code, path does not exist, `pack` given a directory, `--refresh` together with `--offline`, `--format` other than `text` or `json`, `--profile` other than `debug` or `release`, a `--target` that is not supported or is given twice, no `--target` on a host that is not a supported target, a `--fuel` that is not a positive integer, or the same profile twice, a path or `--profile` beside a compile program, `--serve` or `--stop` together with a path, a profile, a target, `--dynamic`, or a cache flag, or `--stop` when no runner is listening. This is not a Lingua diagnostic and has no `L` code. |
 
 ```text
@@ -2411,6 +2411,7 @@ lingua tir PATH
 lingua lir PATH
 lingua asm [--target OS/ARCH] PATH
 lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [--profile-examples] [PATH ...]
+lingua check --mutate [--fn NAME] [--source-root PATH] [--refresh | --offline] [--profile-examples] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
 lingua pack [--source-root PATH] [--refresh | --offline] FILE
@@ -2431,6 +2432,8 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PA
 `check --format json` prints the diagnostics to stdout as one JSON array, `[]` when clean, with the same exit codes as text. Each object has `code`, `kind` (`error` or `fault`), `summary`, `path`, `span` (`start_line`, `start_col`, `end_line`, `end_col`, or `null`), `help` (or `null`), and `edits`. Lines and columns are 1-based and an end column is exclusive. An edit is `path`, the same four positions, `replacement`, and `title`; an empty range inserts. Edits are given only for unambiguous fixes: `L079` inserts the import on line 1, `L031` on a closed type inserts an arm skeleton (`Variant(_) -> ...`) per missing variant before the `match`'s `end`, and `L032` replaces the `_` arm with a copy for each missing variant. The default, `--format text`, is the report above on stderr.
 
 `check --profile-examples` prints one more table to stderr after the report, in either format: the ten examples and comptime roots that used the most fuel, each with its steps, its share of the 100_000 limit, and its place. A root that ran out is 100%. The exit code does not change.
+
+`check --mutate` checks as `check` does and stops there if anything is reported. Then it scores the examples of the modules `PATH` names, not of their imports; `--fn NAME` keeps to the functions with that name, and it is exit 2 when there is none to mutate or `--mutate` is missing. A mutant is one change to one function body: `<` and `<=`, `>` and `>=`, `==` and `!=`, `+` and `-`, or `*` and `/` exchanged, an `if` condition negated, or an integer literal one higher or one lower (0 only becomes 1) where its type allows that. A mutant runs against its function's examples and every package example, with 20_000 steps of fuel each, or 100_000 when the unchanged function needs more than 10_000. It is killed when one fails, by a wrong value, an exception, a fault, or a limit, and survives otherwise. `main`, `primitive` bodies, comptime-only functions, uses of a `const`, macro templates, and the arguments of `log` and of resource operations, which no example sees, are not mutated. Stdout has a line per survivor in source order, `order.lf:12:8: survived: changed '<' to '<='`, then `mutation score: KILLED / TOTAL`. A survivor is exit 1. `--mutate` with `--format json` is exit 2.
 
 `PATH` defaults to `.` for `check`, `fmt`, `expand`, and `build`. The source-root rule in [Module and file model](#module-and-file-model) decides the root: the upward `lingua.toml` walk, or `--source-root`. A directory argument is legal only when it is that root, and then it means every `*.lf` file directly in the root, in lexicographic path order. It does not recurse, and it does not treat `provided/` as modules. A path outside that root is `L016`. `fmt` rewrites `.lf` files in place unless `--check`. `pack` writes the prompt to stdout and never writes the source `.lf` file. It does write the provider cache when it runs an effect.
 

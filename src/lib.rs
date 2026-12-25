@@ -12,6 +12,7 @@ pub mod fmt;
 pub mod json;
 pub mod lex;
 pub mod lsp;
+pub mod mutate;
 pub mod parse;
 pub mod pg;
 pub mod playground;
