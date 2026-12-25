@@ -175,9 +175,11 @@ impl Job {
         }
         let built = match cache {
             None => super::build_tir(&program, self.link),
-            Some(cache) => super::build_with(&program, self.link, |function| {
-                cache.encode(refresh, function, self.profile)
-            }),
+            Some(cache) => {
+                super::build_with(&program, super::Target::LinuxAmd64, self.link, |function| {
+                    cache.encode(refresh, function, self.profile)
+                })
+            }
         };
         let image = match built {
             Ok(image) => image,

@@ -311,7 +311,7 @@ All registers are caller-saved. There are no callee-saved registers in the Lingu
 | Arch | Operand scratch | Notes |
 |---|---|---|
 | amd64 | `AX`, `CX`, `DX`, `R11` | `DX:AX` for `IDIV`. `R11` for the stack check |
-| arm64 | `X9`, `X10`, `X11`, `X12` | `X16`/`X17` are left to veneers and the darwin import sequence |
+| arm64 | `X9`, `X10`, `X11`, `X12` | `X16`/`X17` are left to veneers and the darwin import sequence. Inside one table row, the encoder computes an out-of-range memory address in `X17` |
 
 **Stack.** rt0 maps a 64 MiB stack with `mmap` and switches `SP` to its top before calling `main`. The OS main-thread stack is not used for Lingua code, so the bound is known exactly on every OS. `rt.stack_limit` is the stack base plus a 64 KiB reserve. The reserve is for nosplit runtime functions and for the `libSystem` calls they make.
 
@@ -532,7 +532,7 @@ Selection is a function per architecture from `Inst` to `Prog`s. Each `Inst` loa
 | `Chk(Sub)` | `SUBQ CX, AX`; `JOS stub` | `SUBS X10, X9, X11`; `BVS stub` |
 | `Chk(Mul)` | `IMULQ CX, AX`; `JOS stub` | `MUL X10, X9, X11`; `SMULH X10, X9, X12`; `CMP X11 ASR 63, X12`; `BNE stub` |
 | `Chk(Div)` | test `CX` zero, test `AX = INT_MIN` and `CX = -1`; `CQO`; `IDIVQ CX` | the same two tests; `SDIV X10, X9, X11` |
-| `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X9, X11, X11` |
+| `Chk(Rem)` | as `Div`, result in `DX` | `SDIV`, then `MSUB X10, X11, X9` (`X9 = X9 - X11 * X10`) |
 | `Neg` | `NEGQ AX`; `JOS stub` | `NEGS X9, X11`; `BVS stub` |
 | `Cmp` | `CMPQ AX, CX` (Go order: flags from `AX - CX`); `SETcc AL`; `MOVBQZX AL, AX` | `CMP X10, X9`; `CSET cc, X11` |
 | `Call` | store args to `n(SP)`; `CALL f(SB)`; load result | the same with `BL f(SB)` |
