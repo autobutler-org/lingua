@@ -22,7 +22,7 @@ This document fills in the backend. It follows the Go toolchain's split. `cmd/co
 TIR runtime residue --lower--> LIR --select--> Prog --encode--> bytes + relocs --link--> lingua-out
 ```
 
-v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds any target, as with `GOOS`/`GOARCH`. Link mode follows Go. Linux output is a static ELF with no interpreter by default, and `--dynamic` makes an ELF that loads `libc.so.6`. darwin output is always a Mach-O that loads `libSystem`, because that is the only supported kernel interface on macOS. Both dynamic shapes use one import mechanism, described in [Link modes and imports](#link-modes-and-imports).
+v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#wasm32) skips `Prog` and goes from LIR to a WebAssembly module. Any host builds any target, as with `GOOS`/`GOARCH`. Link mode follows Go. Linux output is a static ELF with no interpreter by default, and `--dynamic` makes an ELF that loads `libc.so.6`. darwin output is always a Mach-O that loads `libSystem`, because that is the only supported kernel interface on macOS. Both dynamic shapes use one import mechanism, described in [Link modes and imports](#link-modes-and-imports).
 
 ---
 
@@ -45,7 +45,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 - Lazy binding and PLT stubs. Every import is bound at load.
 - SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)) and allocates registers on amd64; `debug` does neither.
 - Full debug info. A debug ELF image has a symbol table and a line table (see [ELF64](#elf64-linux)), but no `.debug_info`, so no types, variables, or scopes. A Mach-O image has neither table.
-- Windows, `darwin/amd64`, 32-bit targets.
+- Windows, `darwin/amd64`, 32-bit native targets.
 - A garbage collector or any freeing of memory.
 - Concurrency. `lingua1` has one thread.
 - Readers for the LIR and `Prog` dumps.
@@ -821,14 +821,40 @@ The executable stays `ET_EXEC` at the fixed base, so the only relocations are th
 
 Code slot `i` is the SHA-256 of file bytes `[4096 i, min(4096 (i+1), codeLimit))`. All multi-byte fields of the blob are big-endian, unlike the rest of the Mach-O file. SHA-256 is implemented in the crate, about a hundred lines, tested against the FIPS 180-4 examples. The crate has no dependencies today and does not take one for a single hash.
 
+### wasm32
+
+`src/build/link/wasm.rs` writes a WebAssembly 1.0 module straight from LIR. There is no `Prog` step, because wasm has structured control flow and its own locals. `lingua asm --target wasm32` prints the instructions.
+
+The module imports three functions from `env` and exports `memory` and `main() -> ()`:
+
+| Import | Meaning |
+|---|---|
+| `log(ptr: i32, len: i32)` | one logged line, without its newline |
+| `fault(ptr: i32, len: i32)` | a complete exception or fault report, trailing newline included. When it returns, the module traps with `unreachable` |
+| `clock_now() -> i64` | Unix seconds |
+
+`ptr` and `len` name UTF-8 bytes in `memory`. An address past 2 GiB reaches JavaScript as a negative number, so a host reads `ptr >>> 0`. `wasm/run.mjs` is a complete host for `node`.
+
+**Control flow.** Each LIR block's code follows the `end` of its own wasm `block`, so a jump forward is one `br`. A jump back sets a local to the target block and branches to one `loop`, whose head is a `br_table` over that local. Any control-flow graph works, and a function with no jump back has no dispatch.
+
+**Tail calls.** WebAssembly 1.0 has no tail call instruction. Functions joined by `TailCall`s become one function, `tail.<first member>`, in which a tail call is a jump. They already share a parameter count. Each member keeps its own symbol as an entry that runs its stack check and calls the merged function with its starting block.
+
+**Memory.** Rodata starts at `0x1000`, then the `.bss` words. The heap follows: `rt.alloc` is the LIR routine the native targets use, and its `rt.sys_mmap` is `memory.grow`. `L047` is reported when that fails. Linear memory never shrinks, so `rt.sys_munmap` puts a region on a free list for its size, and `rt.sys_mmap` looks there first. The bump pointer stays in `.bss`, which the shared routines address like any other memory.
+
+**Stack.** The host owns the call stack and gives no way to measure it. The module's one global counts down from 512 KiB by an estimate of each frame, 8 bytes for each register and argument plus 96, and `L077` is reported when it runs out. Native stacks are 64 MiB, so recursion that is not a tail call faults at a smaller depth here.
+
+**Process.** `args` is empty, `program` is empty, `os` is `"unknown"`, `arch` is `"wasm32"`, `pid` and the thread id are 1, and `parallelism` is 1.
+
+Both profiles hold only what `rt.entry` reaches. The playground's `lingua_compile_wasm` returns the release module.
+
 ### CLI
 
 `lingua build` keeps its `lingua1.md` interface, including `--dynamic`, and gains `--target`. Two dump commands are added beside `lex` and `parse`.
 
 ```text
-lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--refresh | --offline] [PATH ...]
 lingua lir [--profile debug|release] PATH
-lingua asm [--target OS/ARCH] [--profile debug|release] PATH
+lingua asm [--target TARGET] [--profile debug|release] PATH
 ```
 
 `lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program), each for its own target. The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
@@ -845,7 +871,7 @@ The runner's messages start with a protocol version, and each job names its targ
 
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
-`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
 `--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. For amd64, `lingua asm` then prints the [release selection](#release-selection). The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
 
@@ -868,6 +894,7 @@ Frames change size, so the depth at which recursion faults `L077` differs betwee
 | Encoding | one row per table entry: `Prog` text, expected bytes in hex | `src/build/arch/<arch>_tests.rs` |
 | Runtime | each `rt.*` routine run through the LIR interpreter below, plus `percent` against `u128` | `src/build/runtime` |
 | Containers | parse the written ELF (static and `--dynamic`) and Mach-O headers back and check the fields in the tables above; check the import slots, `GLOB_DAT` entries, bind opcodes, and CodeDirectory hashes | `tests/build_container.rs` |
+| wasm32 | validate the structure of a module for every `tests/e2e` program and hand-built case in both profiles, and run each where `node` is installed | `tests/build_wasm.rs` |
 | End to end | build and run each fixture for the host target; compare exit code, stdout, stderr | `examples/build/*.stderr`, `*.exit`, `tests/build_examples.rs` |
 
 **Encoder vectors.** Expected bytes are produced once with a reference assembler (`llvm-mc` or the platform assembler) when a table row is added, then checked in. Tests never run an external assembler, so CI needs no toolchain beyond Rust.
@@ -964,7 +991,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. A compile program's `Job` has a `target`. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
 2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per run, not counting tail calls, and reports that as `L047`, the implementation-limit code.
 3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
-4. **`lingua lir FILE` and `lingua asm [--target OS/ARCH] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.
+4. **`lingua lir FILE` and `lingua asm [--target TARGET] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.
 5. **argv encoding.** A `Process.program` or `Process.args` entry that is not valid UTF-8 has each invalid sequence replaced with U+FFFD.
 6. **Typed IR additions** (`src/tir.rs`): `TirKind::Concat` for text with holes, spans on `Assert`, `Fail`, and `TirFn`, a `tag` on variant symbols, and `TirProgram`/`TirModule` carrying each module's printed path and source text for pre-rendered reports.
 
