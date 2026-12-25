@@ -135,17 +135,18 @@ impl Checker<'_> {
             return;
         };
         let name_span = find_word(self.source(m), span, name);
-        let generated = if !self.provider_effect(m, span, effect) {
-            None
-        } else if let Some(stmts) = self.generative_body(m, name, name_span, effect, body) {
-            match self.cache_file(m).map(|decls| decls.get(name).cloned()) {
-                None => None,
-                Some(Some(hit)) => Some(hit),
-                Some(None) if self.loaded.cache == Cache::Offline => {
+        let generated = if self.provider_effect(m, span, effect) {
+            let cached = self.cache_file(m).map(|decls| decls.get(name).cloned());
+            let run = matches!(cached, Some(None)) && self.loaded.cache != Cache::Offline;
+            let stmts = self.generative_body(m, name, name_span, effect, body, !run);
+            match (stmts, cached) {
+                (None, _) | (_, None) => None,
+                (_, Some(Some(hit))) => Some(hit),
+                (_, Some(None)) if !run => {
                     self.offline(m, name, name_span);
                     None
                 }
-                Some(None) => {
+                (Some(stmts), Some(None)) => {
                     self.loaded.set_live();
                     let what = format!("`type {name}`");
                     match self.eval_root(m, Root::Body(&stmts, name_span), &what) {
@@ -160,7 +161,8 @@ impl Checker<'_> {
         self.adopt(m, id, name, name_span, generated);
     }
 
-    // The checked body, or `None` after a diagnostic
+    // The checked body, or `None` after a diagnostic. A `dry` check runs no effect, and its
+    // body is not one to run.
     fn generative_body(
         &mut self,
         m: usize,
@@ -168,19 +170,21 @@ impl Checker<'_> {
         name_span: Span,
         effect: &Effect,
         body: &[Stmt],
+        dry: bool,
     ) -> Option<Vec<TirStmt>> {
         let mut cx = FnCx {
             ret: Type::TypeAst,
             ..FnCx::root(m, effect.clone())
         };
         let (mark, poison) = (self.diags.len(), self.hit_poison.replace(false));
-        let (stmts, returns) = self.block(&mut cx, body);
+        let ((stmts, returns), skipped) =
+            self.provider_body(dry, |checker| checker.block(&mut cx, body));
         if !returns {
             let summary =
                 format!("`type {name}` can reach the end of its body without returning a `Type`");
             self.report(m, "L012", name_span, summary);
         }
-        let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
+        let clean = self.diags.len() == mark && (!self.hit_poison.replace(poison) || skipped);
         clean.then_some(stmts)
     }
 
@@ -322,11 +326,6 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        let steps = if self.provider_effect(m, span, effect) {
-            self.block_steps(m, effect, body)
-        } else {
-            None
-        };
         let cached: Option<Vec<Option<Generated>>> = if provides.is_empty() {
             Some(Vec::new())
         } else {
@@ -337,9 +336,16 @@ impl Checker<'_> {
                     .collect()
             })
         };
+        let hit = |c: &Vec<Option<Generated>>| !c.is_empty() && c.iter().all(Option::is_some);
+        let run = self.loaded.cache != Cache::Offline && cached.as_ref().is_some_and(|c| !hit(c));
+        let steps = if self.provider_effect(m, span, effect) {
+            self.block_steps(m, effect, body, !run)
+        } else {
+            None
+        };
         let expansions: Vec<Option<Generated>> = match steps.zip(cached) {
             None => vec![None; provides.len()],
-            Some((_, cached)) if !cached.is_empty() && cached.iter().all(Option::is_some) => cached,
+            Some((_, cached)) if hit(&cached) => cached,
             Some((_, cached)) if self.loaded.cache == Cache::Offline => {
                 for ((name, name_span, _), hit) in provides.iter().zip(&cached) {
                     if hit.is_none() {
@@ -366,10 +372,22 @@ impl Checker<'_> {
     }
 
     // The block's statements, checked and split at each `provide`, or `None` after a
-    // diagnostic
-    fn block_steps(&mut self, m: usize, effect: &Effect, body: &[Stmt]) -> Option<Vec<Step>> {
-        let mut cx = FnCx::root(m, effect.clone());
+    // diagnostic. A `dry` check runs no effect, and its steps are not ones to run.
+    fn block_steps(
+        &mut self,
+        m: usize,
+        effect: &Effect,
+        body: &[Stmt],
+        dry: bool,
+    ) -> Option<Vec<Step>> {
         let (mark, poison) = (self.diags.len(), self.hit_poison.replace(false));
+        let (steps, skipped) = self.provider_body(dry, |checker| checker.steps(m, effect, body));
+        let clean = self.diags.len() == mark && (!self.hit_poison.replace(poison) || skipped);
+        clean.then_some(steps)
+    }
+
+    fn steps(&mut self, m: usize, effect: &Effect, body: &[Stmt]) -> Vec<Step> {
+        let mut cx = FnCx::root(m, effect.clone());
         // Statements between `provide`s run as one body; nothing flows between steps but
         // consts, which are already folded
         let mut steps = vec![Step::Run(Vec::new())];
@@ -385,8 +403,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let clean = self.diags.len() == mark && !self.hit_poison.replace(poison);
-        clean.then_some(steps)
+        steps
     }
 
     // Runs the checked steps in order, but for a `provide` that `cached` has; the built `Type`

@@ -25,20 +25,20 @@
               :
               text))))
       (fn "command"
-        (params (param "word#46" text))
+        (params (param "word#49" text))
         text
         pure
         (examples
           (example "go" function
-            (inputs (input "word#46" (text "go" : text)))
+            (inputs (input "word#49" (text "go" : text)))
             (value (text "moving" : text)))
           (example "unknown" function
-            (inputs (input "word#46" (text "jump" : text)))
+            (inputs (input "word#49" (text "jump" : text)))
             (value (text "unknown jump" : text))))
         (statements
           (return
             (match
-              (local "word#46" : text)
+              (local "word#49" : text)
               (arms
                 (arm (lit-text "go") (expr (text "moving" : text)))
                 (arm (lit-text "stop") (expr (text "halted" : text)))
@@ -46,7 +46,7 @@
                   (expr
                     (concat
                       (text "unknown " : text)
-                      (local "word#46" : text)
+                      (local "word#49" : text)
                       :
                       text))))
               :
@@ -86,9 +86,9 @@
               (text "" : text)
               :
               (list text)))
-          (for-list "word#50"
+          (for-list "word#53"
             (local "words" : (list text))
             (statements
               (expr
-                (log (call "command" (local "word#50" : text) : text) : nothing))))
+                (log (call "command" (local "word#53" : text) : text) : nothing))))
           (return (nothing : nothing)))))))

@@ -11,6 +11,7 @@ use super::{Diagnostic, Error};
 use crate::ast::{Module, Span};
 use crate::lex::Location;
 use crate::parse::{self, parse_source};
+use crate::pg;
 use crate::provider::{self, FsFail};
 
 /// Flags shared by `check`, `expand`, `pack`, and `build`.
@@ -77,6 +78,14 @@ impl Loaded {
     pub fn fs_read(&self, path: &str) -> Result<String, FsFail> {
         self.set_live();
         provider::fs_read(&self.root, path)
+    }
+
+    /// `catalog.columns(table)` of the database at `[db] url`: the columns or the
+    /// `DbUnavailable` reason, or `None` when no URL is set.
+    pub fn catalog_columns(&self, table: &str) -> Option<Result<pg::Columns, String>> {
+        self.set_live();
+        let url = read_toml(&self.toml).1?;
+        Some(pg::columns(&url, table))
     }
 
     /// Everything a check that is not [`Loaded::live`] depends on, including each module's
@@ -160,15 +169,38 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
 /// Checks `lingua.toml`: `version = "lingua1"`, `[db] url`, and `[net] allow_non_public`.
 /// Anything else is `L050`.
 pub fn check_toml(text: &str) -> Vec<Diagnostic> {
+    read_toml(text).0
+}
+
+// What of the `lingua.toml` line `raw` a diagnostic may show. A value in `[db]`, or a URL
+// anywhere, may hold a password, so it is cut.
+fn redacted(section: &str, raw: &str) -> String {
+    let secret = section == "db" && !raw.trim_start().starts_with('[');
+    if !secret && !raw.contains("://") {
+        return raw.to_owned();
+    }
+    match raw.split_once('=') {
+        Some((key, _)) if !key.contains("://") => format!("{key}= ..."),
+        _ => "...".to_owned(),
+    }
+}
+
+// The diagnostics of [`check_toml`], and `[db] url`
+fn read_toml(text: &str) -> (Vec<Diagnostic>, Option<String>) {
     let mut diagnostics = Vec::new();
+    let mut db_url = None;
     let mut section = String::new();
     let mut seen: Vec<String> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
+        let shown = redacted(&section, raw);
         let bad = |summary: String| {
-            Diagnostic::new("L050", summary, "lingua.toml")
-                .at(text, whole_line(i + 1, raw))
-                .help("legal alternatives: version, [db] url, [net] allow_non_public")
+            Diagnostic {
+                span: Some(whole_line(i + 1, &shown)),
+                line: shown.clone(),
+                ..Diagnostic::new("L050", summary, "lingua.toml")
+            }
+            .help("legal alternatives: version, [db] url, [net] allow_non_public")
         };
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -180,7 +212,7 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
             }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((key, value)) = line.split_once('=').filter(|(k, _)| !k.contains("://")) else {
             diagnostics.push(bad("expected `key = value`".to_owned()));
             continue;
         };
@@ -211,17 +243,18 @@ pub fn check_toml(text: &str) -> Vec<Diagnostic> {
                 }
                 None => diagnostics.push(bad("`version` must be the string \"lingua1\"".into())),
             },
-            "db.url" if string.is_none() => {
-                diagnostics.push(bad("`[db] url` must be a string".into()));
-            }
+            "db.url" => match string {
+                Some(url) => db_url = Some(url.to_owned()),
+                None => diagnostics.push(bad("`[db] url` must be a string".into())),
+            },
             "net.allow_non_public" if value != "true" && value != "false" => {
                 diagnostics.push(bad("`[net] allow_non_public` must be true or false".into()));
             }
-            "db.url" | "net.allow_non_public" => {}
+            "net.allow_non_public" => {}
             _ => diagnostics.push(bad(format!("`{full}` is not a lingua.toml key"))),
         }
     }
-    diagnostics
+    (diagnostics, db_url)
 }
 
 /// The module key of `build.lf`, the compile program at the source root. It is not a module.
@@ -555,9 +588,10 @@ pub(super) fn load_compile_program(
     } = loader;
     sources.sort_by_key(|s| order.iter().position(|k| *k == s.key));
     Ok(Some(Loaded {
-        root,
         cache: options.cache,
-        toml: String::new(),
+        // Its diagnostics are the modules' to report; `catalog.columns` still reads `[db] url`
+        toml: std::fs::read_to_string(root.join("lingua.toml")).unwrap_or_default(),
+        root,
         sources,
         requested: vec![COMPILE_PROGRAM.to_owned()],
         diagnostics,

@@ -12,6 +12,7 @@ pub mod fmt;
 pub mod json;
 pub mod lex;
 pub mod parse;
+pub mod pg;
 pub mod playground;
 pub mod provider;
 pub mod report;

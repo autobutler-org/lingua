@@ -1467,13 +1467,16 @@ impl Checker<'_> {
                 );
                 Some(tx(ty, *span, TirKind::FsRead(bx(path))))
             }
-            Expr::CatalogColumns(span, ..) if cx.comptime && cx.effect == Effect::ReadsCatalog => {
-                self.not_yet(
-                    m,
-                    *span,
-                    "`catalog.columns` (lingua has no database client yet)",
+            Expr::CatalogColumns(span, table, ..)
+                if cx.comptime && cx.effect == Effect::ReadsCatalog =>
+            {
+                let table = self.check(cx, table, &Type::Text)?;
+                let columns = Type::List(Box::new(Type::Nominal(prelude::COLUMN)));
+                let ty = Type::Result(
+                    Box::new(columns),
+                    Box::new(Type::Nominal(prelude::DB_META_ERROR)),
                 );
-                None
+                Some(tx(ty, *span, TirKind::CatalogColumns(bx(table))))
             }
             Expr::FsRead(span, ..) | Expr::CatalogColumns(span, ..) => {
                 self.report(m, "L025", *span, "`fs.read` and `catalog.columns` need `reads fs` or `reads catalog`, which only a const, a generative type, or a package `comptime` block can declare".into());

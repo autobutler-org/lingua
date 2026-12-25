@@ -107,6 +107,8 @@ enum Stop {
     /// A call of a function this run was not given: unchecked, or skipped because its check
     /// had a diagnostic.
     Missing(SymbolId),
+    /// A provider effect in a run that has no source root to perform it in.
+    Skipped,
     Internal(String),
 }
 
@@ -130,7 +132,8 @@ pub(crate) type Functions<'a> = HashMap<SymbolId, (usize, &'a TirFn)>;
 
 struct Machine<'a> {
     symbols: &'a [Symbol],
-    /// The source root `fs.read` resolves against; `None` outside a comptime root.
+    /// Where a provider effect runs; `None` outside a comptime root, and when a root is only
+    /// checked.
     root: Option<&'a crate::check::Loaded>,
     files: Vec<File<'a>>,
     functions: Functions<'a>,
@@ -464,8 +467,9 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Value::Expr(Ast(Rc::new(body))))
             }
-            TirKind::CatalogColumns(_) => {
-                Err(internal("a comptime-only operation reached an example"))
+            TirKind::CatalogColumns(table) => {
+                let table = self.texts(table, env)?;
+                self.catalog_columns(e.span, &table)
             }
         }
     }
@@ -501,9 +505,7 @@ impl<'a> Machine<'a> {
 
     // `fs.read(path)` as the prelude's `Result<Text, FsError>`
     fn fs_read(&mut self, span: Span, path: &str) -> Eval<Value> {
-        let root = self
-            .root
-            .ok_or_else(|| internal("`fs.read` outside a comptime root"))?;
+        let root = self.root.ok_or(Stop::Skipped)?;
         let error = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;
@@ -521,6 +523,31 @@ impl<'a> Machine<'a> {
         };
         let path = self.text(span, path.to_owned())?;
         let error = self.variant(span, error, Some(path))?;
+        self.variant(span, prelude::ERR, Some(error))
+    }
+
+    // `catalog.columns(table)` as the prelude's `Result<List<Column>, DbMetaError>`
+    fn catalog_columns(&mut self, span: Span, table: &str) -> Eval<Value> {
+        let root = self.root.ok_or(Stop::Skipped)?;
+        let error = match root.catalog_columns(table) {
+            Some(Ok(columns)) => {
+                let columns = columns
+                    .into_iter()
+                    .map(|(name, sql_type)| {
+                        let fields = [self.text(span, name)?, self.text(span, sql_type)?];
+                        self.alloc(span, 16)?;
+                        Ok(Value::Record(prelude::COLUMN, Rc::new(fields)))
+                    })
+                    .collect::<Eval<Vec<_>>>()?;
+                let columns = self.list(span, columns)?;
+                return self.variant(span, prelude::OK, Some(columns));
+            }
+            Some(Err(reason)) => {
+                let reason = self.text(span, reason)?;
+                self.variant(span, prelude::DB_UNAVAILABLE, Some(reason))?
+            }
+            None => self.variant(span, prelude::NOT_CONFIGURED, None)?,
+        };
         self.variant(span, prelude::ERR, Some(error))
     }
 
@@ -1304,7 +1331,7 @@ impl Machine<'_> {
                 at,
                 "the splice is not a node the grammar can parse: an `unquote` in expression position holds a statement".into(),
             ),
-            Stop::Exception { .. } | Stop::Return(_) | Stop::Missing(_) => self.diagnostic(
+            Stop::Exception { .. } | Stop::Return(_) | Stop::Missing(_) | Stop::Skipped => self.diagnostic(
                 crate::check::NOT_YET,
                 arrow,
                 format!("internal error: example \"{label}\" stopped unexpectedly; this is a bug in lingua"),
@@ -1357,6 +1384,8 @@ pub(crate) fn run_examples(
 pub(crate) enum Unfolded {
     /// It called a function it was not given; check that one and fold again.
     Missing(SymbolId),
+    /// It reached a provider effect, and `fold` was given nowhere to run one.
+    Skipped,
     Failed(Box<Diagnostic>),
 }
 
@@ -1370,22 +1399,22 @@ pub(crate) enum Root<'t> {
 
 /// Evaluates the comptime root `root` in module `m` with fuel `100_000`: a `const` initializer,
 /// a bound, a `comptime` expression, or a provider body, which `what` names for `L058`.
-/// `fs.read` resolves against the source root of `loaded`. Call it from [`on_big_stack`].
+/// Provider effects run in the source root of `loaded`. Call it from [`on_big_stack`].
 ///
 /// # Errors
-/// A missing function, or the root's fault (`L040`, `L042`, `L076`, `L046`), exception
-/// (`L058`), or limit (`L047`).
+/// A missing function, an effect when `loaded` is `None`, or the root's fault (`L040`,
+/// `L042`, `L076`, `L046`), exception (`L058`), or limit (`L047`).
 pub(crate) fn fold(
     symbols: &[Symbol],
     files: Vec<File<'_>>,
     functions: Functions<'_>,
-    loaded: &crate::check::Loaded,
+    loaded: Option<&crate::check::Loaded>,
     m: usize,
     root: Root<'_>,
     what: &str,
 ) -> Result<Value, Unfolded> {
     let mut machine = Machine::with(symbols, files, functions);
-    machine.root = Some(loaded);
+    machine.root = loaded;
     machine.reset(m, FUEL);
     let (ran, span) = match root {
         Root::Expr(e) => (machine.eval(e, &mut Env::new()), e.span),
@@ -1401,6 +1430,7 @@ pub(crate) fn fold(
     match ran {
         Ok(v) => Ok(v),
         Err(Stop::Missing(id)) => Err(Unfolded::Missing(id)),
+        Err(Stop::Skipped) => Err(Unfolded::Skipped),
         Err(stop) => Err(Unfolded::Failed(Box::new(machine.comptime_failed(
             what,
             machine.at(span),
