@@ -19,7 +19,11 @@ commands:
                       rewrite modules in canonical layout; --check lists files that would change
   expand [PATH ...]   print each module after comptime as source: consts and `comptime`
                       folded to literals, generated types and macro splices in place
-  pack FILE           print FILE for a prompt, its imports' declarations and signatures first
+  pack FILE           print FILE for a prompt, its imports' declarations and signatures first,
+                      then the types they name from other modules
+  pack --fn NAME [--callers] FILE
+                      pack only what NAME uses, then NAME's source; --callers adds each call
+                      of NAME in the source root's modules that import it
   build [PATH ...]    check, then build a linux/amd64 executable at ./lingua-out
   tir PATH            print the typed IR of PATH as an S-expression
   lir PATH            print the LIR that `build` lowers PATH to
@@ -113,18 +117,37 @@ fn main() -> ExitCode {
                 Err(err) => build_error(err.into()),
             },
         ),
-        ["pack", rest @ ..] => with_flags(
-            "pack",
-            rest,
-            false,
-            |paths, options, _profiles, _link| match check::pack(&paths, &options) {
-                Ok((out, clean)) => match std::io::Write::write_all(&mut std::io::stdout(), &out) {
-                    Ok(()) if clean => ExitCode::SUCCESS,
-                    _ => ExitCode::FAILURE,
-                },
-                Err(err) => build_error(err.into()),
-            },
-        ),
+        ["pack", rest @ ..] => {
+            // `--fn NAME` and `--callers` are pack's own; the rest are the shared flags
+            let focus = rest
+                .iter()
+                .position(|a| *a == "--fn")
+                .map(|i| rest.get(i + 1).copied());
+            let callers = rest.contains(&"--callers");
+            let rest: Vec<&str> = rest
+                .iter()
+                .enumerate()
+                .filter(|&(i, a)| {
+                    *a != "--fn" && *a != "--callers" && !(i > 0 && rest[i - 1] == "--fn")
+                })
+                .map(|(_, a)| *a)
+                .collect();
+            let focus = match focus {
+                Some(Some(name)) if !name.starts_with('-') => Some(name),
+                Some(_) => {
+                    return usage_error(
+                        "--fn needs a declaration name, e.g. `lingua pack --fn order_total order.lf`",
+                    );
+                }
+                None if callers => {
+                    return usage_error(
+                        "--callers needs --fn NAME, e.g. `lingua pack --fn order_total --callers order.lf`",
+                    );
+                }
+                None => None,
+            };
+            pack(&rest, focus, callers)
+        }
         ["build", rest @ ..] => {
             with_flags("build", rest, true, |paths, options, profiles, link| {
                 build_paths(&paths, &options, &profiles, link)
@@ -139,6 +162,21 @@ fn main() -> ExitCode {
         [] => usage_error("no command given"),
         [command, ..] => usage_error(&format!("unknown command `{command}`")),
     }
+}
+
+fn pack(args: &[&str], focus: Option<&str>, callers: bool) -> ExitCode {
+    with_flags(
+        "pack",
+        args,
+        false,
+        |paths, options, _profiles, _link| match check::pack(&paths, &options, focus, callers) {
+            Ok((out, clean)) => match std::io::Write::write_all(&mut std::io::stdout(), &out) {
+                Ok(()) if clean => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            },
+            Err(err) => build_error(err.into()),
+        },
+    )
 }
 
 fn usage_error(message: &str) -> ExitCode {

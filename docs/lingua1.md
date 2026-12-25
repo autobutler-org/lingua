@@ -1426,6 +1426,7 @@ Included for each imported name:
 - Types: the full type declaration (the declaration is the interface, including variants). A generative type is printed in its expanded form, the same text as `provided/<module>.lf`, under a line `# expanded`.
 - A constructor imported alone: the parent type declaration, expanded if the parent was generative.
 - A file-level `const`: the `const` line, its effect if it has one, and the folded value as a literal.
+- Each type that a printed declaration names (a parameter or return type, an alias target, a field, a payload, a `const`'s declared type) and that another module defines, when it is not printed already: its declaration under `# from "<module>"` and `# defined in <path>`, repeated to a fixed point. A type is printed once, so recursive types end. These follow the imports, grouped by module in the order first reached and in definition order within a module. A prelude type and the file's own types are not printed.
 
 Not included: bodies of imported functions, comments from the imported file, transitive imports' source. `order.lf` importing `percent` does not pull `percent`'s examples into the prompt. The model sees the signature once, in the header, and the call site in the unchanged source.
 
@@ -1453,6 +1454,8 @@ end type Rounding
 import Cents, percent, half_up from "money"
 ...
 ```
+
+`lingua pack --fn NAME FILE` focuses on one top-level declaration of the file. The header has only the imported names that `NAME`'s declaration (signature and body) mentions, and the types they name, and the source after the marker line `# --- source of NAME (unchanged) ---` is `NAME`'s declaration, its lines byte for byte. A `NAME` the file does not declare is a usage error (exit 2) that lists the file's declarations. With `--callers`, the header ends with a `# callers` section: one `# <file>:<line>: <line text>` per line that calls `NAME` in a module directly in the source root that imports `NAME` from the file's module, in path then line order, or `# (none)`. `--callers` without `--fn` is a usage error.
 
 The header is comment-shaped so a human can read it. It is not Lingua syntax and must not be written back into the file. `lingua check` on a file that contains the header is not a supported mode.
 

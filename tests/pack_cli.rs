@@ -288,3 +288,249 @@ fn pack_usage_is_self_guiding() {
         )
     );
 }
+
+// Three modules: `a` defines types (one pair mutually recursive), `b` uses them in its own
+// declarations, and the packed file imports only `b`'s names
+fn three_modules() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a.lf",
+            "type Meters = Int at least 0
+
+type Tree
+  Leaf
+  Node(Forest)
+end type Tree
+
+type Forest
+  trees: List<Tree>
+end type Forest
+"
+            .to_owned(),
+        ),
+        (
+            "b.lf",
+            "import Meters, Tree from \"a\"
+
+type Route
+  start: Meters
+  stop: Meters
+end type Route
+
+fn walk(route: Route, tree: Tree) -> Meters
+  pure
+  example \"the stop\"
+    route: Route(start: 1, stop: 5)
+    tree: Leaf
+    -> 5
+  end
+
+  return route.stop
+end fn walk
+
+const cap: Meters = 4 * 32
+"
+            .to_owned(),
+        ),
+        (
+            "c.lf",
+            "import walk, cap from \"b\"
+
+fn go(n: Int) -> Int
+  pure
+  example \"one\"
+    n: 1
+    -> 1
+  end
+
+  return n
+end fn go
+"
+            .to_owned(),
+        ),
+        (
+            "d.lf",
+            "import walk from \"b\"
+
+fn twice(route: Int) -> Int
+  pure
+  example \"zero\"
+    route: 0
+    -> 0
+  end
+
+  let a = walk(route, route)
+  return a + walk(route, route)
+end fn twice
+"
+            .to_owned(),
+        ),
+    ]
+}
+
+#[test]
+fn types_in_imported_signatures_pack_transitively_with_folded_consts() {
+    let files = three_modules();
+    let dir = workdir("transitive", &files);
+    let before = std::fs::read(dir.join("c.lf")).unwrap();
+    let output = lingua(&dir, &["pack", "c.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    let out = stdout(&output);
+    // Each type once (the recursive pair does not loop), grouped by module in the order
+    // they are first reached, definition order within a module
+    assert_eq!(
+        header(&out),
+        format!(
+            "# lingua pack c.lf
+# module c
+# language: lingua1
+
+# import walk from \"b\"
+# defined in b.lf
+# walk(route: Route, tree: Tree) -> Meters
+#   pure
+
+# import cap from \"b\"
+# defined in b.lf
+const cap: Meters = 128
+
+# from \"b\"
+# defined in b.lf
+type Route
+  start: Meters
+  stop: Meters
+end type Route
+
+# from \"a\"
+# defined in a.lf
+type Meters = Int at least 0
+
+# from \"a\"
+# defined in a.lf
+type Tree
+  Leaf
+  Node(Forest)
+end type Tree
+
+# from \"a\"
+# defined in a.lf
+type Forest
+  trees: List<Tree>
+end type Forest
+
+{SOURCE_LINE}"
+        )
+    );
+    assert!(out.ends_with(&files[2].1));
+    assert_eq!(std::fs::read(dir.join("c.lf")).unwrap(), before);
+}
+
+#[test]
+fn fn_focus_packs_only_what_the_declaration_uses() {
+    let dir = workdir("focus", &[corpus("money.lf"), corpus("order.lf")]);
+    let before = std::fs::read(dir.join("order.lf")).unwrap();
+    let output = lingua(&dir, &["pack", "--fn", "line_subtotal", "order.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "# lingua pack order.lf
+# module order
+# language: lingua1
+
+# import Cents from \"money\"
+# defined in money.lf
+type Cents = Int at least 0
+
+# --- source of line_subtotal (unchanged) ---
+fn line_subtotal(line: Line) -> Cents
+  pure
+  example \"two cups\"
+    line: Line(\"cup\", 500, 2)
+    -> 1000
+  end
+
+  return line.price * line.quantity
+end fn line_subtotal
+"
+    );
+    assert_eq!(std::fs::read(dir.join("order.lf")).unwrap(), before);
+}
+
+#[test]
+fn callers_lists_each_call_site_in_importing_modules() {
+    let dir = workdir("callers", &three_modules());
+    let output = lingua(&dir, &["pack", "--fn", "walk", "--callers", "b.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    // `walk`'s imports and their closure, then the call sites; `c` imports `walk` but never
+    // calls it
+    assert_eq!(
+        header(&out.replace("# --- source of walk (unchanged) ---\n", SOURCE_LINE)),
+        format!(
+            "# lingua pack b.lf
+# module b
+# language: lingua1
+
+# import Meters from \"a\"
+# defined in a.lf
+type Meters = Int at least 0
+
+# import Tree from \"a\"
+# defined in a.lf
+type Tree
+  Leaf
+  Node(Forest)
+end type Tree
+
+# from \"a\"
+# defined in a.lf
+type Forest
+  trees: List<Tree>
+end type Forest
+
+# callers
+# d.lf:10: let a = walk(route, route)
+# d.lf:11: return a + walk(route, route)
+
+{SOURCE_LINE}"
+        )
+    );
+    assert!(out.ends_with("  return route.stop\nend fn walk\n"), "{out}");
+
+    // No importer: the section says so
+    let output = lingua(&dir, &["pack", "--fn", "go", "--callers", "c.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("# callers\n# (none)\n\n"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn fn_and_callers_usage_errors_exit_2() {
+    let dir = workdir("focus_usage", &three_modules());
+    for (args, message) in [
+        (
+            &["pack", "--fn", "nope", "b.lf"][..],
+            "error: `nope` is not a declaration in b.lf; pick one of Route, walk, cap, or drop --fn to pack the whole file\n",
+        ),
+        (
+            &["pack", "--callers", "b.lf"],
+            "error: --callers needs --fn NAME, e.g. `lingua pack --fn order_total --callers order.lf`\n",
+        ),
+        (
+            &["pack", "b.lf", "--fn"],
+            "error: --fn needs a declaration name, e.g. `lingua pack --fn order_total order.lf`\n",
+        ),
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).starts_with(message),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+}
