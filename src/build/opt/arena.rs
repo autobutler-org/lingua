@@ -84,20 +84,13 @@ fn watermark(function: &mut LirFn) {
     let epilogue = BlockId::try_from(function.blocks.len()).unwrap_or(BlockId::MAX);
     let (reset, done) = (epilogue + 1, epilogue + 2);
     for block in &mut function.blocks[1..] {
-        match &mut block.term {
-            Term::Jump(to) => *to += 1,
-            Term::Branch(_, then, otherwise) => {
-                *then += 1;
-                *otherwise += 1;
-            }
-            Term::Ret(value) => {
-                // `None` only closes dead blocks: every live return has a value
-                if let Some(value) = value {
-                    block.insts.push(Inst::Move(result, *value));
-                }
-                block.term = Term::Jump(epilogue);
-            }
-            Term::Raise(_) | Term::TailCall(_) => {}
+        for target in block.term.targets_mut() {
+            *target += 1;
+        }
+        if let Term::Ret(value) = block.term {
+            // `None` only closes dead blocks: every live return has a value
+            block.insts.extend(value.map(|v| Inst::Move(result, v)));
+            block.term = Term::Jump(epilogue);
         }
     }
     function.blocks.extend([

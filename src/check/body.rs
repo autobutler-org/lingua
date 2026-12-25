@@ -5,6 +5,7 @@
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::query::Refers;
 use super::types::{self, comptime_only, contains};
+use crate::ast::print::op_text;
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
     Pattern, Span, Stmt, TextPart, TypeExpr,
@@ -105,6 +106,13 @@ pub(super) fn literal_int(e: &Expr) -> Option<i64> {
         },
         _ => None,
     }
+}
+
+fn is_arithmetic(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+    )
 }
 
 // Flexible literals wait in arm joins and adopt across `==`
@@ -2465,6 +2473,47 @@ impl Checker<'_> {
         }
     }
 
+    // `+ - * / %` of an operand already checked and `b`
+    fn arithmetic(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        op: BinOp,
+        x: Option<TirExpr>,
+        b: &Expr,
+    ) -> Option<TirExpr> {
+        let m = cx.m;
+        let y = self.synth(cx, b);
+        let (x, y) = (x?, y?);
+        let (Some(rx), Some(ry)) = (self.expr_range(&x), self.expr_range(&y)) else {
+            let summary = format!(
+                "`{}` needs integer operands, not `{}` and `{}`",
+                op_text(op),
+                self.show(&x.ty),
+                self.show(&y.ty)
+            );
+            self.report(m, "L034", span, summary);
+            return None;
+        };
+        if matches!(op, BinOp::Div | BinOp::Rem) && literal_int(b) == Some(0) {
+            self.report(m, "L076", b.span(), "division by zero".into());
+            return None;
+        }
+        let ty = if op == BinOp::Sub {
+            Type::Int
+        } else {
+            types::arith(op, rx, ry)
+        };
+        let kind = match op {
+            BinOp::Add => TirKind::Add(bx(x), bx(y)),
+            BinOp::Sub => TirKind::Sub(bx(x), bx(y)),
+            BinOp::Mul => TirKind::Mul(bx(x), bx(y)),
+            BinOp::Div => TirKind::Div(bx(x), bx(y)),
+            _ => TirKind::Rem(bx(x), bx(y)),
+        };
+        Some(tx(ty, span, kind))
+    }
+
     #[allow(clippy::many_single_char_names)]
     fn binary(
         &mut self,
@@ -2475,49 +2524,21 @@ impl Checker<'_> {
         b: &Expr,
     ) -> Option<TirExpr> {
         let m = cx.m;
-        let sym = match op {
-            BinOp::Add => "+",
-            BinOp::Sub => "-",
-            BinOp::Mul => "*",
-            BinOp::Div => "/",
-            BinOp::Rem => "%",
-            BinOp::Eq => "==",
-            BinOp::Ne => "!=",
-            BinOp::Lt => "<",
-            BinOp::Gt => ">",
-            BinOp::Le => "<=",
-            BinOp::Ge => ">=",
-        };
-        if let BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem = op {
-            let x = self.synth(cx, a);
-            let y = self.synth(cx, b);
-            let (x, y) = (x?, y?);
-            let (Some(rx), Some(ry)) = (self.expr_range(&x), self.expr_range(&y)) else {
-                let summary = format!(
-                    "`{sym}` needs integer operands, not `{}` and `{}`",
-                    self.show(&x.ty),
-                    self.show(&y.ty)
-                );
-                self.report(m, "L034", span, summary);
-                return None;
-            };
-            if matches!(op, BinOp::Div | BinOp::Rem) && literal_int(b) == Some(0) {
-                self.report(m, "L076", b.span(), "division by zero".into());
-                return None;
+        let sym = op_text(op);
+        if is_arithmetic(op) {
+            // `a + b + c` nests on the left, as deep as it is long, so walk it in a loop
+            let mut chain = vec![(span, op, b)];
+            let mut first = a;
+            while let Expr::Binary(span, op, a, b) = first
+                && is_arithmetic(*op)
+            {
+                chain.push((*span, *op, b));
+                first = a;
             }
-            let ty = if op == BinOp::Sub {
-                Type::Int
-            } else {
-                types::arith(op, rx, ry)
-            };
-            let kind = match op {
-                BinOp::Add => TirKind::Add(bx(x), bx(y)),
-                BinOp::Sub => TirKind::Sub(bx(x), bx(y)),
-                BinOp::Mul => TirKind::Mul(bx(x), bx(y)),
-                BinOp::Div => TirKind::Div(bx(x), bx(y)),
-                _ => TirKind::Rem(bx(x), bx(y)),
-            };
-            return Some(tx(ty, span, kind));
+            let first = self.synth(cx, first);
+            return chain.into_iter().rev().fold(first, |x, (span, op, b)| {
+                self.arithmetic(cx, span, op, x, b)
+            });
         }
         let (x, y) = self.operands(cx, a, b)?;
         let s = &self.symbols;

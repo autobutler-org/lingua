@@ -86,11 +86,12 @@ fn a_call_that_maps_a_chunk_does_not_reset() {
 
 #[test]
 fn only_scalar_functions_that_allocate_and_return_are_rewritten() {
-    let (debug, release) = (lowered(Profile::Debug), lowered(Profile::Release));
+    let (debug, mut after) = (lowered(Profile::Debug), lowered(Profile::Debug));
+    super::run(&mut after);
     let rewritten: Vec<&str> = debug
         .functions
         .iter()
-        .zip(&release.functions)
+        .zip(&after.functions)
         .filter(|(before, after)| before != after)
         .map(|(before, _)| before.name.as_str())
         .collect();
@@ -105,7 +106,30 @@ fn only_scalar_functions_that_allocate_and_return_are_rewritten() {
             "arena.main"
         ]
     );
-    assert_eq!(debug.entry, release.entry);
+    assert_eq!(debug.entry, after.entry);
+}
+
+// A scalar function that is inlined into a loop of a function returning a heap value, which has
+// no watermark of its own, still resets on every iteration
+#[test]
+fn an_inlined_function_keeps_its_reset() {
+    let release = lowered(Profile::Release);
+    let find = |name: &str| release.functions.iter().find(|f| f.name == name).unwrap();
+    let text = dump(&[find("arena.priced").clone()], &[]);
+    assert!(!text.contains("arena.same("), "{text}");
+    assert!(text.contains("rt.heap_ptr"), "{text}");
+    let used = |n| {
+        let mut used = 0;
+        with_machine(&release, |m| {
+            m.call("arena.priced", &[n]).unwrap();
+            let start = heap_ptr(m);
+            m.call("arena.priced", &[n]).unwrap();
+            used = heap_ptr(m) - start;
+        });
+        used
+    };
+    // Both sums have as many digits
+    assert_eq!(used(100), used(140));
 }
 
 // A program of one function `m.f(n)` built by `body`, after the pass

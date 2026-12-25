@@ -110,6 +110,23 @@ pub enum Inst {
     Call(Option<VReg>, SymName, Vec<VReg>),
 }
 
+impl Inst {
+    /// The register it defines, then the ones it reads, as places to rewrite.
+    pub fn operands_mut(&mut self) -> (Option<&mut VReg>, Vec<&mut VReg>) {
+        match self {
+            Inst::Const(d, _) | Inst::Addr(d, _) => (Some(d), vec![]),
+            Inst::Move(d, a) | Inst::Load(d, a, _) | Inst::Load8(d, a, _) | Inst::Neg(d, a, _) => {
+                (Some(d), vec![a])
+            }
+            Inst::Store(a, _, b) | Inst::Store8(a, _, b) => (None, vec![a, b]),
+            Inst::Bin(_, d, a, b) | Inst::Chk(_, d, a, b, _) | Inst::Cmp(_, d, a, b) => {
+                (Some(d), vec![a, b])
+            }
+            Inst::Call(d, _, args) => (d.as_mut(), args.iter_mut().collect()),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub enum BinOp {
     Add,
@@ -150,12 +167,30 @@ pub enum Term {
     /// To `then` when `a != 0`.
     Branch(VReg, BlockId, BlockId),
     Ret(Option<VReg>),
-    /// Never returns.
-    Raise(SiteId),
+    /// Stops with report `index` of the site ([`site_symbol`]). Never returns.
+    Raise(SiteId, usize),
     /// Tears down this frame and jumps to the callee's entry, prologue included. The
     /// parameters already hold its arguments, and both share one incoming area and result
     /// slot, so the callee returns straight to this function's caller.
     TailCall(SymName),
+}
+
+impl Term {
+    /// The register it reads. A `TailCall` also reads every parameter.
+    pub fn operand_mut(&mut self) -> Option<&mut VReg> {
+        match self {
+            Term::Branch(v, _, _) | Term::Ret(Some(v)) => Some(v),
+            Term::Jump(_) | Term::Ret(None) | Term::Raise(..) | Term::TailCall(_) => None,
+        }
+    }
+
+    pub fn targets_mut(&mut self) -> Vec<&mut BlockId> {
+        match self {
+            Term::Jump(to) => vec![to],
+            Term::Branch(_, then, otherwise) => vec![then, otherwise],
+            Term::Ret(_) | Term::Raise(..) | Term::TailCall(_) => vec![],
+        }
+    }
 }
 
 /// A Text block: `+0 len: i64`, `+8 bytes`, zero-padded to a multiple of 8.
@@ -324,7 +359,7 @@ impl FnBuilder {
     }
 
     pub fn raise(&mut self, site: SiteId) {
-        self.terminate(Term::Raise(site));
+        self.terminate(Term::Raise(site, 0));
     }
 
     pub fn tail_call(&mut self, f: &str) {
@@ -473,7 +508,7 @@ fn dump_fn(out: &mut String, function: &LirFn) {
             }
             Term::Ret(Some(v)) => writeln!(out, "  ret v{v}"),
             Term::Ret(None) => writeln!(out, "  ret"),
-            Term::Raise(site) => writeln!(out, "  raise site.{site}"),
+            Term::Raise(site, index) => writeln!(out, "  raise {}", site_symbol(*site, *index)),
             Term::TailCall(f) => writeln!(out, "  tailcall {f}"),
         };
     }
@@ -584,7 +619,7 @@ b3:
                 },
                 Block {
                     insts: vec![],
-                    term: Term::Raise(2),
+                    term: Term::Raise(1, 1),
                 },
                 Block {
                     insts: vec![],
@@ -636,7 +671,7 @@ b0:
 b1:
   jump b2
 b2:
-  raise site.2
+  raise site.1.1
 b3:
   tailcall m.g
 

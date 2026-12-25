@@ -90,6 +90,22 @@ fn pair(n: Int) -> Pair
   return Pair(left: label(n), right: label(n + 1))
 end fn pair
 
+fn priced(n: Int) -> Text
+  pure
+  example "three"
+    n: 3
+    -> "3"
+  end
+
+  var total: Int = 0
+  for i in 0 until n
+    if same(a: "Ab", b: "aB")
+      set total += price(i)
+    end
+  end
+  return "{total}"
+end fn priced
+
 fn main() -> Nothing
   pure
 
@@ -103,6 +119,7 @@ fn main() -> Nothing
     report(total)
   end
   let after = label(99)
+  log(priced(100))
   log("{kept.left} {kept.right} {after}")
   for name in names
     log(name)

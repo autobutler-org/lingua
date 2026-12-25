@@ -43,7 +43,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`. Any host builds
 - Re-running examples as native code. `lingua1.md` already excludes this.
 - A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
 - Lazy binding and PLT stubs. Every import is bound at load.
-- Register allocation, SSA, or inlining. Constant folding already happened at comptime.
+- Register allocation or SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)); `debug` runs none.
 - Debug info. No DWARF and no symbol table in v1. Both are later work.
 - Windows, `darwin/amd64`, 32-bit targets.
 - A garbage collector or any freeing of memory.
@@ -159,7 +159,7 @@ Term =
   | Jump(BlockId)
   | Branch(a, then: BlockId, else: BlockId)        (* a != 0 *)
   | Ret(Option<a>)
-  | Raise(SiteId)                                  (* exception or fault; never returns *)
+  | Raise(SiteId, index)                           (* report `index` of the site; never returns *)
   | TailCall(SymName)                              (* tear down this frame, enter the callee *)
 ```
 
@@ -798,7 +798,14 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
-`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. Its one pass is the watermark reset (see [Memory](#memory)). Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. It repeats these passes until nothing changes, up to three times, and runs the watermark reset (`arena.rs`, see [Memory](#memory)) once before inlining, so an inlined function keeps its own reset. `lingua lir --profile release` is their dump:
+
+- `cfg.rs` turns a branch with one target into a jump, threads jumps through empty blocks, merges a block into its only predecessor, and drops unreachable blocks.
+- `constprop.rs` propagates copies and constants, reuses constants defined earlier in the block or in the entry block, folds constant operations and branches, and simplifies `x + 0`, `x - 0`, `x * 1`, `x * 0`, and `x / 1`. A constant `Chk` or `Neg` that must fault becomes a `Raise` of the same report.
+- `dce.rs` defines a result directly in the register it is only moved to, drops pure instructions whose result is never used and renumbers the registers left. `Chk` and `Neg` stay, since they may fault.
+- `inline.rs` copies a function of at most 25 instructions and 4 blocks into its callers, unless it is recursive or ends in a `TailCall`. Of the runtime, only `rt.ok` and `rt.err` are inlined. Inlined checks keep their sites.
+
+Frames change size, so the depth at which recursion faults `L077` differs between the profiles. The optimizer's differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 
@@ -815,7 +822,7 @@ A check that ran a provider or `fs.read` is not kept, because its result depends
 
 **LIR interpreter.** A small evaluator for LIR in test code runs runtime routines on every host without a native build. It is about as large as the routine set it tests and is not part of the shipped binary. `ponytail:` test-only LIR evaluator; drop it if end-to-end tests come to cover every routine on every CI target.
 
-**Parity.** A function example cannot expect a fault, and a failing example stops the build, so parity is not checked through examples. Instead `src/eval/tests.rs` runs each `tests/e2e` fixture's `main` on the example interpreter (with fuel raised so full programs finish) and compares its logs and its report with the fixture's expected stderr. The end-to-end test checks the binary's stderr against the same file. Both reports come from the shared renderer in `src/report.rs`. The cases the interpreter skips are native-only: `L077` and tail calls 100000000 deep. Fixtures cover `assert`, `fail`, `or fail`, `L040` on `+`, `*`, `-`, unary `-`, `/`, and `%`, `L076`, `L046`, and `L077`. The smoke program `main.lf` from `lingua1.md` is a fixture.
+**Parity.** A function example cannot expect a fault, and a failing example stops the build, so parity is not checked through examples. Instead `src/eval/tests.rs` runs each `tests/e2e` fixture's `main` on the example interpreter (with fuel raised so full programs finish) and compares its logs and its report with the fixture's expected stderr. The end-to-end test checks the binary's stderr against the same file. Both reports come from the shared renderer in `src/report.rs`. The interpreter skips `L077`, which is native-only, and runs the two tail-call fixtures 1000000 deep instead of 100000000. Fixtures cover `assert`, `fail`, `or fail`, `L040` on `+`, `*`, `-`, unary `-`, `/`, and `%`, `L076`, `L046`, and `L077`. The smoke program `main.lf` from `lingua1.md` is a fixture.
 
 **CI.** `linux/amd64` builds and runs end-to-end tests, static and `--dynamic`. `linux/arm64` runs them when an arm64 runner is available, and otherwise runs every layer except end to end. `darwin/arm64` end-to-end tests run on developer machines. Every target's dumps, encoder vectors, and container checks run on every CI host, because cross-building needs nothing from the target.
 
@@ -901,7 +908,7 @@ src/sha256.rs             SHA-256
 The link-mode wording in `lingua1.md` already matches this design: static by default on Linux, `--dynamic` links the system C library, darwin always links `libSystem`, and `L070` is retired. The changes below are still proposals and are not in force until `lingua1.md` is edited.
 
 1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
-2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per example and reports that as `L047`, the implementation-limit code.
+2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per run, not counting tail calls, and reports that as `L047`, the implementation-limit code.
 3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
 4. **`lingua lir FILE` and `lingua asm [--target OS/ARCH] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.
 5. **argv encoding.** A `Process.program` or `Process.args` entry that is not valid UTF-8 has each invalid sequence replaced with U+FFFD.

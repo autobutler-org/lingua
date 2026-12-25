@@ -616,13 +616,122 @@ LABEL L2
   LEAQ  site.14(SB), AX
   JMP   rt.fault(SB)
 
+TEXT arena.priced(SB)
+  LEAQ  -192(SP), R11
+  CMPQ  R11, rt.stack_limit(SB)
+  JCS   L7
+  PUSHQ BP
+  MOVQ  SP, BP
+  SUBQ  $176, SP
+  MOVQ  $0, AX
+  MOVQ  AX, -8(BP)
+  MOVQ  -8(BP), AX
+  MOVQ  AX, -16(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -24(BP)
+  MOVQ  16(BP), AX
+  MOVQ  AX, -32(BP)
+  MOVQ  -24(BP), AX
+  MOVQ  AX, -40(BP)
+  JMP   L1
+LABEL L1
+  MOVQ  -40(BP), AX
+  MOVQ  -32(BP), CX
+  CMPQ  AX, CX
+  SETLT AX
+  MOVBQZX AX, AX
+  MOVQ  AX, -48(BP)
+  MOVQ  -48(BP), AX
+  TESTQ AX, AX
+  JNE   L2
+  JMP   L3
+LABEL L2
+  MOVQ  -40(BP), AX
+  MOVQ  AX, -56(BP)
+  LEAQ  str.5(SB), AX
+  MOVQ  AX, -64(BP)
+  LEAQ  str.6(SB), AX
+  MOVQ  AX, -72(BP)
+  MOVQ  -64(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  -72(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  arena.same(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -80(BP)
+  MOVQ  -80(BP), AX
+  TESTQ AX, AX
+  JNE   L4
+  JMP   L5
+LABEL L3
+  MOVQ  -16(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.int_to_text(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -112(BP)
+  MOVQ  $16, AX
+  MOVQ  AX, -120(BP)
+  MOVQ  -120(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -128(BP)
+  MOVQ  $1, AX
+  MOVQ  AX, -136(BP)
+  MOVQ  -128(BP), AX
+  MOVQ  -136(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -128(BP), AX
+  MOVQ  -112(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -128(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -144(BP)
+  MOVQ  -144(BP), AX
+  MOVQ  AX, 24(BP)
+  MOVQ  BP, SP
+  POPQ  BP
+  RET
+LABEL L4
+  MOVQ  -56(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  arena.price(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -88(BP)
+  MOVQ  -16(BP), AX
+  MOVQ  -88(BP), CX
+  ADDQ  CX, AX
+  JOS   L8
+  MOVQ  AX, -96(BP)
+  MOVQ  -96(BP), AX
+  MOVQ  AX, -16(BP)
+  JMP   L6
+LABEL L5
+  JMP   L6
+LABEL L6
+  MOVQ  $1, AX
+  MOVQ  AX, -104(BP)
+  MOVQ  -40(BP), AX
+  MOVQ  -104(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -40(BP)
+  JMP   L1
+LABEL L7
+  LEAQ  site.15(SB), AX
+  JMP   rt.fault(SB)
+LABEL L8
+  LEAQ  site.16(SB), AX
+  JMP   rt.fault(SB)
+
 TEXT arena.main(SB)
-  LEAQ  -464(SP), R11
+  LEAQ  -496(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
   JCS   L10
   PUSHQ BP
   MOVQ  SP, BP
-  SUBQ  $448, SP
+  SUBQ  $480, SP
   MOVQ  $7, AX
   MOVQ  AX, -8(BP)
   MOVQ  -8(BP), AX
@@ -727,9 +836,9 @@ LABEL L2
   MOVQ  AX, -136(BP)
   JMP   L1
 LABEL L3
-  LEAQ  str.5(SB), AX
+  LEAQ  str.7(SB), AX
   MOVQ  AX, -208(BP)
-  LEAQ  str.6(SB), AX
+  LEAQ  str.8(SB), AX
   MOVQ  AX, -216(BP)
   MOVQ  -208(BP), AX
   MOVQ  AX, 0(SP)
@@ -761,114 +870,126 @@ LABEL L6
   MOVQ  AX, -248(BP)
   MOVQ  -248(BP), AX
   MOVQ  AX, -256(BP)
-  MOVQ  -24(BP), AX
-  MOVQ  0(AX), AX
+  MOVQ  $100, AX
   MOVQ  AX, -264(BP)
-  LEAQ  str.7(SB), AX
+  MOVQ  -264(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  arena.priced(SB)
+  MOVQ  8(SP), AX
   MOVQ  AX, -272(BP)
-  MOVQ  -24(BP), AX
-  MOVQ  8(AX), AX
-  MOVQ  AX, -280(BP)
-  LEAQ  str.7(SB), AX
-  MOVQ  AX, -288(BP)
-  MOVQ  $48, AX
-  MOVQ  AX, -296(BP)
-  MOVQ  -296(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  rt.alloc(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -304(BP)
-  MOVQ  $5, AX
-  MOVQ  AX, -312(BP)
-  MOVQ  -304(BP), AX
-  MOVQ  -312(BP), CX
-  MOVQ  CX, 0(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  -264(BP), CX
-  MOVQ  CX, 8(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  -272(BP), CX
-  MOVQ  CX, 16(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  -280(BP), CX
-  MOVQ  CX, 24(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  -288(BP), CX
-  MOVQ  CX, 32(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  -256(BP), CX
-  MOVQ  CX, 40(AX)
-  MOVQ  -304(BP), AX
-  MOVQ  AX, 0(SP)
-  CALL  rt.text_concat(SB)
-  MOVQ  8(SP), AX
-  MOVQ  AX, -320(BP)
-  MOVQ  -320(BP), AX
+  MOVQ  -272(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.log(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -328(BP)
-  MOVQ  -88(BP), AX
-  MOVQ  AX, -336(BP)
-  MOVQ  -336(BP), AX
+  MOVQ  AX, -280(BP)
+  MOVQ  -24(BP), AX
   MOVQ  0(AX), AX
+  MOVQ  AX, -288(BP)
+  LEAQ  str.9(SB), AX
+  MOVQ  AX, -296(BP)
+  MOVQ  -24(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -304(BP)
+  LEAQ  str.9(SB), AX
+  MOVQ  AX, -312(BP)
+  MOVQ  $48, AX
+  MOVQ  AX, -320(BP)
+  MOVQ  -320(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.alloc(SB)
+  MOVQ  8(SP), AX
+  MOVQ  AX, -328(BP)
+  MOVQ  $5, AX
+  MOVQ  AX, -336(BP)
+  MOVQ  -328(BP), AX
+  MOVQ  -336(BP), CX
+  MOVQ  CX, 0(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  -288(BP), CX
+  MOVQ  CX, 8(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  -296(BP), CX
+  MOVQ  CX, 16(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  -304(BP), CX
+  MOVQ  CX, 24(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  -312(BP), CX
+  MOVQ  CX, 32(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  -256(BP), CX
+  MOVQ  CX, 40(AX)
+  MOVQ  -328(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.text_concat(SB)
+  MOVQ  8(SP), AX
   MOVQ  AX, -344(BP)
-  MOVQ  $0, AX
+  MOVQ  -344(BP), AX
+  MOVQ  AX, 0(SP)
+  CALL  rt.log(SB)
+  MOVQ  8(SP), AX
   MOVQ  AX, -352(BP)
-  MOVQ  -352(BP), AX
+  MOVQ  -88(BP), AX
   MOVQ  AX, -360(BP)
+  MOVQ  -360(BP), AX
+  MOVQ  0(AX), AX
+  MOVQ  AX, -368(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -376(BP)
+  MOVQ  -376(BP), AX
+  MOVQ  AX, -384(BP)
   JMP   L7
 LABEL L7
-  MOVQ  -360(BP), AX
-  MOVQ  -344(BP), CX
+  MOVQ  -384(BP), AX
+  MOVQ  -368(BP), CX
   CMPQ  AX, CX
   SETLT AX
   MOVBQZX AX, AX
-  MOVQ  AX, -368(BP)
-  MOVQ  -368(BP), AX
+  MOVQ  AX, -392(BP)
+  MOVQ  -392(BP), AX
   TESTQ AX, AX
   JNE   L8
   JMP   L9
 LABEL L8
   MOVQ  $3, AX
-  MOVQ  AX, -376(BP)
-  MOVQ  -360(BP), AX
-  MOVQ  -376(BP), CX
-  SHLQ  CX, AX
-  MOVQ  AX, -384(BP)
-  MOVQ  -336(BP), AX
-  MOVQ  -384(BP), CX
-  ADDQ  CX, AX
-  MOVQ  AX, -392(BP)
-  MOVQ  -392(BP), AX
-  MOVQ  8(AX), AX
   MOVQ  AX, -400(BP)
-  MOVQ  -400(BP), AX
+  MOVQ  -384(BP), AX
+  MOVQ  -400(BP), CX
+  SHLQ  CX, AX
+  MOVQ  AX, -408(BP)
+  MOVQ  -360(BP), AX
+  MOVQ  -408(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -416(BP)
+  MOVQ  -416(BP), AX
+  MOVQ  8(AX), AX
+  MOVQ  AX, -424(BP)
+  MOVQ  -424(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.log(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -408(BP)
+  MOVQ  AX, -432(BP)
   MOVQ  $1, AX
-  MOVQ  AX, -416(BP)
-  MOVQ  -360(BP), AX
-  MOVQ  -416(BP), CX
+  MOVQ  AX, -440(BP)
+  MOVQ  -384(BP), AX
+  MOVQ  -440(BP), CX
   ADDQ  CX, AX
-  MOVQ  AX, -360(BP)
+  MOVQ  AX, -384(BP)
   JMP   L7
 LABEL L9
   MOVQ  $0, AX
-  MOVQ  AX, -424(BP)
-  MOVQ  -424(BP), AX
+  MOVQ  AX, -448(BP)
+  MOVQ  -448(BP), AX
   MOVQ  AX, 16(BP)
   MOVQ  BP, SP
   POPQ  BP
   RET
 LABEL L10
-  LEAQ  site.15(SB), AX
+  LEAQ  site.17(SB), AX
   JMP   rt.fault(SB)
 LABEL L11
-  LEAQ  site.16(SB), AX
+  LEAQ  site.18(SB), AX
   JMP   rt.fault(SB)
 LABEL L12
-  LEAQ  site.17(SB), AX
+  LEAQ  site.19(SB), AX
   JMP   rt.fault(SB)

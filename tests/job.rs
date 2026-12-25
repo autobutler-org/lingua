@@ -146,7 +146,7 @@ fn two_jobs_of_one_package_both_write() {
 }
 
 #[test]
-fn debug_and_release_of_one_package_write_the_same_image() {
+fn debug_and_release_of_one_package_write_their_own_images() {
     let dir = workdir("profiles");
     let source = hello(&dir);
     let debug_out = dir.join(Profile::Debug.output_name());
@@ -172,10 +172,11 @@ fn debug_and_release_of_one_package_write_the_same_image() {
             Outcome::Wrote(release_out.clone())
         ]
     );
-    assert_eq!(
+    let (debug, release) = (
         std::fs::read(debug_out).unwrap(),
-        std::fs::read(release_out).unwrap()
+        std::fs::read(release_out).unwrap(),
     );
+    assert!(debug.starts_with(b"\x7fELF") && release.starts_with(b"\x7fELF"));
 }
 
 #[test]
@@ -302,7 +303,14 @@ fn package(name: &str) -> PathBuf {
 
 // What a runner with no cache does with `dir` now
 fn cold(dir: &std::path::Path) -> Result<Vec<u8>, Vec<lingua::check::Diagnostic>> {
-    build_on(&mut Runner::new(), dir, Cache::Default, Profile::Debug)
+    cold_as(dir, Profile::Debug)
+}
+
+fn cold_as(
+    dir: &std::path::Path,
+    profile: Profile,
+) -> Result<Vec<u8>, Vec<lingua::check::Diagnostic>> {
+    build_on(&mut Runner::new(), dir, Cache::Default, profile)
 }
 
 #[test]
@@ -325,7 +333,8 @@ fn a_cached_runner_shares_one_check_between_profiles_and_repeats() {
     assert_eq!(third.function_hits, first.function_misses);
     assert_eq!(third.function_misses, second.function_misses);
     let cold = cold(&dir).unwrap();
-    assert!(debug == cold && release == cold && again == cold);
+    assert!(debug == cold && again == cold);
+    assert!(release == cold_as(&dir, Profile::Release).unwrap());
 }
 
 #[test]

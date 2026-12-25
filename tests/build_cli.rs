@@ -422,7 +422,7 @@ fn both_profiles_write_their_own_files() {
     let debug = std::fs::read(dir.join("lingua-out")).unwrap();
     let release = std::fs::read(dir.join("lingua-out-release")).unwrap();
     assert_eq!(&debug[..4], b"\x7fELF");
-    assert_eq!(debug, release);
+    assert_eq!(&release[..4], b"\x7fELF");
     assert!(!dir.join("lingua-out.tmp").exists());
     assert!(!dir.join("lingua-out-release.tmp").exists());
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -581,18 +581,32 @@ fn a_standing_runner_keeps_going_after_a_failed_job() {
     kill.0 = None;
 }
 
-// `--profile` goes before or after the path. Only release saves and resets the heap
-// watermark
+// `--profile` goes before or after the path. Debug is the default, and
+// release prints the optimized text
 #[test]
 fn lir_and_asm_take_a_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for command in ["lir", "asm"] {
         let debug = lingua(root, &[command, "tests/e2e/fizzbuzz.lf"]);
         assert_eq!(debug.status.code(), Some(0), "{}", stderr(&debug));
-        for args in [
-            [command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
-            [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
-            [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+        let release = lingua(
+            root,
+            &[command, "--profile", "release", "tests/e2e/fizzbuzz.lf"],
+        );
+        assert_eq!(release.status.code(), Some(0), "{}", stderr(&release));
+        assert_ne!(release.stdout, debug.stdout, "{command}");
+        // The heap watermark, which only release has
+        let text = String::from_utf8_lossy(&release.stdout);
+        assert!(text.contains("rt.heap_ptr"), "{command}");
+        for (args, want) in [
+            (
+                [command, "tests/e2e/fizzbuzz.lf", "--profile", "release"],
+                &release,
+            ),
+            (
+                [command, "--profile", "debug", "tests/e2e/fizzbuzz.lf"],
+                &debug,
+            ),
         ] {
             let output = lingua(root, &args);
             assert_eq!(
@@ -601,10 +615,7 @@ fn lir_and_asm_take_a_profile() {
                 "{args:?}: {}",
                 stderr(&output)
             );
-            let release = args.contains(&"release");
-            assert_eq!(output.stdout != debug.stdout, release, "{args:?}");
-            let text = String::from_utf8_lossy(&output.stdout);
-            assert_eq!(text.contains("rt.heap_ptr"), release, "{args:?}");
+            assert_eq!(output.stdout, want.stdout, "{args:?}");
         }
     }
 }

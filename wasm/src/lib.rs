@@ -180,8 +180,23 @@ mod tests {
 
     #[test]
     fn compile_in_uses_the_module_key() {
-        let source = include_str!("../../tests/e2e/hello.lf");
-        let key = b"hello";
+        let json = compile_in(b"hello", include_str!("../../tests/e2e/hello.lf"));
+        assert!(json.contains("(module \\\"hello\\\""));
+        assert!(json.contains("hello, world\\n"));
+        assert!(json.contains("TEXT hello.main(SB)\\n"));
+    }
+
+    #[test]
+    fn tail_calls_a_million_deep_run() {
+        let source = include_str!("../../tests/e2e/tail_recursion.lf");
+        let json = compile_in(b"tail_recursion", &source.replace("100000000", "1000000"));
+        assert!(
+            json.ends_with("\"run\":\"deep 1000000\\ncount 1000000\\n\"}"),
+            "{json}"
+        );
+    }
+
+    fn compile_in(key: &[u8], source: &str) -> String {
         let src = source.as_bytes();
         let key_ptr = unsafe { lingua_alloc(key.len()) };
         let src_ptr = unsafe { lingua_alloc(src.len()) };
@@ -196,8 +211,6 @@ mod tests {
         }
         let json = text_of(out);
         unsafe { lingua_free(out) };
-        assert!(json.contains("(module \\\"hello\\\""));
-        assert!(json.contains("hello, world\\n"));
-        assert!(json.contains("TEXT hello.main(SB)\\n"));
+        json
     }
 }

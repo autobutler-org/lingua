@@ -33,8 +33,8 @@ pub enum Stage {
 
 /// `debug` or `release`. Check does not read this.
 ///
-/// Release runs the LIR optimizer ([`super::opt`]), which so far changes nothing, so both
-/// profiles emit the same image.
+/// Release runs the LIR optimizer ([`super::opt`]), so its image
+/// differs from debug's but behaves the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// The default job. `lingua build` writes `lingua-out`.
@@ -222,19 +222,17 @@ pub fn compile_jobs(
         return Ok(None);
     };
     let (root, _, _) = checker::resolve(paths, options.source_root.as_deref())?;
-    let submitted = crate::eval::on_big_stack(|| {
-        crate::eval::run_compile_program(
-            &program.symbols,
-            &program.modules,
-            program.main,
-            program.submit,
-        )
-        .map(|values| {
-            values
-                .iter()
-                .map(|value| decode(&program.symbols, program.job, value))
-                .collect::<Option<Vec<_>>>()
-        })
+    let submitted = crate::eval::run_compile_program(
+        &program.symbols,
+        &program.modules,
+        program.main,
+        program.submit,
+    )
+    .map(|values| {
+        values
+            .iter()
+            .map(|value| decode(&program.symbols, program.job, value))
+            .collect::<Option<Vec<_>>>()
     });
     let Some(submitted) = submitted.map_err(|d| Error::Diagnostics(vec![*d]))? else {
         return Err(Error::Internal(
