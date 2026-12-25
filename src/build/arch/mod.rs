@@ -3,7 +3,7 @@
 pub mod amd64;
 pub mod arm64;
 
-use super::prog::SymName;
+use super::prog::{Loc, SymName};
 
 /// A field in a function's bytes that the linker patches once every symbol has an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,4 +50,18 @@ pub struct Encoded {
     pub name: SymName,
     pub bytes: Vec<u8>,
     pub relocs: Vec<Reloc>,
+    /// `(code offset, file index, line)`, one entry where the [`Loc`] changes. Empty when the
+    /// `Prog`s have none.
+    pub line_map: Vec<(u32, u32, u32)>,
+}
+
+// Records that the code from `at` on came from `loc`
+fn map_line(line_map: &mut Vec<(u32, u32, u32)>, at: usize, loc: Option<Loc>) {
+    if let Some((file, line)) = loc
+        && line_map
+            .last()
+            .is_none_or(|&(_, f, l)| (f, l) != (file, line))
+    {
+        line_map.push((u32::try_from(at).unwrap_or(u32::MAX), file, line));
+    }
 }

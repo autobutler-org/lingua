@@ -1006,6 +1006,7 @@ impl Checker<'_> {
         }
         let (id, (variant, _)) = (id?, found?);
         ok.then_some(TirStmt::WhileIs {
+            span,
             scrutinee: id,
             variant,
             payload,

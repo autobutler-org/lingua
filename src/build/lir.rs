@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::prog::SymName;
+use super::prog::{Loc, SymName};
 
 /// A virtual register; `v0 .. v(params-1)` are the parameters.
 pub type VReg = u32;
@@ -106,6 +106,26 @@ pub struct LirFn {
     /// The inclusive range each parameter's type gives it on entry, where it has one. Only TIR
     /// lowering sets it; `opt::range` reads it. Not in the dump.
     pub param_ranges: Vec<Option<(i64, i64)>>,
+    /// Only TIR lowering for [`Profile::Debug`](super::Profile::Debug) sets it, and `opt` does
+    /// not keep it up to date. Not in the dump.
+    pub lines: Lines,
+}
+
+/// Where a function's code came from; empty when that is not tracked.
+#[derive(Debug, Clone, Default, PartialEq, Hash)]
+pub struct Lines {
+    /// The function's header, for the prologue.
+    pub start: Option<Loc>,
+    /// For each block, one entry per instruction and then the terminator's.
+    pub blocks: Vec<Vec<Loc>>,
+}
+
+impl Lines {
+    /// The position of instruction `index` of `block`, or of its terminator, one past the last.
+    #[must_use]
+    pub fn get(&self, block: usize, index: usize) -> Option<Loc> {
+        self.blocks.get(block)?.get(index).copied()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -316,6 +336,9 @@ pub struct FnBuilder {
     blocks: Vec<(Vec<Inst>, Option<Term>)>,
     current: BlockId,
     stack_site: Option<SiteId>,
+    /// The position of what is built next.
+    loc: Option<Loc>,
+    lines: Lines,
 }
 
 impl FnBuilder {
@@ -328,6 +351,31 @@ impl FnBuilder {
             blocks: vec![(Vec::new(), None)],
             current: 0,
             stack_site,
+            loc: None,
+            lines: Lines::default(),
+        }
+    }
+
+    /// Tracks positions, starting from the function's header at `start`. Call it first, or not
+    /// at all.
+    pub fn track(&mut self, start: Loc) {
+        self.loc = Some(start);
+        self.lines.start = self.loc;
+    }
+
+    /// Moves to `loc` and returns the previous position, if positions are tracked.
+    pub fn at(&mut self, loc: Loc) -> Option<Loc> {
+        self.loc.as_mut().map(|old| std::mem::replace(old, loc))
+    }
+
+    // The position of the instruction or terminator just added to the current block
+    fn mark(&mut self) {
+        if let Some(loc) = self.loc {
+            let block = self.current as usize;
+            if self.lines.blocks.len() <= block {
+                self.lines.blocks.resize_with(block + 1, Vec::new);
+            }
+            self.lines.blocks[block].push(loc);
         }
     }
 
@@ -338,6 +386,7 @@ impl FnBuilder {
 
     pub fn push(&mut self, inst: Inst) {
         self.blocks[self.current as usize].0.push(inst);
+        self.mark();
     }
 
     fn def(&mut self, inst: impl FnOnce(VReg) -> Inst) -> VReg {
@@ -434,6 +483,7 @@ impl FnBuilder {
         let slot = &mut self.blocks[self.current as usize].1;
         if slot.is_none() {
             *slot = Some(term);
+            self.mark();
         }
     }
 
@@ -510,6 +560,7 @@ impl FnBuilder {
             stack_site: self.stack_site,
             heap: BTreeMap::new(),
             param_ranges: Vec::new(),
+            lines: self.lines,
         }
     }
 }
@@ -757,6 +808,7 @@ b3:
             stack_site: Some(0),
             heap: std::collections::BTreeMap::new(),
             param_ranges: vec![],
+            lines: Lines::default(),
         };
         let report = |kind| Report {
             kind,

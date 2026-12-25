@@ -299,6 +299,7 @@ fn next_pow2(p: &mut Program) -> lingua::tir::SymbolId {
     let body = vec![
         let_(state, variant(go, Some(int(1)), pow_step.clone())),
         TirStmt::WhileIs {
+            span: span(1, 1, 1),
             scrutinee: state,
             variant: go,
             payload: Some(pv),
