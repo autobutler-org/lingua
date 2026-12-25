@@ -1,0 +1,284 @@
+//! `lingua run` through the real binary: it checks and links like `build`, then runs `main` on
+//! the interpreter on any host and writes no executable.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+// A fresh, empty working directory for one test
+fn workdir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("run_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn lingua(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lingua"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn manifest() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+const SPIN: &str = "type Loop
+  Go
+end type Loop
+
+fn main() -> Nothing
+  pure
+
+  var state: Loop = Go
+  while state is Go
+    set state = Go
+  end
+  return nothing
+end fn main
+";
+
+#[test]
+fn run_prints_hello_and_writes_nothing() {
+    let dir = workdir("hello");
+    let hello = manifest().join("tests/e2e/hello.lf");
+    let output = lingua(&dir, &["run", hello.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "hello, world\n");
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert!(!dir.join("lingua-out").exists());
+}
+
+#[test]
+fn run_defaults_to_the_current_directory() {
+    let dir = workdir("default_path");
+    std::fs::copy(manifest().join("tests/e2e/hello.lf"), dir.join("hello.lf")).unwrap();
+    let output = lingua(&dir, &["run"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "hello, world\n");
+}
+
+#[test]
+fn run_forwards_arguments_after_the_separator_into_process() {
+    let dir = workdir("args");
+    std::fs::write(
+        dir.join("echo.lf"),
+        "fn main(process: Process) -> Nothing
+  pure
+
+  log(\"program {process.program}\")
+  for arg in process.args
+    log(arg)
+  end
+  log(\"thread {process.thread.name}\")
+  if process.pid > 0
+    log(\"pid positive\")
+  end
+  if process.parallelism > 0
+    log(\"parallelism positive\")
+  end
+  return nothing
+end fn main
+",
+    )
+    .unwrap();
+    let output = lingua(
+        &dir,
+        &["run", "echo.lf", "--", "foo", "-bar", "--fuel", "--", "baz"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "program echo.lf\nfoo\n-bar\n--fuel\n--\nbaz\nthread main\npid positive\nparallelism positive\n"
+    );
+}
+
+#[test]
+fn run_reports_the_host_os_and_arch() {
+    let dir = workdir("os_arch");
+    let output = lingua(
+        &dir,
+        &[
+            "run",
+            manifest()
+                .join("tests/e2e/main_param_name.lf")
+                .to_str()
+                .unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        format!("{}/{}\n", std::env::consts::OS, std::env::consts::ARCH)
+    );
+}
+
+#[test]
+fn run_reads_the_live_clock() {
+    let dir = workdir("clock");
+    std::fs::write(
+        dir.join("now.lf"),
+        "fn main() -> Nothing
+  reads clock
+
+  let now = clock.now()
+  if now > 1700000000
+    log(\"after 2023\")
+  end
+  return nothing
+end fn main
+",
+    )
+    .unwrap();
+    let output = lingua(&dir, &["run", "now.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "after 2023\n");
+}
+
+#[test]
+fn run_without_fuel_finishes_the_euler_solutions() {
+    let dir = workdir("euler");
+    let euler = manifest().join("euler/euler.lf");
+    let output = lingua(&dir, &["run", euler.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("problem 10: "),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn run_fuel_stops_a_loop_with_l042() {
+    let dir = workdir("fuel");
+    std::fs::write(dir.join("spin.lf"), SPIN).unwrap();
+    let output = lingua(&dir, &["run", "--fuel", "10", "spin.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("fault L042: fuel exceeded (10 steps)\n"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn run_rejects_a_bad_fuel_value() {
+    let dir = workdir("bad_fuel");
+    std::fs::write(dir.join("spin.lf"), SPIN).unwrap();
+    for args in [
+        &["run", "--fuel", "0", "spin.lf"][..],
+        &["run", "--fuel", "ten", "spin.lf"],
+        &["run", "--fuel", "-3", "spin.lf"],
+        &["run", "spin.lf", "--fuel"],
+        &["run", "--bogus", "spin.lf"],
+        &["run", "a.lf", "b.lf"],
+        &["run", "--refresh", "--offline", "spin.lf"],
+    ] {
+        let output = lingua(&dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).starts_with("error: "),
+            "{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn run_reports_a_diagnostic_and_does_not_run() {
+    let dir = workdir("diagnostic");
+    std::fs::write(
+        dir.join("bad.lf"),
+        "fn main() -> Nothing\n  pure\n\n  log(\"ran\")\n  let n: Text = 1\n  return nothing\nend fn main\n",
+    )
+    .unwrap();
+    let output = lingua(&dir, &["run", "bad.lf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("L020: "), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("ran"));
+}
+
+#[test]
+fn run_help_documents_the_subcommand() {
+    let dir = workdir("help");
+    let output = lingua(&dir, &["run", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("  run [PATH] [-- ARGS...]"), "{text}");
+    assert!(text.contains("--fuel N"), "{text}");
+}
+
+// Every e2e fixture the interpreter can reproduce matches the native binary's stderr and exit
+// code byte for byte: exceptions (`assert`, `fail`) and faults (`L040`, `L076`, `L046`).
+#[test]
+fn run_matches_the_e2e_fixtures() {
+    // Native-only: `L077` and tail calls 100000000 deep; host-specific `Process` fields
+    const SKIP: [&str; 5] = [
+        "deep_recursion",
+        "tail_recursion",
+        "mutual_recursion",
+        "process_fields",
+        "main_param_name",
+    ];
+    let e2e = manifest().join("tests/e2e");
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(&e2e)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "lf"))
+        .collect();
+    cases.sort();
+    let dir = workdir("e2e");
+    let mut problems = Vec::new();
+    let mut ran = 0;
+    for case in &cases {
+        let name = case.file_stem().unwrap().to_str().unwrap();
+        if SKIP.contains(&name) {
+            continue;
+        }
+        let output = lingua(&dir, &["run", case.to_str().unwrap()]);
+        let want = std::fs::read(case.with_extension("stderr")).unwrap_or_default();
+        if output.stderr != want {
+            problems.push(format!(
+                "{name}: stderr\nwant {:?}\ngot  {:?}",
+                String::from_utf8_lossy(&want),
+                stderr(&output)
+            ));
+        }
+        let exit = std::fs::read_to_string(case.with_extension("exit"))
+            .map_or(0, |text| text.trim().parse().unwrap());
+        if output.status.code() != Some(exit) {
+            problems.push(format!(
+                "{name}: exit want {exit}, got {:?}",
+                output.status.code()
+            ));
+        }
+        ran += 1;
+    }
+    for code in [
+        "assert_fail",
+        "fail_stmt",
+        "overflow_add",
+        "div_zero",
+        "split_empty_separator",
+    ] {
+        assert!(
+            cases.iter().any(|c| c.file_stem().unwrap() == code),
+            "{code}"
+        );
+    }
+    assert!(ran > 40, "only {ran} fixtures ran");
+    assert!(!dir.join("lingua-out").exists());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
