@@ -770,8 +770,8 @@ Code slot `i` is the SHA-256 of file bytes `[4096 i, min(4096 (i+1), codeLimit))
 
 ```text
 lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--refresh | --offline] [PATH ...]
-lingua lir PATH
-lingua asm [--target OS/ARCH] PATH
+lingua lir [--profile debug|release] PATH
+lingua asm [--target OS/ARCH] [--profile debug|release] PATH
 ```
 
 `lingua build` submits its jobs to a runner: the default program's one job per profile, or the jobs a source root's `build.lf` submits (`lingua1.md`, Compile program). The jobs of one source root run one at a time, because they share that root's `provided/` cache. Jobs of different roots may run together.
@@ -787,6 +787,8 @@ A standing runner (`lingua build --serve`) keeps parsed modules, check results, 
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
 `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They do not apply `L074`, so a library module with no `main` still dumps. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+
+`--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` runs `opt::optimize` (`src/build/opt`) after lowering, and `debug`, the default, does not. The optimizer is the identity so far. Its differential oracle, `src/build/opt/tests.rs`, runs every `tests/e2e` case as debug and as release LIR in the test-only evaluator and requires debug to match the case's expected output and release to match debug byte for byte. On linux/amd64 it also runs both native images of every case and of `euler/euler.lf` and compares them.
 
 ### Testing
 
