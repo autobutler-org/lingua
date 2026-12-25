@@ -194,7 +194,7 @@ Formatter input is the parse tree before splice. It does not need types. A file 
 | Parse | `lingua parse FILE` | `.ast` | One S-expression for the untyped AST of the file, in the form below. Spans are omitted. |
 | Typed IR | `lingua tir PATH` | `.tir` | One S-expression for the checked link set, in the form below. Spans are omitted. |
 | LIR | `lingua lir PATH` | `.lir` | The lowered functions of the link set and their fault sites. Not lossless, and there is no reader. The form is in [build.md](build.md#lir-dump). |
-| Assembly | `lingua asm [--target OS/ARCH] PATH` | `.<arch>.asm` | The instructions selected for each user function, in Go assembler syntax. Not lossless, and there is no reader. The form is in [build.md](build.md#prog). |
+| Assembly | `lingua asm [--target TARGET] PATH` | `.<arch>.asm` | The instructions selected for each user function, in Go assembler syntax. Not lossless, and there is no reader. The form is in [build.md](build.md#prog). |
 
 The `.ast` form:
 
@@ -302,6 +302,7 @@ type Target
   LinuxAmd64
   LinuxArm64
   DarwinArm64
+  Wasm32
 end type Target
 
 type Job
@@ -323,7 +324,7 @@ They are ordinary declarations of that file. Declaring `Profile`, `Target`, `Job
 
 **Entry.** The compile program's entry is `fn main() -> Nothing` with `writes build`. It may have zero examples, like any `main`. `build.lf` with no `main` is `L074`. A parameter, `Process` included, is `L075`, and so is a return type other than `Nothing`. Any effect other than `writes build` is `L025`. A second `main` in `build.lf` is a duplicate declaration, `L017`. `lingua check` of the source root checks `build.lf` and applies these rules. `check` of a file does not read it.
 
-**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile` for its `target`, written to its `output`. `Default` is the `--target` flag, or the host without one. `LinuxAmd64`, `LinuxArm64`, and `DarwinArm64` are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, whatever the flag says. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
+**Run.** `lingua build` with no path, or with the root, checks the compile program and then runs its `main` on the interpreter, with the fuel of one comptime root. Each `build.submit(job)` records `job`, in call order, and returns `nothing`. Nothing is built while `main` runs. An exception or fault in `main` is its diagnostic and builds nothing. Then each recorded job is built as `lingua build` of its `paths` with its `profile` for its `target`, written to its `output`. `Default` is the `--target` flag, or the host without one. `LinuxAmd64`, `LinuxArm64`, `DarwinArm64`, and `Wasm32` are `linux/amd64`, `linux/arm64`, `darwin/arm64`, and `wasm32`, whatever the flag says. Each path is joined to the source root. Empty `paths` is the root. `output` is relative to the current directory. `--source-root`, `--refresh`, and `--offline` apply to every job, as does `--dynamic`. Every recorded job runs; dropping one is the program's job. Another path or `--profile` beside the compile program is exit 2, because the program chooses the jobs.
 
 A program that records no job is `L078`, and so are two jobs whose `output` texts are equal. Either builds nothing and points at `main`.
 
@@ -352,7 +353,7 @@ fn main() -> Nothing
 end fn main
 ```
 
-A cross-build matrix names each job's target. This one builds one file for every target, from any host:
+A cross-build matrix names each job's target. This one builds one file for every native target, from any host:
 
 ```lingua
 fn main() -> Nothing
@@ -2409,7 +2410,7 @@ lingua lex FILE
 lingua parse FILE
 lingua tir PATH
 lingua lir PATH
-lingua asm [--target OS/ARCH] PATH
+lingua asm [--target TARGET] PATH
 lingua check [--source-root PATH] [--refresh | --offline] [--format text|json] [--profile-examples] [PATH ...]
 lingua check --explain L031
 lingua fmt [--check] [--source-root PATH] [PATH ...]
@@ -2417,7 +2418,7 @@ lingua pack [--source-root PATH] [--refresh | --offline] FILE
 lingua expand [--source-root PATH] [--refresh | --offline] [PATH ...]
 lingua probe [--source-root PATH] [--refresh | --offline] [--budget N] [--seed S] [--fn NAME] [PATH ...]
 lingua lsp [--stdio] [--live]
-lingua build [--source-root PATH] [--target OS/ARCH] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--profile debug] [--profile release] [--refresh | --offline] [PATH ...]
 lingua build --serve [--source-root PATH]
 lingua build --stop [--source-root PATH]
 lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PATH] [-- ARGS...]
@@ -2425,7 +2426,7 @@ lingua run [--source-root PATH] [--refresh | --offline] [--fuel N] [--trace] [PA
 
 `--version` prints `lingua1` and nothing else.
 
-`--target` is `linux/amd64`, `linux/arm64`, or `darwin/arm64`. `build` writes an executable for any of them from any host, with no tool or SDK from the target. The default is the host. On a host that is not one of the three, `build` without `--target` is exit 2 and `asm` prints `linux/amd64`. Any other value is exit 2, and the message lists the three. There is no `--static` flag: `lingua build --static` is exit 2, because static is already the default on Linux and darwin binaries always link `libSystem`. With a [compile program](#compile-program), `--target` applies to each job whose target is `Default`.
+`--target` is `linux/amd64`, `linux/arm64`, `darwin/arm64`, or `wasm32`. `build` writes an executable for any of the first three from any host, with no tool or SDK from the target. `wasm32` writes a WebAssembly module to `./lingua-out.wasm`, or `./lingua-out-release.wasm` under `--profile release`; the host that loads it prints its logs and reports (`build.md`, wasm32). The default is the host. On a host that is not one of the first three, `build` without `--target` is exit 2 and `asm` prints `linux/amd64`. Any other value is exit 2, and the message lists the four. There is no `--static` flag: `lingua build --static` is exit 2, because static is already the default on Linux and darwin binaries always link `libSystem`. With a [compile program](#compile-program), `--target` applies to each job whose target is `Default`.
 
 `tir`, `lir`, and `asm` check and link `PATH` as `build` does, print one stage, and write nothing. A failed check is exit 1 with its diagnostics.
 

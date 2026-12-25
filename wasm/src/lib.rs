@@ -4,7 +4,8 @@
 //! or [`lingua_compile_in`], and reads a little-endian `u32` length plus JSON
 //! bytes. [`lingua_free`] releases that pointer. [`lingua_compile`] uses the
 //! module `factorial`. [`lingua_compile_in`] takes the module key as well, so a
-//! sample other than factorial keeps its name in the dumps. The native CLI, the
+//! sample other than factorial keeps its name in the dumps. [`lingua_compile_wasm`]
+//! returns a module the page can run instead of JSON. The native CLI, the
 //! ELF linker, and provider effects are not part of this entry.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
@@ -76,6 +77,33 @@ pub unsafe extern "C" fn lingua_compile_in(
     leak_prefixed(compile_bytes(slice(key, key_len), slice(src, src_len)).as_bytes())
 }
 
+/// Compiles the UTF-8 source at `src` as module `key` to a standalone wasm32 module.
+///
+/// The return value has the same layout as [`lingua_compile`], with the module's
+/// bytes in place of the JSON. When the source does not compile, the bytes are the
+/// diagnostic text instead. Only a module starts with `\0asm`.
+///
+/// # Safety
+///
+/// As [`lingua_compile_in`].
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lingua_compile_wasm(
+    key: *const u8,
+    key_len: usize,
+    src: *const u8,
+    src_len: usize,
+) -> *mut u8 {
+    leak_prefixed(&wasm_bytes(slice(key, key_len), slice(src, src_len)))
+}
+
+fn wasm_bytes(key: &[u8], source: &[u8]) -> Vec<u8> {
+    let (Ok(key), Ok(source)) = (std::str::from_utf8(key), std::str::from_utf8(source)) else {
+        return b"source is not UTF-8\n".to_vec();
+    };
+    lingua::playground::compile_wasm(key, source).unwrap_or_else(String::into_bytes)
+}
+
 fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
         &[]
@@ -99,11 +127,12 @@ fn compile_bytes(key: &[u8], source: &[u8]) -> String {
     lingua::playground::compile_json(key, source)
 }
 
-/// Releases a pointer from [`lingua_compile`].
+/// Releases a pointer from [`lingua_compile`], [`lingua_compile_in`], or
+/// [`lingua_compile_wasm`].
 ///
 /// # Safety
 ///
-/// `ptr` came from [`lingua_compile`], and this is the one free.
+/// `ptr` came from one of those, and this is the one free.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lingua_free(ptr: *mut u8) {
     if ptr.is_null() {
@@ -184,6 +213,22 @@ mod tests {
         assert!(json.contains("(module \\\"hello\\\""));
         assert!(json.contains("hello, world\\n"));
         assert!(json.contains("TEXT hello.main(SB)\\n"));
+    }
+
+    #[test]
+    fn compile_wasm_returns_a_module_or_a_diagnostic() {
+        let compile = |key: &[u8], src: &[u8]| {
+            let out =
+                unsafe { lingua_compile_wasm(key.as_ptr(), key.len(), src.as_ptr(), src.len()) };
+            let len = unsafe { u32::from_le_bytes(out.cast::<[u8; 4]>().read()) } as usize;
+            let bytes = unsafe { std::slice::from_raw_parts(out.add(4), len) }.to_vec();
+            unsafe { lingua_free(out) };
+            bytes
+        };
+        let module = compile(b"hello", include_bytes!("../../tests/e2e/hello.lf"));
+        assert!(module.starts_with(b"\0asm\x01\0\0\0"));
+        assert!(compile(b"hello", b"!").starts_with(b"L004"));
+        assert_eq!(compile(b"hello", &[0xff]), b"source is not UTF-8\n");
     }
 
     #[test]

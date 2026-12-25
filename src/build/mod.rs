@@ -1,7 +1,8 @@
 //! The native backend (docs/build.md). The driver below runs the stages in order: TIR from
 //! the checker, lowering to LIR, the runtime, selection, encoding, and the ELF or Mach-O
 //! linker. The targets are linux/amd64 and linux/arm64, each static or `--dynamic`, and
-//! darwin/arm64, which always links `libSystem`.
+//! darwin/arm64, which always links `libSystem`. wasm32 goes from LIR to a module in
+//! `link::wasm`.
 
 pub mod arch;
 mod cache;
@@ -32,7 +33,7 @@ use crate::tir::TirProgram;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
-use link::{Objects, elf, macho};
+use link::{Objects, elf, macho, wasm};
 use lir::LirProgram;
 pub use runner::Runner;
 use target::{darwin_arm64, linux_amd64, linux_arm64};
@@ -99,7 +100,7 @@ pub fn select(program: &TirProgram) -> Result<Vec<Vec<prog::Prog>>, Error> {
 /// As [`select`], from [`lower_with`] `profile` for `arch`. This is what `lingua asm` prints.
 ///
 /// # Errors
-/// As [`lower`].
+/// As [`lower`], or `Error::Internal` for [`Arch::Wasm32`], which has no `Prog`s.
 pub fn select_with(
     program: &TirProgram,
     profile: Profile,
@@ -108,6 +109,7 @@ pub fn select_with(
     let select = match arch {
         Arch::Amd64 => amd64::select,
         Arch::Arm64 => arm64::select,
+        Arch::Wasm32 => return Err(Error::Internal(NO_PROGS.to_owned())),
     };
     let lowered = lower_with(program, profile)?;
     Ok(lowered.functions.iter().map(select).collect())
@@ -143,6 +145,10 @@ pub fn view_with(
             let dump = match arch {
                 Arch::Amd64 => amd64::dump,
                 Arch::Arm64 => arm64::dump,
+                Arch::Wasm32 => {
+                    return wasm::dump(&lower_with(program, profile)?, profile)
+                        .map_err(Error::Internal);
+                }
             };
             Ok(select_with(program, profile, arch)?
                 .iter()
@@ -166,15 +172,19 @@ pub fn build_tir(program: &TirProgram, link: Link, profile: Profile) -> Result<V
     build_target(program, Target::LinuxAmd64, link, profile)
 }
 
+const NO_PROGS: &str = "internal error: wasm32 is not selected or encoded";
+
 /// One LIR function as machine code.
 fn encode(arch: Arch, function: &lir::LirFn) -> Result<Encoded, String> {
     match arch {
         Arch::Amd64 => amd64::encode(&amd64::select(function)),
         Arch::Arm64 => arm64::encode(&arm64::select(function)),
+        Arch::Wasm32 => Err(NO_PROGS.to_owned()),
     }
 }
 
-/// Builds a checked TIR program into an executable image for `target`, from any host.
+/// Builds a checked TIR program into an executable image, or a wasm module, for `target`, from
+/// any host.
 ///
 /// # Errors
 /// `Error::Internal` when lowering, encoding, or linking fails.
@@ -198,6 +208,9 @@ fn build_with(
     profile: Profile,
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
+    if target == Target::Wasm32 {
+        return wasm::link(&lower_with(program, profile)?, profile).map_err(Error::Internal);
+    }
     let Objects {
         functions,
         rodata,
@@ -211,6 +224,7 @@ fn build_with(
             elf::link(target.arch(), &functions, &rodata, &bss, &imports, debug)
         }
         Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
+        Target::Wasm32 => Err(NO_PROGS.to_owned()),
     }
     .map_err(Error::Internal)
 }
@@ -252,6 +266,7 @@ fn objects(
             darwin_arm64::shims(),
             darwin_arm64::rodata(),
         ),
+        Target::Wasm32 => return Err(Error::Internal(NO_PROGS.to_owned())),
     };
     let program = lower_with(program, profile)?;
     // Layout order: rt0, user functions, runtime, the fault stub, shims

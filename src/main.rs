@@ -46,7 +46,7 @@ commands:
   tir PATH            print the typed IR of PATH as an S-expression
   lir [--profile debug|release] PATH
                       print the LIR that `build` lowers PATH to; the default profile is debug
-  asm [--target OS/ARCH] [--profile debug|release] PATH
+  asm [--target TARGET] [--profile debug|release] PATH
                       print the instructions that `build` selects for PATH; the target defaults
                       to this host, or linux/amd64 when this host is not a supported target
 
@@ -73,11 +73,12 @@ flags for run:
                       calls, tail calls, bytes allocated, and peak live heap, most fuel first
 
 flags for build:
-  --target OS/ARCH    build for linux/amd64, linux/arm64, or darwin/arm64, from any host;
-                      the default is this host
+  --target TARGET     build for linux/amd64, linux/arm64, darwin/arm64, or wasm32, from any
+                      host; the default is this host. wasm32 writes a WebAssembly module to
+                      ./lingua-out.wasm (release: ./lingua-out-release.wasm)
   --dynamic           on linux, link the system C library (libc.so.6) instead of making raw
                       system calls; the default is a static executable. darwin/arm64 always
-                      links libSystem, so this changes nothing there
+                      links libSystem, so this changes nothing there, nor for wasm32
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.
                       Name each once. Omit the flag for one debug job at ./lingua-out.
@@ -659,7 +660,7 @@ fn build_paths(paths: &[PathBuf], options: &Options, flags: &BuildFlags) -> Exit
                         paths.to_vec(),
                         options.clone(),
                         *profile,
-                        profile.output_name(),
+                        target.output_name(*profile),
                     )
                 })
                 .collect()
@@ -713,7 +714,11 @@ fn report_outcomes(outputs: &[(PathBuf, Target)], outcomes: Vec<build::Outcome>)
             build::Outcome::Wrote(path) => {
                 if Target::host() != Some(*target) {
                     let (shown, target) = (shown_output(&path), target.as_str());
-                    if target.starts_with("linux/") {
+                    if target == "wasm32" {
+                        eprintln!(
+                            "note: {shown} is a wasm32 module; run it with a host that supplies `env.log`, `env.fault`, and `env.clock_now` and calls its `main`, such as `node wasm/run.mjs {shown}` with wasm/run.mjs from the lingua repository"
+                        );
+                    } else if target.starts_with("linux/") {
                         eprintln!(
                             "note: {shown} is a {target} executable; run it here with `docker run --rm --platform {target} -v \"$PWD\":/w -w /w debian:bookworm-slim {shown}`"
                         );
