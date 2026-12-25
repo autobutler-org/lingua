@@ -478,7 +478,9 @@ The slot is an ordinary data symbol, so these use the ordinary `Pcrel32`, `AdrpP
 
 All bindings are immediate. There is no PLT, no lazy-binding stub, and no `__stubs` section. A later FFI that resolves the Host ABI question in `lingua1.md` adds `(library, symbol)` pairs to the same table: another `DT_NEEDED` or `LC_LOAD_DYLIB`, more slots, and nothing new in selection or encoding.
 
-**What is not settled.** These facts match Go's toolchain and Apple's and glibc's published behavior, but should be checked against Go's `cmd/link`, `cmd/internal/codesign`, and current systems before the PR that depends on each:
+#### What is not settled
+
+These facts match Go's toolchain and Apple's and glibc's published behavior, but should be checked against Go's `cmd/link`, `cmd/internal/codesign`, and current systems before the PR that depends on each:
 
 - Whether current `dyld` still accepts `LC_DYLD_INFO_ONLY` bind opcodes for new binaries, or whether `LC_DYLD_CHAINED_FIXUPS` is required. This design uses `LC_DYLD_INFO_ONLY` because the import set is seven non-lazy symbols. Switching to chained fixups changes only the Mach-O writer.
 - The exact `CodeDirectory` version and fields `dyld` and the kernel require for an ad-hoc, linker-signed binary. The values below are taken from Go's `codesign` package as remembered, not re-verified.
