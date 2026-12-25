@@ -15,6 +15,7 @@ pub mod lsp;
 pub mod parse;
 pub mod pg;
 pub mod playground;
+pub mod probe;
 pub mod provider;
 pub mod report;
 pub mod sha256;

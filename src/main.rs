@@ -29,6 +29,11 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  probe [--budget N] [--seed S] [--fn NAME] [PATH ...]
+                      check, then call each `pure` function with values at the edges of its
+                      parameter types and random ones; print each fault or exception with an
+                      example that reproduces it, and exit 1 if there is one. An `Err` value
+                      is not a finding
   lsp [--stdio] [--live]
                       serve an editor over stdin and stdout (Language Server Protocol 3.17):
                       diagnostics, hover, definition, quick fixes, and formatting, from the
@@ -49,10 +54,16 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, pack, build, and run:
+flags for check, expand, pack, probe, build, and run:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
+
+flags for probe:
+  --budget N          call each function at most N times; the default is 256
+  --seed S            draw other random values; the default is 0, and the same seed prints
+                      the same report
+  --fn NAME           probe only the function NAME
 
 flags for run:
   --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
@@ -175,6 +186,7 @@ fn main() -> ExitCode {
             };
             pack(&rest, focus, callers)
         }
+        ["probe", rest @ ..] => probe(rest),
         ["lsp", rest @ ..] => lsp(rest),
         ["build", rest @ ..] => with_flags("build", rest, true, |paths, options, flags| {
             build_paths(&paths, &options, &flags)
@@ -209,6 +221,55 @@ fn pack(args: &[&str], focus: Option<&str>, callers: bool) -> ExitCode {
             Err(err) => build_error(err.into()),
         }
     })
+}
+
+fn probe(args: &[&str]) -> ExitCode {
+    let mut config = lingua::probe::Config::default();
+    // `--budget`, `--seed`, and `--fn` are probe's own; the rest are the shared flags
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "--budget" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) if n > 0 => config.budget = n,
+                _ => {
+                    return usage_error(
+                        "`--budget` needs a positive number of calls, e.g. `lingua probe --budget 1000 order.lf`",
+                    );
+                }
+            },
+            "--seed" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) => config.seed = n,
+                _ => {
+                    return usage_error(
+                        "`--seed` needs a whole number that is not negative, e.g. `lingua probe --seed 7 order.lf`",
+                    );
+                }
+            },
+            "--fn" => match args.next() {
+                Some(name) if !name.starts_with('-') => config.focus = Some((*name).to_owned()),
+                _ => {
+                    return usage_error(
+                        "--fn needs a function name, e.g. `lingua probe --fn order_total order.lf`",
+                    );
+                }
+            },
+            "--source-root" => rest.extend([Some(arg), args.next().copied()].into_iter().flatten()),
+            other => rest.push(other),
+        }
+    }
+    with_flags(
+        "probe",
+        &rest,
+        false,
+        |paths, options, _| match lingua::probe::probe(&paths, &options, &config) {
+            Ok((report, findings)) => {
+                print!("{report}");
+                ExitCode::from(u8::from(findings > 0))
+            }
+            Err(err) => build_error(err.into()),
+        },
+    )
 }
 
 fn usage_error(message: &str) -> ExitCode {
