@@ -79,7 +79,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **Nominal types.** `type CustomerId = Text` and `type Cursor = Text` do not unify. A string literal adopts the expected nominal text type, so samples stay short. A `Text` variable does not. The same rule separates `type Cents = Int at least 0` from a different nominal type with the same range, and from the anonymous bound `Int at least 0`.
 
-**Bounded subtypes and checking narrowing.** A bounded integer type has base `Int` and an inclusive range. `at least N` means `N through INT_MAX`, not an infinite integer. Values of the subtype eliminate implicitly to any wider anonymous bound and to `Int`. The reverse is not implicit. Checking introduction is `int_in` / `int_at_least`, both returning `Result<_, BoundsError>`. Literals outside the expected range are `L024` at compile time. `+` and `*` of non-negative operands synthesize `Int at least 0` and may adopt an expected nominal type whose range contains that result (`Cents`). `-` always synthesizes `Int`. `/` and `%` by a positive divisor may synthesize a bound from the operand ranges. `max(a: 0, b: expr)` restores a lower bound of `0`, which is why `order_total` can return `Cents` without a runtime check. Overflow of the implementation integer is a fault, not wrap and not `Result`.
+**Bounded subtypes and checking narrowing.** A bounded integer type has base `Int` and an inclusive range. `at least N` means `N through INT_MAX`, not an infinite integer. Values of the subtype eliminate implicitly to any wider anonymous bound and to `Int`. The reverse is not implicit. Checking introduction is `int_in` / `int_at_least`, both returning `Result<_, BoundsError>`. Literals outside the expected range are `L024` at compile time. `+` and `*` of non-negative operands synthesize `Int at least 0`, and `-` always synthesizes `Int`. Beside its type, an integer expression has an exact range computed from its operands. That range decides whether an expected bound or nominal type accepts the expression, so `a + b` adopts `Cents`, and `100 - p` with `p: Int in 1 through 100` checks as `Int in 0 through 99`. `/` and `%` by a positive divisor may synthesize a bound from the operand ranges. `max(a: 0, b: expr)` restores a lower bound of `0`, which is why `order_total` can return `Cents` without a runtime check. Overflow of the implementation integer is a fault, not wrap and not `Result`.
 
 **Closed match.** A match on a sum declared in the program, or on prelude `Result` or `BoundsError`, requires every variant. `_` on those types is `L032` and the diagnostic lists the variants. `_` is legal on open scrutinees: `Text`, `Int`, integer bounds, and lists. List patterns are exact-length. No fallthrough. First match wins.
 
@@ -550,6 +550,8 @@ Write `S <: T` only for the implicit eliminations below. Nominal introduction is
 | `NominalText(id) <: Text` | always |
 | `T <: T` | always |
 
+Every integer expression `e` also has an [exact range](#exact-ranges) `R(e)`, contained in the range of its type. The table compares types. Checking an expression against an anonymous bound reads `R(e)` instead, so an `Int` expression whose exact range is `2 through 20` checks as `Int in 0 through 100`.
+
 Not implicit, ever:
 
 - `Int <: Cents`, `Anonymous <: Nominal`, `Nominal <:` a different `Nominal`.
@@ -563,18 +565,18 @@ Not implicit, ever:
 **Checking a synthesized type `S` against expected `T`.**
 
 1. If `S` is `T`, accept.
-2. If `S <: T` by the table above, accept (elimination).
-3. If the expression is one of the adoption forms below and the form's result range is contained in `range(T)` (equal, for `int_in` / `int_at_least`), accept and give the expression type `T`.
-4. If `T` is nominal or a tighter bound and `S` is an integer type that is not a subtype, `L023` (implicit narrowing). The `help:` line names the legal forms: a literal, unary `-` of a literal, `int_at_least` / `int_in`, or `max` / `+` / `*` / `/` / `%` whose static range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
+2. If `S <: T` by the table above, or `T` is an anonymous bound that contains `R(e)`, accept (elimination). The expression may be a name, and it keeps type `S`.
+3. If the expression is one of the adoption forms below and `R(e)` is contained in `range(T)` (equal, for `int_in` / `int_at_least`), accept and give the expression type `T`.
+4. If `T` is nominal or a tighter bound and `S` is an integer type, `L023` (implicit narrowing). The summary gives `R(e)` where it is narrower than `range(S)`: ``implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5` ``. The `help:` line names the legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
 5. Otherwise `L020`.
 
-Adoption forms. The expression itself must be one of these, not a variable that happens to have the anonymous type:
+Adoption forms. The expression itself must be one of these, not a variable that happens to have the anonymous type or a range that fits:
 
 | Form | Adopt `T` when |
 |---|---|
 | Integer literal `V`, or unary `-` of an integer literal (value `-V`) | the value is in `range(T)`; otherwise `L024`, not `L023` |
-| `max(...)` | static result range contained in `range(T)` |
-| `+`, `*`, `/`, or `%` | static result range contained in `range(T)` |
+| `max(...)` | `R(e)` contained in `range(T)` |
+| `+`, binary `-`, `*`, `/`, `%`, or unary `-` of any other operand | `R(e)` contained in `range(T)` |
 | `int_in` / `int_at_least`, optionally under `or return` | success range **equals** `range(T)` |
 
 A variable of anonymous type `Int at least 0` does **not** check as `Cents`. The sample therefore writes `let c: Cents = int_at_least(...)`, so the `int_at_least` expression is in a checking context. A later `CentsOff(c)` sees a variable that is already `Cents`.
@@ -583,7 +585,7 @@ A variable of anonymous type `Int at least 0` does **not** check as `Cents`. The
 
 #### Arithmetic
 
-Ranges used here are the ranges of the operand types, not the ranges after elimination to `Int`. A literal operand contributes its singleton range.
+This section gives the type of a result. Ranges used here are the ranges of the operand types, not the ranges after elimination to `Int`. A literal operand contributes its singleton range. The [exact range](#exact-ranges) that travels beside the type is separate, and never changes it.
 
 | Operator | Static result |
 |---|---|
@@ -593,7 +595,7 @@ Ranges used here are the ranges of the operand types, not the ranges after elimi
 | `%` | If the divisor range is contained in `1 through INT_MAX`, with upper bound `U2`: anonymous `Int in 0 through U2 - 1` when the dividend range is contained in `0 through INT_MAX`, and anonymous `Int in -(U2 - 1) through U2 - 1` otherwise. Otherwise `Int`. |
 | unary `-` | `Int`, singleton range `{-V}` if the operand is literal `V`. |
 
-lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`. Non-negative `+` is exactly the range of `Cents`, so in a checking context of `Cents` the adoption rule applies and no runtime bound check is inserted. The 64-bit overflow check is still inserted. `Int at least 0` is a statement about the lower bound, not a proof that the sum fits in 64 bits.
+The type of `+` and `*` has no tighter upper bound than `INT_MAX`; the exact range does. The exact range of a non-negative `+` is contained in the range of `Cents`, so in a checking context of `Cents` the adoption rule applies and no runtime bound check is inserted. The 64-bit overflow check is still inserted unless the operand ranges prove that every result fits. `Int at least 0` is a statement about the lower bound, not a proof that the sum fits in 64 bits.
 
 In the `/` and `%` rows, `L1 through U1` is the dividend range and `L2 through U2` is the divisor range. A literal divisor `k` is the singleton `{k}`. `L1 / k` and `U1 / k` truncate toward zero. Truncating division by a positive `k` is monotone, so the bounds hold for every dividend in range. A non-negative quotient never exceeds its dividend. A remainder is smaller in magnitude than its divisor and has the sign of its dividend. So `n % 100` with `n: Cents` is `Int in 0 through 99`, `n / 100` is `Int in 0 through 92233720368547758`, and `x % 2` with `x: Int` is `Int in -1 through 1`. A divisor range that starts at `1` or above cannot fault with `L076` and cannot overflow, because `INT_MIN / -1` needs a negative divisor. lingua1 does not bound a negative divisor or a divisor range that contains `0`. Those are `Int`.
 
@@ -602,6 +604,44 @@ In the `/` and `%` rows, `L1 through U1` is the dividend range and `L2 through U
 `<`, `>`, `<=`, `>=` require integer types. If either side is a nominal integer type, the other side must be that same nominal type or a literal that adopts it. Two different nominals are `L034`. Anonymous bounds and `Int` compare with each other after elimination to `Int`. The result is `Bool`. Relational operators are not used by the normative programs; `==` on `Text` is.
 
 There is no user-level `==` on lists, products, sums, or `Result`. The example runner has its own structural equality, which does cover those types. That equality is not an operator in the grammar.
+
+#### Exact ranges
+
+`R(e)` is computed once, bottom-up, for every expression of integer type `T`:
+
+| Expression | `R(e)` |
+|---|---|
+| integer literal, unary `-` of one, a `const`, a folded `comptime` | the singleton `{v}` |
+| a name bound by an unannotated `let` | the range of its initializer |
+| a name bound by an annotated `let`, a `var`, a parameter, a pattern | `range(T)` |
+| a call of a user function, a field, a list element, `or return`, `or fail`, a `match` expression | `range(T)` |
+| the binder of `for i in low until high` | the lower end of `R(low)` through one below the upper end of `R(high)`; `range(T)` if that is empty |
+| `max(a: e1, b: e2)` | `max(La, Lb) through max(Ua, Ub)` |
+| `length(xs)` | `0 through INT_MAX` |
+| `+ - * / %`, unary `-` | the table below |
+
+`A = [La, Ua]` and `B = [Lb, Ub]` are the exact ranges of the operands. Each row gives an interval over the mathematical integers, which is then clipped to `INT_MIN through INT_MAX`. A result outside that faults with `L040`, so no value that survives is lost. If nothing survives, `R(e)` is `range(T)`.
+
+| Operation | Interval before clipping |
+|---|---|
+| `A + B` | `La + Lb` through `Ua + Ub` |
+| `A - B` | `La - Ub` through `Ua - Lb` |
+| `A * B` | the least through the greatest of `La*Lb`, `La*Ub`, `Ua*Lb`, `Ua*Ub` |
+| `-A` | `-Ua` through `-La` |
+| `A / B` | split `B` into its part below `0` and its part above `0`, dropping `0`; the least through the greatest quotient, truncated toward zero, of an endpoint of `A` and an endpoint of a non-empty part |
+| `A % B` | the first row that applies in the next table |
+
+For `%`, drop `0` from `B`, and let `m` and `M` be the least and the greatest magnitude left in it.
+
+| Condition | `A % B` |
+|---|---|
+| `B` is `{k}`, and `La / k` and `Ua / k` truncate to the same `q` | `La - q*k` through `Ua - q*k` |
+| every value in `A` has magnitude below `m` | `A` |
+| otherwise | from `max(La, -(M - 1))` if `La < 0`, else `0`; through `min(Ua, M - 1)` if `Ua > 0`, else `0` |
+
+Only the two rules above that accept or reject, elimination to a bound and adoption, read `R(e)`. A rule that produces a type reads types: an unannotated `let` or `var`, the element type of a list literal, match-arm join, the type arguments of `join`, and the index of a list literal. So `var x = 1 + 1` has type `Int at least 0`, and `set x += 1` checks.
+
+There is no narrowing by control flow: after `if n >= 1`, `n` keeps its range. No relation between names is known: `x - x` is not known to be `0`.
 
 #### `max`
 
@@ -627,7 +667,7 @@ capped to the implementation range. If the lower bound is `L > INT_MIN` and the 
 - the `return` checks against `Cents`.
 - adoption succeeds. No `Result`, no runtime lower-bound check.
 
-`max` is commutative at run time. The static rule looks at both arguments, so `max(a: sum - off, b: 0)` restores the same bound. If neither argument has a lower bound above `INT_MIN`, the result is `Int` and returning it as `Cents` is `L023`.
+`max` is commutative at run time. The static rule looks at both arguments, so `max(a: sum - off, b: 0)` restores the same bound. If neither argument has an exact range with a lower bound of `0` or more, returning the result as `Cents` is `L023`.
 
 This rule is what makes the cents-off example typecheck: `200 - 500` is the `Int` `-300`, and `max` with literal `0` restores `Cents`. It is also why `max` cannot be "just" `fn max(a: Int, b: Int) -> Int` with no extra judgment: that signature alone cannot produce `Cents`.
 
@@ -665,7 +705,7 @@ Indexing `e1[e2]`:
 
 - `e1` must be `List<T>`.
 - `e2` must be an integer type.
-- If `e1` is a list **literal** of length `N` and `range(e2)` is contained in `0 through N-1`, the type is `T`. No runtime check. A `const` index has the singleton range of its folded value. A `let` does not: there is no constant propagation through `let`, and a runtime `let` is not promoted to comptime.
+- If `e1` is a list **literal** of length `N` and `range(e2)` is contained in `0 through N-1`, the type is `T`. No runtime check. A `const` index has the singleton range of its folded value. A `let` does not: this rule reads the type of the index and not its [exact range](#exact-ranges), so there is no constant propagation through `let` here, and a runtime `let` is not promoted to comptime.
 - If `e1` is a list literal of length `N` and `range(e2)` is disjoint from `0 through N-1`, `L024`.
 - Otherwise the type is `Result<T, BoundsError>`. Out of range at run time is `Err(OutOfRange)`, not a trap and not null. A wider index, including `Int` and `Int at least 0` against a dynamic list, takes this path. The programmer writes `or return` or `match`.
 
@@ -724,7 +764,7 @@ User matches on `Result` are source, and they use the `"Ok" "(" pattern ")"` and
 
 `if cond` checks `cond` as `Bool`. Anything else, including `Result` and `Int`, is `L027`. There is no implicit truthiness. `else` is optional. `if` is not an expression.
 
-`let` and `var` without an annotation synthesize the initializer. With an annotation, they check it. A second binding of a visible name is `L013`. `set name = e` requires `name` to be a `var` in scope (`L014` if it is a `let`, a parameter, or a pattern binding). `set name += e` requires that and requires the variable's type to be an integer type (`L035` otherwise). It checks `name + e` against the variable's type, so `Cents += Cents` adopts `Cents` back.
+`let` and `var` without an annotation synthesize the initializer. With an annotation, they check it. An unannotated `let` keeps the [exact range](#exact-ranges) of its initializer. An annotation or a `var` resets it to the range of the type, so `let total: Int = a + b` says not to reason from the value. A second binding of a visible name is `L013`. `set name = e` requires `name` to be a `var` in scope (`L014` if it is a `let`, a parameter, or a pattern binding). `set name += e` requires that and requires the variable's type to be an integer type (`L035` otherwise). It checks `name + e` against the variable's type, so `Cents += Cents` adopts `Cents` back.
 
 `for x in e` checks `e` as `List<T>` and binds `x: T` in the body.
 
@@ -733,7 +773,7 @@ User matches on `Result` are source, and they use the `"Ok" "(" pattern ")"` and
 - `low` and `high` are literals `L` and `U` with `L < U`: anonymous `Int in L through (U-1)`.
 - otherwise: anonymous `Int at least L0` where `L0` is the static lower bound of `low` if that bound is `>= 0` and `low`'s upper bound equals its lower bound (a literal); otherwise `Int`.
 
-The normative shape `for index in 0 until n` therefore gives `index` the type `Int at least 0` when `n` is not a literal. The range is fixed on entry. Assigning a `var` that was read to compute `n` does not extend the loop.
+The normative shape `for index in 0 until n` therefore gives `index` the type `Int at least 0` when `n` is not a literal. Its [exact range](#exact-ranges) ends one below the upper end of `R(n)`, so with `n: Int in 1 through 50` it is `0 through 49`. The loop's range is fixed on entry. Assigning a `var` that was read to compute `n` does not extend the loop.
 
 `while name is Variant(inner)`:
 
@@ -770,6 +810,7 @@ Expression statements are legal only when the expression's type is `Nothing` (`L
 
 ```text
 Γ ⊢ e ⇒ T          synthesize
+Γ ⊢ e ⇒ T [R]      synthesize, with exact range R
 Γ ⊢ e ⇐ T          check
 
 Γ ⊢ n ⇒ Int{n}                         integer literal, synthesis
@@ -800,7 +841,19 @@ any other / or % ⇒ Int
 Γ ⊢ max(a: e1, b: e2) ⇒ Anonymous(max(L1,L2)..max(U1,U2))
    with singleton ranges for literals
 
-Γ ⊢ e ⇒ Anonymous(R)
+Γ ⊢ e1 ⇒ T1 [A]    Γ ⊢ e2 ⇒ T2 [B]    R = clip(A op B) ≠ ∅
+Γ ⊢ e1 op e2 ⇒ the type above [R]
+
+Γ ⊢ e ⇒ T [R]    let x = e
+Γ, x : T [R]
+
+Γ ⊢ e ⇐ T        let x : T = e      or  var x (: T) = e
+Γ, x : T [range(T)]
+
+Γ ⊢ e ⇒ S [R]    R ⊆ B
+Γ ⊢ e ⇐ Anonymous(B)                    elimination
+
+Γ ⊢ e ⇒ S [R]
 T nominal or anonymous, R ⊆ range(T), e is an adoption form
 equal ranges when e is int_in or int_at_least
 Γ ⊢ e ⇐ T                               adoption
@@ -1861,7 +1914,7 @@ L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box
 | Models omit names on `max`, `split`, and `join` because the sketch was positional | Medium | `L021` lists the parameter names. The packer prints real signatures. The normative programs show the named form |
 | Example scripts do not check arguments, so a function can ignore `customer` and still pass | Medium | The expected list is still checked. Argument-keyed stubs are not lingua1; documented so nobody thinks they exist |
 | `while`-assignment does not prove termination | Medium | Fuel 100_000, heap 64 MiB, in-process interpreter only. The emitted binary has no fuel cap: a `while` that assigns can hang at run time, and lingua1 accepts that. `L042` is interpreter-only |
-| `max` / `+` / `*` adoption can rebuild a nominal type after elimination, so `return max(a: 0, b: dollars)` checks as `Cents` | Medium | It is an explicit `max`, not a coercion. Different nominals do not compare or flow into each other without that expression. `L023` covers the variable case |
+| `max` or arithmetic adoption can rebuild a nominal type after elimination, so `return max(a: 0, b: dollars)` checks as `Cents` | Medium | It is an explicit operation, not a coercion. Different nominals do not compare or flow into each other without that expression. `L023` covers the variable case |
 | `primitive` looks like an FFI hook | High | Allowlist is one pure math function. Any other `primitive` is `L049`. Source cannot load a library |
 | Named closers add tokens and models will mismatch them | Low | That mismatch is the point of the rail (`L002`). A mismatched file does not parse, so the formatter never sees it and cannot rewrite the name |
 | First-parse-error recovery cascades | Low | Cap 100. Semantic passes still report everything after a clean parse |

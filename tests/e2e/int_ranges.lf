@@ -1,6 +1,6 @@
 type Percent = Int in 0 through 100
 
-fn mean(a: Int in 1 through 10, b: Int in 1 through 10) -> Int
+fn mean(a: Int in 1 through 10, b: Int in 1 through 10) -> Int in 1 through 10
   pure
   example "rounds down"
     a: 3
@@ -12,7 +12,7 @@ fn mean(a: Int in 1 through 10, b: Int in 1 through 10) -> Int
   return total / 2
 end fn mean
 
-fn left(p: Percent) -> Int
+fn left(p: Percent) -> Percent
   pure
   example "thirty used"
     p: 30

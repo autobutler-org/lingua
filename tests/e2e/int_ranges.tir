@@ -5,14 +5,14 @@
     (functions
       (fn "mean"
         (params (param "a#51" (bound 1 10)) (param "b" (bound 1 10)))
-        int
+        (bound 1 10)
         pure
         (examples
           (example "rounds down" function
             (inputs
               (input "a#51" (int 3 : (bound 1 10)))
               (input "b" (int 8 : (bound 1 10))))
-            (value (int 5 : int))))
+            (value (int 5 : (bound 1 10)))))
         (statements
           (let "total#57"
             (range 2 20)
@@ -31,12 +31,12 @@
               (range 1 10)))))
       (fn "left"
         (params (param "p" (nominal "Percent")))
-        int
+        (nominal "Percent")
         pure
         (examples
           (example "thirty used" function
             (inputs (input "p" (int 30 : (nominal "Percent"))))
-            (value (int 70 : int))))
+            (value (int 70 : (nominal "Percent")))))
         (statements
           (let "all" (range 100 100) (int 100 : int))
           (return
@@ -44,8 +44,7 @@
               (local "all" : int (range 100 100))
               (local "p" : (nominal "Percent"))
               :
-              int
-              (range 0 100)))))
+              (nominal "Percent")))))
       (fn "wide"
         (params (param "a#54" (bound 1 10)))
         int
@@ -119,13 +118,13 @@
                   (int 1 : (bound 1 10))
                   (int 10 : (bound 1 10))
                   :
-                  int)
+                  (bound 1 10))
                 (text " " : text)
                 (call "mean"
                   (int 10 : (bound 1 10))
                   (int 10 : (bound 1 10))
                   :
-                  int)
+                  (bound 1 10))
                 :
                 text)
               :
@@ -134,7 +133,10 @@
             (log
               (concat
                 (text "left " : text)
-                (call "left" (int 100 : (nominal "Percent")) : int)
+                (call "left"
+                  (int 100 : (nominal "Percent"))
+                  :
+                  (nominal "Percent"))
                 :
                 text)
               :

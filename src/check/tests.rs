@@ -2636,3 +2636,144 @@ fn a_for_binder_carries_its_exact_range() {
         "(let \"x\" (local \"i\" : (bound 50 int-max)))"
     );
 }
+
+// `f` with bounded parameters, whose body is `body` then `return 0`
+fn ranged(body: &str) -> String {
+    format!(
+        "type Cents = Int at least 0\ntype Small = Int in 1 through 10\n\nconst limit = 50\n\nfn take(xs: List<Int at least 0>) -> Int\n  pure\n  example \"one\"\n    xs: [1]\n    -> 1\n  end\n\n  return length(xs)\nend fn take\n\nfn f(a: Small, b: Int in 1 through 10, d: Int in -4 through 4, c: Cents, n: Int) -> Int\n  pure\n  example \"one\"\n    a: 1\n    b: 1\n    d: 1\n    c: 1\n    n: 1\n    -> 0\n  end\n\n{body}\n  return 0\nend fn f\n\n{}",
+        main("")
+    )
+}
+
+// Each operator's exact range, and an `Int` name with that range
+const RANGED: [(&str, i64, i64); 16] = [
+    ("a + b", 2, 20),
+    ("a - b", -9, 9),
+    ("100 - a", 90, 99),
+    ("a * d", -40, 40),
+    ("-a", -10, -1),
+    ("-d", -4, 4),
+    ("a / 3", 0, 3),
+    ("a / d", -10, 10),
+    ("d / b", -4, 4),
+    ("a % 100", 1, 10),
+    ("n % d", -3, 3),
+    ("max(a: d, b: 2)", 2, 4),
+    ("max(a: a - 1, b: b - 2)", 0, 9),
+    ("limit - a", 40, 49),
+    ("(a + b) / 2", 1, 10),
+    ("a - b + 9", 0, 18),
+];
+
+#[test]
+fn elimination_reads_the_exact_range_of_every_operator() {
+    for (e, lo, hi) in RANGED {
+        for value in [e, "x"] {
+            let bound = |lo: i64, hi: i64| {
+                ranged(&format!(
+                    "  let x = {e}\n  let y: Int in {lo} through {hi} = {value}"
+                ))
+            };
+            accepts(&bound(lo, hi));
+            rejects(&bound(lo + 1, hi), "L023");
+            rejects(&bound(lo, hi - 1), "L023");
+        }
+    }
+}
+
+#[test]
+fn adoption_reads_the_exact_range_of_every_operator() {
+    for (e, lo, hi) in RANGED {
+        let nominal = |lo: i64, hi: i64, body: &str| {
+            format!("type T = Int in {lo} through {hi}\n\n{}", ranged(body))
+        };
+        let direct = format!("  let y: T = {e}");
+        accepts(&nominal(lo, hi, &direct));
+        rejects(&nominal(lo + 1, hi, &direct), "L023");
+        rejects(&nominal(lo, hi - 1, &direct), "L023");
+        // A name is not an adoption form, whatever its range
+        let named = format!("  let x = {e}\n  let y: T = x");
+        rejects(&nominal(lo, hi, &named), "L023");
+    }
+}
+
+#[test]
+fn an_exact_range_decides_in_every_checking_position() {
+    for body in [
+        // `set` and `+=`
+        "  var x: Int in 0 through 20 = 0\n  set x = a + b",
+        "  var x: Int in 0 through 20 = 0\n  set x += 0",
+        // An element, an argument, a payload, and an arm
+        "  let xs: List<Int in 2 through 20> = [a + b]",
+        "  let m = take([b - 1, limit])",
+        "  let r: Result<Int in 2 through 20, Text> = Ok(a + b)",
+        "  let x: Small = match d\n    0 -> 1\n    _ -> (a + b) / 2\n  end",
+        // A `for` binder, a `const`, and `length`
+        "  for i in 0 until b\n    let y: Int in 0 through 9 = i\n  end",
+        "  let y: Int in 50 through 50 = limit",
+        "  let y: Int at least 1 = length([1]) + 1",
+    ] {
+        accepts(&ranged(body));
+    }
+    for body in [
+        "  var x: Int in 0 through 20 = 0\n  set x += a",
+        "  for i in 0 until b\n    let y: Int in 0 through 8 = i\n  end",
+        // An annotation and a `var` reset the range
+        "  let x: Int = a + b\n  let y: Int in 2 through 20 = x",
+        "  var x = a + b\n  let y: Int in 2 through 20 = x",
+        // The success range of `int_in` must equal the nominal's
+        "  let y: Cents = int_in(n, 1 through 10) or return 0",
+        // A `const` is a name
+        "  let y: Cents = limit",
+        // No value survives, so the type's range decides
+        "  let x: Small = 9223372036854775807 + 1",
+    ] {
+        rejects(&ranged(body), "L023");
+    }
+}
+
+#[test]
+fn exact_ranges_change_no_type() {
+    for body in [
+        "  var x = 1 + 1\n  set x += 1",
+        "  let xs = [a + 1, b + 2]\n  let ys: List<Int at least 0> = xs",
+        "  let xs = [a + b]\n  let m = take(xs)",
+        "  let x = [10, 20, 30][1 + 1] or fail \"no such element\"",
+    ] {
+        accepts(&ranged(body));
+    }
+}
+
+#[test]
+fn l023_prints_a_range_narrower_than_the_type() {
+    for (body, want) in [
+        (
+            "  let y: Int in 0 through 5 = a - b",
+            "implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5`",
+        ),
+        (
+            "  let x = a + b\n  let y: Small = x",
+            "implicit narrowing from `Int at least 0` (2 through 20) to `Small`",
+        ),
+        (
+            "  let y: Small = n",
+            "implicit narrowing from `Int` to `Small`",
+        ),
+        (
+            "  let y: Int in 2 through 5 = a",
+            "implicit narrowing from `Small` to `Int in 2 through 5`",
+        ),
+    ] {
+        let root = package(&[("m.lf", &ranged(body))]);
+        let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+        assert_eq!(d.len(), 1, "{body}");
+        let text = d[0].to_string();
+        assert!(text.contains(want), "{body}\n{text}");
+        assert!(
+            text.contains(
+                "`max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits"
+            ),
+            "{text}"
+        );
+    }
+}
