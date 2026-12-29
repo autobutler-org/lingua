@@ -320,7 +320,7 @@ void lingua_<m>_<r>_<o>_<fingerprint>_release(out *out);
 
 1. `lingua host-abi 1`
 2. `<module>.<resource>.<operation>`
-3. The operation's signature line, as the formatter prints it.
+3. The operation's signature line, as `lingua expand` prints it: on one line, and with a `const` in a bound replaced by its value, so a new value changes the fingerprint.
 4. For each user type the signature reaches, breadth first and once each: `from "<module>"`, then the declaration as `lingua expand` prints it.
 
 Prelude types are fixed by the ABI version and are not included. The fingerprint detects a stale adapter. It is not a security check. Renaming a field changes it, which forces a rebuild that the layout alone would not need. That is the safe direction.
@@ -378,10 +378,10 @@ It is a fault and not an `Err`, because `DbError` has no variant that means "the
 ### `lingua header`
 
 ```text
-lingua header [--source-root PATH] FILE
+lingua header [--source-root PATH] [--refresh | --offline] FILE
 ```
 
-It runs `check` on `FILE`, prints one C header for the resource declared in it to stdout, and exits 1 with the diagnostics if the check fails. A file with no resource is exit 2, and the message says so. The output is a function of the sources alone, so it can be checked in and compared. C names are `<module>_<Type>`, and a type that has no name is `<module>_List_<T>` or `<module>_Result_<T>_<E>`. A name that is already taken gets a numeric suffix, and a field spelled like a C or C++ keyword gets a trailing underscore. These names exist only for the adapter's source. The link depends on the fingerprinted symbols alone.
+It runs `check` on `FILE`, prints one C header for the resources declared in it to stdout, and exits 1 with the diagnostics if the check fails, or with `L081` if a signature has no finite layout. A file with no resource is exit 2, and the message says so. The output is a function of the sources alone, so it can be checked in and compared. C names are `<module>_<Type>`, and a type that has no name is `<module>_List_<T>` or `<module>_Result_<T>_<E>`. `<module>` is always the resource's module, also for an imported type, so the headers of two modules can be included together. A name that is already taken gets a numeric suffix, as in `orders_Id_2`, and a name spelled like a C or C++ keyword gets a trailing underscore. A recursive type is declared before the types that point to it. These names exist only for the adapter's source. The link depends on the fingerprinted symbols alone.
 
 The header is C and not Lingua text because its reader is a C compiler. `lingua lir FILE` prints the stub that matches it, under the name `host.<module>.<resource>.<operation>`, with or without an adapter.
 
@@ -452,7 +452,7 @@ A program that uses none of this keeps its present code and imports.
 | Code | Meaning |
 |---|---|
 | `L080` | A host adapter returned a value that is not of the operation's return type: a bad tag, a value out of range, a null pointer, a negative length, or text that is not UTF-8. Fault header, not an exception, exit 1. Native only. The span is the call |
-| `L081` | A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol |
+| `L081` | A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol, or how to make the layout finite |
 
 These catalog rows change:
 

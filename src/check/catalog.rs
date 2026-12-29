@@ -198,6 +198,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L079",
         "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
     ),
+    (
+        "L081",
+        "A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol, or how to make the layout finite",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.

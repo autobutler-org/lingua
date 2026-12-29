@@ -900,7 +900,7 @@ Both profiles hold only what `rt.entry` reaches. The playground's `lingua_compil
 
 ```text
 lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--adapter MODULE.RESOURCE=PATH]... [--refresh | --offline] [PATH ...]
-lingua header [--source-root PATH] FILE
+lingua header [--source-root PATH] [--refresh | --offline] FILE
 lingua lir [--profile debug|release] PATH
 lingua asm [--target TARGET] [--profile debug|release] PATH
 ```
