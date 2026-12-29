@@ -1,0 +1,76 @@
+fn chars.main params=0 vregs=44 stack=site.0
+b0:
+  v0 = addr str.0
+  v1 = addr str.1
+  v2 = addr str.2
+  v3 = addr str.3
+  v4 = const 40
+  v5 = call rt.alloc(v4)
+  v6 = const 4
+  store v5, 0, v6
+  store v5, 8, v0
+  store v5, 16, v1
+  store v5, 24, v2
+  store v5, 32, v3
+  v7 = move v5
+  v8 = load v7, 0
+  v9 = const 0
+  v10 = move v9
+  jump b1
+b1:
+  v11 = lt v10, v8
+  branch v11, b2, b3
+b2:
+  v12 = const 3
+  v13 = shl v10, v12
+  v14 = add v7, v13
+  v15 = load v14, 8
+  v16 = call rt.chars(v15)
+  v17 = load v16, 0
+  v18 = call rt.int_to_text(v17)
+  v19 = const 16
+  v20 = call rt.alloc(v19)
+  v21 = const 1
+  store v20, 0, v21
+  store v20, 8, v18
+  v22 = call rt.text_concat(v20)
+  v23 = move v22
+  v24 = call rt.chars(v15)
+  v25 = move v24
+  v26 = load v25, 0
+  v27 = const 0
+  v28 = move v27
+  jump b4
+b3:
+  v43 = const 0
+  ret v43
+b4:
+  v29 = lt v28, v26
+  branch v29, b5, b6
+b5:
+  v30 = const 3
+  v31 = shl v28, v30
+  v32 = add v25, v31
+  v33 = load v32, 8
+  v34 = addr str.4
+  v35 = addr str.5
+  v36 = const 40
+  v37 = call rt.alloc(v36)
+  v38 = const 4
+  store v37, 0, v38
+  store v37, 8, v23
+  store v37, 16, v34
+  store v37, 24, v33
+  store v37, 32, v35
+  v39 = call rt.text_concat(v37)
+  v23 = move v39
+  v40 = const 1
+  v28 = add v28, v40
+  jump b4
+b6:
+  v41 = call rt.log(v23)
+  v42 = const 1
+  v10 = add v10, v42
+  jump b1
+
+site.0 fault L077 chars.lf:1:1

@@ -1,0 +1,8 @@
+fn main() -> Nothing
+  pure
+
+  let old: Text = ""
+  log(replace(text: "abc", old: "b", new: old))
+  log(replace(text: "abc", old: old, new: "x"))
+  return nothing
+end fn main
