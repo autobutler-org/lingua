@@ -338,7 +338,7 @@ fn host_functions() -> Vec<(&'static str, u32, u32, Code)> {
         (SMULH, 2, 1, smulh()),
         ("rt.sys_mmap", 1, 2, mmap()),
         ("rt.sys_munmap", 2, 0, munmap()),
-        // Only `rt.entry` exits, with 0, and then `main` returns
+        // Only `rt.entry` exits, and then the module's `main` returns. No import carries the code
         ("rt.sys_exit", 1, 0, word(0)),
         ("rt.sys_getpid", 0, 0, word(1)),
         ("rt.sys_gettid", 0, 0, word(1)),

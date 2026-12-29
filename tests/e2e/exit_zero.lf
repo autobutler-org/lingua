@@ -1,0 +1,6 @@
+fn main() -> Int in 0 through 255
+  pure
+
+  log("zero")
+  return 0
+end fn main

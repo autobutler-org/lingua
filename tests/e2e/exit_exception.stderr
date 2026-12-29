@@ -1,0 +1,5 @@
+exception: limit is too low
+  --> exit_exception.lf:5:3
+   |
+ 5 |   assert limit > 3, "limit is too low"
+   |   ^^^^^^

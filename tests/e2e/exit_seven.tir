@@ -1,0 +1,53 @@
+(program
+  (main "main")
+  (module "exit_seven" "exit_seven.lf"
+    (types
+      (type "ExitCode" (newtype int (range 0 255)))
+      (type "Outcome" sum)
+      (variant "Done" "Outcome" 0 nil)
+      (variant "Refused" "Outcome" 1 text))
+    (functions
+      (fn "exit_code"
+        (params (param "outcome" (nominal "Outcome")))
+        (nominal "ExitCode")
+        pure
+        (examples
+          (example "done" function
+            (inputs (input "outcome" (variant "Done" : (nominal "Outcome"))))
+            (value (int 0 : (nominal "ExitCode"))))
+          (example "refused" function
+            (inputs
+              (input "outcome"
+                (variant "Refused" (text "no" : text) : (nominal "Outcome"))))
+            (value (int 7 : (nominal "ExitCode")))))
+        (statements
+          (match
+            (local "outcome" : (nominal "Outcome"))
+            (arms
+              (arm
+                (variant "Done")
+                (statements (return (int 0 : (nominal "ExitCode")))))
+              (arm
+                (variant "Refused" (bind "why"))
+                (statements
+                  (expr
+                    (log
+                      (concat
+                        (text "refused: " : text)
+                        (local "why" : text)
+                        :
+                        text)
+                      :
+                      nothing))
+                  (return (int 7 : (nominal "ExitCode")))))))))
+      (fn "main"
+        (params)
+        (nominal "ExitCode")
+        pure
+        (examples)
+        (statements
+          (return
+            (call "exit_code"
+              (variant "Refused" (text "closed" : text) : (nominal "Outcome"))
+              :
+              (nominal "ExitCode"))))))))

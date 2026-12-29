@@ -181,6 +181,23 @@ site.3 fault L040 m.lf:1:1
 }
 
 #[test]
+fn entry_exits_with_the_integer_main_returns() {
+    let program = |ret, body| {
+        let mut p = Program::default();
+        p.module("m", "");
+        let main = p.declare("main", ret);
+        p.define(main, 1, vec![], TirBody::Stmts(body));
+        p.finish(main)
+    };
+    let code = Type::Bound { lo: 0, hi: 255 };
+    let source = program(code, vec![TirStmt::Return(int(255))]);
+    for profile in [Profile::Debug, Profile::Release] {
+        let lowered = lower(&source, profile, Abi::Stack).unwrap();
+        assert_eq!(run_program(&lowered, &[b"./lingua-out"]).0, 255);
+    }
+}
+
+#[test]
 fn entry_builds_process_only_when_main_takes_it() {
     let lowered = lower(&main_program("", vec![]), Profile::Debug, Abi::Stack).unwrap();
     assert_eq!(

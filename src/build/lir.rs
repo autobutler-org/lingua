@@ -39,7 +39,8 @@ pub struct RoData {
 pub struct LirProgram {
     /// The user functions, in module order and then source order.
     pub functions: Vec<LirFn>,
-    /// `rt.entry`: builds `Process` if `main` takes one, calls `main`, and exits 0.
+    /// `rt.entry`: builds `Process` if `main` takes one, calls `main`, and exits with
+    /// its integer, or 0.
     pub entry: LirFn,
     pub rodata: Vec<RoData>,
     pub sites: Vec<Site>,
