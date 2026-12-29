@@ -5,10 +5,10 @@
 | **Document** | Design of runtime resources for `lingua1`: `stdio`, runtime `fs`, exit codes, and the Host ABI for user resources (issue #146) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Nothing here is in force until the [amendments](#proposed-amendments-to-lingua1md) are applied. [lingua1.md](lingua1.md) is normative for the language and [build.md](build.md) for the backend. Where this page and they disagree, they win |
+| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are in force. [lingua1.md](lingua1.md) is normative for the language and [build.md](build.md) for the backend. Where this page and they disagree, they win. This page is normative for the [Host ABI](#host-abi), and the programs, the header, and the fingerprint in [Worked examples](#worked-examples) are normative inputs and outputs. The code follows in the later steps of the [plan](#implementation-plan) |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build`, and anyone writing a host adapter |
 
-A built Lingua binary can write to stderr with `log`, read the clock, and read its arguments. It cannot read stdin, write stdout, open a file, or choose its exit code. A program that calls a `resource` operation, such as `db.open_orders` in `fulfillment.lf`, cannot be built at all: it is `L072`, because [lingua1.md](lingua1.md#open-questions) leaves the Host ABI open. This design adds the four missing capabilities and specifies that ABI.
+Before this design, a built Lingua binary could write to stderr with `log`, read the clock, and read its arguments. It could not read stdin, write stdout, open a file, or choose its exit code. A program that called a `resource` operation, such as `db.open_orders` in `fulfillment.lf`, could not be built at all: it was `L072`, because `lingua1.md` left the Host ABI open. This design adds the four missing capabilities and specifies that ABI.
 
 ---
 
@@ -155,7 +155,7 @@ Writing to stderr stays `log`.
 - `write_text` creates the file with mode `0666` less the umask, or truncates it, then writes. It is not atomic: a failure can leave a partial file.
 - Both close the file before they return.
 
-`fs.read` on a function stays `L025`, and its help now names `fs.read_text`. `fs.read_text` or `fs.write_text` in a comptime context is `L060`, as any runtime resource is. `writes fs` on a `const`, a generative type, or a `comptime` block stays `L025`.
+`fs.read` on a function stays `L025`, and its help now names `fs.read_text`. `fs.read_text`, `fs.write_text`, or a `stdio` operation in a comptime context is `L060`. (`clock.now()` there stays `L025`.) `writes fs` on a `const`, a generative type, or a `comptime` block stays `L025`.
 
 ### Errors
 
@@ -257,18 +257,21 @@ The playground has no host. Its stdin is empty, `write_stdout` appends to the ou
 
 ### Grammar
 
-Three productions change in [Normative Grammar](lingua1.md#normative-grammar), and one is added.
+Three productions change in [Normative Grammar](lingua1.md#normative-grammar), and two are added.
 
 ```text
 fn-decl =
     "fn" ident "(" [ param { "," param } [ "," ] ] ")" "->" type-expr newline
-    effect
-    ? predicate: the fn-decl ident is main ? { effect }
+    fn-effects
     { newline }
     fn-examples
     { newline }
     fn-tail
     "end" "fn" ident newline .
+
+fn-effects =
+    ? predicate: the fn-decl ident is main ? effect { effect }
+  | effect .
 
 effect   = ( "pure"
            | "reads" "clock" | "reads" "net" | "reads" "fs" | "reads" "catalog"
@@ -281,7 +284,7 @@ host-fs = "fs" "." ( "read_text" | "write_text" ) call-suffix .
 (* An alternative of primary, beside fs-read. The word after "." decides. *)
 ```
 
-`pure`, `reads`, and `writes` start neither an example nor a statement, so the repeated `effect` is chosen on one token.
+`pure`, `reads`, and `writes` start neither an example nor a statement, so the repeated `effect` is chosen on one token. The predicate guards an alternative, as it does in `fn-examples`, so a function that is not `main` takes the second one.
 
 ### Host ABI
 
@@ -787,20 +790,24 @@ Each decision above names what it rejected. These are the larger ones.
 
 ---
 
-## Proposed amendments to lingua1.md
+## Amendments to lingua1.md
+
+These are in force there.
 
 1. **Key Decisions, Effects, and Goals & Non-Goals.** `main` alone may have several effect lines. "Effect rows" stays a non-goal for every other function. "FFI" stays a non-goal in source. A user resource is implemented by a host adapter.
 2. **Effects.** Add the `stdio` and `fs` chains to the table and the diagram. `reads fs` on a function grants `fs.read_text`. One operation per resource applies to user resources.
 3. **Prelude.** Add the names in [Prelude additions](#prelude-additions), `fs.read_text`, and `fs.write_text`.
 4. **Examples.** Add the [script types](#example-scripts), the output comparison, and the sandbox rows.
-5. **Normative Grammar.** The changes in [Grammar](#grammar). In the untyped AST, `Function.effect` becomes `effects: List<Effect>`. The `.ast` dump keeps the present form for one effect and prints `(effects ...)` for more.
+5. **Normative Grammar.** The changes in [Grammar](#grammar). In the untyped AST, `Function.effect` becomes `effects: List<Effect>`. The `.ast` dump keeps the present form for one effect and prints `(effects ...)` for more. `writes fs` is an effect of its own, and `fs.read_text` and `fs.write_text` are a `HostFs` node, because `fs` is a keyword.
 6. **API, Entry.** The return types and exit codes in [Entry](#entry), and `--adapter` and `lingua header`. `lingua run` performs `stdio` and `fs` and rejects user resources. Remove "stdin is ignored in v1" here and in [Value errors and exceptions](lingua1.md#value-errors-and-exceptions).
 7. **Diagnostics.** Add `L080` and `L081`. Change `L025`, `L072`, and `L075`. Add `L072` and `L081` to the `help:` lists in Goals, Key Decisions, and Diagnostics.
-8. **Typed IR.** Add `HostCall`.
+8. **Typed IR.** Add `HostCall`. A function has a list of effects, and an example a list of scripts, because `main` may have several.
 9. **Security & Privacy and Risks.** The points in [Security](#security). A dynamic binary loads the system C library and the adapters named on the command line.
 10. **Open Questions.** Replace "Host ABI for a runtime resource call" with a pointer to this page.
 
-## Proposed amendments to build.md
+## Amendments to build.md
+
+These are in force there.
 
 1. **Goals & Non-Goals.** Dynamic linking means the system C library and host adapters.
 2. **Lowering TIR to LIR.** The rows in [Runtime and LIR](#runtime-and-lir). `ResourceCall` may appear in the residue when its resource has an adapter.
@@ -819,6 +826,8 @@ Each decision above names what it rejected. These are the larger ones.
 **Resources across modules.** A user resource and every function that uses it live in one module, together with `main`. A program with two databases therefore has one large module. Exporting resources is the fix, and it is a change to `lingua1`'s module rules, not to this ABI.
 
 **`L080` detail.** One pre-rendered report per call cannot name the field that was wrong. One report per call and per field would, at a few hundred bytes each. An adapter author needs that detail most, so it may belong in the debug profile.
+
+**wasm32.** The playground's behavior is above, but the module's imports for stdout and the exit code are not specified. See [build.md](build.md#open-questions).
 
 **Binary data.** A `Bytes` type would give `fs` and the Host ABI a payload that is not UTF-8. It is a new primitive type with its own operations, and it deserves its own design.
 

@@ -14,7 +14,7 @@ This document specifies how `lingua build` turns a checked package into one exec
 
 ## Overview
 
-`lingua build` already has a contract in `lingua1.md`: run `check`, reject runtime resource calls (`L072`), require exactly one well-formed `main` (`L074`, `L075`), and write `./lingua-out` as one executable that prints the same exception and fault shapes as the interpreter. The code comes from a hand-written assembler in this crate, in the style of the Go assembler. There is no LLVM, no system assembler, and no system linker.
+`lingua build` already has a contract in `lingua1.md`: run `check`, reject calls of a user resource that has no adapter (`L072`), require exactly one well-formed `main` (`L074`, `L075`), and write `./lingua-out` as one executable that prints the same exception and fault shapes as the interpreter. The code comes from a hand-written assembler in this crate, in the style of the Go assembler. There is no LLVM, no system assembler, and no system linker.
 
 This document fills in the backend. It follows the Go toolchain's split. `cmd/compile` lowers to an IR and selects instructions into `obj.Prog`. `cmd/internal/obj` encodes each `Prog` with a per-architecture table. `cmd/link` lays out the whole program and writes the executable. Lingua does the same in one process with no intermediate object files:
 
@@ -22,7 +22,7 @@ This document fills in the backend. It follows the Go toolchain's split. `cmd/co
 TIR runtime residue --lower--> LIR --select--> Prog --encode--> bytes + relocs --link--> lingua-out
 ```
 
-v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#wasm32) skips `Prog` and goes from LIR to a WebAssembly module. Any host builds any target, as with `GOOS`/`GOARCH`. Link mode follows Go. Linux output is a static ELF with no interpreter by default, and `--dynamic` makes an ELF that loads `libc.so.6`. darwin output is always a Mach-O that loads `libSystem`, because that is the only supported kernel interface on macOS. Both dynamic shapes use one import mechanism, described in [Link modes and imports](#link-modes-and-imports).
+v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#wasm32) skips `Prog` and goes from LIR to a WebAssembly module. Any host builds any target, as with `GOOS`/`GOARCH`. Link mode follows Go. Linux output is a static ELF with no interpreter by default, and `--dynamic` makes an ELF that loads `libc.so.6` and any [host adapters](runtime-resources.md#host-abi). darwin output is always a Mach-O that loads `libSystem`, because that is the only supported kernel interface on macOS. Both dynamic shapes use one import mechanism, described in [Link modes and imports](#link-modes-and-imports).
 
 ---
 
@@ -41,7 +41,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 ### Non-Goals (v1)
 
 - Re-running examples as native code. `lingua1.md` already excludes this.
-- A Lingua shared library, foreign libraries, or FFI. Dynamic linking in v1 means the system C library only. Runtime resource operations stay `L072`.
+- A Lingua shared library, a static archive of foreign code, or FFI in source. Dynamic linking means the system C library and host adapters named by `--adapter`.
 - Lazy binding and PLT stubs. Every import is bound at load.
 - SSA. The `release` profile runs a few simple passes over LIR (see [CLI](#cli)) and allocates registers on amd64; `debug` does neither.
 - Full debug info. A debug ELF image has a symbol table and a line table (see [ELF64](#elf64-linux)), but no `.debug_info`, so no types, variables, or scopes. A Mach-O image has neither table.
@@ -74,7 +74,7 @@ v1 targets are `linux/amd64`, `linux/arm64`, and `darwin/arm64`, and [wasm32](#w
 
 **Static by default, like Go.** Linux binaries make raw system calls and are fully static unless `--dynamic` is given. macOS has no stable system-call ABI, and `darwin/arm64` requires executables to be loaded by `dyld` and to carry a code signature, so darwin binaries are always dynamic against `libSystem`. Go has done this on darwin since Go 1.11.
 
-**One import mechanism.** A dynamic binary calls the C library through a table of 8-byte slots (the GOT) that the system dynamic linker fills at load. Code calls through a slot with an ordinary PC-relative load. The container writer is the only part that differs: ELF writes `GLOB_DAT` relocations and `DT_NEEDED`, Mach-O writes bind opcodes and `LC_LOAD_DYLIB`. A later FFI adds entries to the same table.
+**One import mechanism.** A dynamic binary calls the C library through a table of 8-byte slots (the GOT) that the system dynamic linker fills at load. Code calls through a slot with an ordinary PC-relative load. The container writer is the only part that differs: ELF writes `GLOB_DAT` relocations and `DT_NEEDED`, Mach-O writes bind opcodes and `LC_LOAD_DYLIB`. A host adapter adds entries to the same table.
 
 **Cross-compilation is the default shape.** Every target's tables, shims, and container writer are compiled into every `lingua` binary. `--target os/arch` picks one. No target needs a tool from that target's SDK.
 
@@ -89,7 +89,7 @@ flowchart TD
   check[lingua check, exit 0 required]
   set[Link set: FILE plus import closure, or every module in DIR]
   mains[Find main: L074, L075]
-  res[Scan residue for resource ops: L072]
+  res[Scan residue for user resources with no adapter: L072, L081]
   lower[Lower TIR to LIR]
   rt[Add runtime LIR and target shims]
   sel[Select Prog per function]
@@ -101,7 +101,7 @@ flowchart TD
   check --> set --> mains --> res --> lower --> rt --> sel --> enc --> reach --> link --> write --> out
 ```
 
-The order of the first four steps is `lingua1.md`'s. The link mode (static, or `--dynamic`) is fixed before `check` runs and only changes the shims and the container writer. `L072` is a scan of the whole link set's residue, not of reachable code, which matches `lingua1.md`: building a directory that contains `fulfillment.lf` fails even if `main` never calls `open_orders`. Reachability runs later and only trims the output.
+The order of the first four steps is `lingua1.md`'s. The link mode (static, or `--dynamic`) is fixed before `check` runs and only changes the shims and the container writer. `L072` is a scan of the whole link set's residue, not of reachable code, which matches `lingua1.md`: building a directory that contains `fulfillment.lf` needs an adapter even if `main` never calls `open_orders`. `stdio` and `fs` are never `L072`. An adapter's symbol table is read at the same point, and a library that cannot be linked is `L081`. Reachability runs later and only trims the output.
 
 The output is written to `./lingua-out.tmp`, given mode `0755`, and renamed to `./lingua-out`. A failed build leaves no partial binary.
 
@@ -194,6 +194,12 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `IntIn(e, lo, hi)`, `IntAtLeast(e, lo)` | `Call rt.int_in_text` or `rt.int_in_int` with `lo`, `hi` (`INT_MAX` for `at least`) |
 | `ClockNow` | `Call rt.clock_now` |
 | `Log(e)` | `Call rt.log(e)` |
+| `HostCall(StdioReadLine)` | `Call rt.stdin_line()` |
+| `HostCall(StdioReadAll)` | `Call rt.stdin_all()` |
+| `HostCall(StdioWriteStdout, [t])` | `Call rt.stdout_write(t)` |
+| `HostCall(FsReadText, [p])` | `Call rt.fs_read(p)` |
+| `HostCall(FsWriteText, [p, t])` | `Call rt.fs_write(p, t)` |
+| `ResourceCall(op, args)` | `Call host.<module>.<resource>.<op>(args, report)`, with a new `L080` site |
 | `Match` | tag and literal tests, below |
 | `If`, `ForList`, `ForRange`, `WhileIs` | blocks and branches, below |
 | `Return(e)` | `Ret(e)` |
@@ -207,7 +213,9 @@ A folded value has no node of its own. The checker replaces each use of a `const
 
 **Promoted compounds.** Under `--profile release`, a `List`, a `Record`, or a `Variant` with a payload whose every word is an `Int`, `Bool`, or `Nothing` literal lowers to one `Addr` of a rodata block `const.<n>`, laid out like the heap value. This covers folded consts and literals written in place. Equal blocks are one, which no program can observe because values are immutable. A block never holds a pointer, so static data needs no relocations or rebases in a position-independent image. A compound that contains a `Text`, another compound, or a zero-payload variant is therefore still built on the heap, with the promotable compounds inside it as addresses. `ponytail:` such a const used inside a loop is still rebuilt on every iteration; relocated rodata is the upgrade.
 
-`FsRead`, `CatalogColumns`, `ResourceCall`, `Quote`, and `Unquote` cannot appear in the runtime residue. `lingua1.md` rejects the first three before this point and removes the last two at splice. Lowering treats any of them as an internal compiler error, not a diagnostic.
+`FsRead`, `CatalogColumns`, `Quote`, and `Unquote` cannot appear in the runtime residue. `lingua1.md` rejects the first two before this point and removes the last two at splice. Lowering treats any of them as an internal compiler error, not a diagnostic. `ResourceCall` may appear in a build when its resource has an adapter. `lingua lir` lowers it with or without one.
+
+**Host stubs.** Lowering adds one function per user operation, `host.<module>.<resource>.<op>`. It builds the C structs of the arguments, zeroes `out`, calls the operation, validates and copies the result, and calls `release`, as [A call](runtime-resources.md#host-abi) specifies. `report` is the address of the call's `L080` site report. The stub is nosplit after a check for its frame plus 1 MiB, which raises `L077`. The boundary layout is separate from [Value representation](#value-representation), which stays internal.
 
 **Tail calls.** A `return` of a call to a user function reuses the frame instead of growing the stack. The arguments are evaluated in source order into new vregs (through the checker's `Let` when named arguments are out of order), so an argument can still read the current parameters, and are then moved into the parameter vregs. A call of the enclosing function itself jumps to `blocks[0]`, after the prologue, so the stack check runs once per real call. A call of another function ends the block in `TailCall`, which tears the frame down and jumps to the callee's entry; its prologue and stack check run at the same depth as this function's did. Either way deep tail recursion, mutual or not, never faults `L077`. Only a call whose result is returned directly counts: `return 1 + g(n - 1)` still calls. Prelude calls are not tail calls.
 
@@ -380,7 +388,7 @@ arm64:  ADRP rt.stack_limit, X9
 
 ### Fault sites
 
-A site is a place where the binary can stop the program: a checked arithmetic op, an `assert`, a `fail`, an `or fail`, a stack check, a runtime `split` with an empty separator, and the allocator.
+A site is a place where the binary can stop the program: a checked arithmetic op, an `assert`, a `fail`, an `or fail`, a stack check, a runtime `split` with an empty separator, a call of a user resource, and the allocator.
 
 ```text
 Site {
@@ -388,12 +396,12 @@ Site {
   reports: List<{ code: ReportKind, text: SymName }>   (* one, or two for Div/Rem *)
 }
 
-ReportKind = Exception | Fault(code)                   (* L040, L046, L047, L076, L077 *)
+ReportKind = Exception | Fault(code)                   (* L040, L046, L047, L076, L077, L080 *)
 ```
 
 At build time, the backend calls the same Rust functions the interpreter uses to render an exception or a fault for a span (`src/report.rs`), and stores each result as a rodata block in the Text layout: `{len, bytes}`. The text is exactly what the interpreter writes to stderr for that root, including the trailing newline. The file path in the report is the one the checker prints for that module, fixed at build time.
 
-The shapes are `lingua1.md`'s, byte for byte: an exception or a fault is the header, the `-->` line, and the source line with carets under the span's first line. The gutter is at least two columns wide. The path is relative to the source root. A fault with no span (`L047` from the allocator) is the header line alone. A match that falls off its last arm raises an `internal` site whose report names the match's position.
+The shapes are `lingua1.md`'s, byte for byte: an exception or a fault is the header, the `-->` line, and the source line with carets under the span's first line. The gutter is at least two columns wide. The path is relative to the source root. A fault with no span (`L047` from the allocator) is the header line alone. An `L080` site belongs to one call of a user resource, and its span is that call. The report is rendered at build time, so it does not say which check failed. A match that falls off its last arm raises an `internal` site whose report names the match's position.
 
 A `Raise(site)` jumps to a per-function out-of-line stub that loads the report address into the first scratch register and jumps to `rt.fault`. `rt.fault` writes the block to fd 2 and exits with status 1. A `Div` or `Rem` site has two stubs, one per code.
 
@@ -413,7 +421,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every runtime routine (about 10 KiB).
 
-Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits 0. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
+Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits with `main`'s result word when `main` returns an integer, and 0 when it returns `Nothing`. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
 | Routine | Signature (words) | Notes |
 |---|---|---|
@@ -423,8 +431,15 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.drop` | `(ptr)` | release only; one owner fewer, and `rt.free` after the last |
 | `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register under both ABIs, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
 | `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` (`site.oom`) and `rt.split` |
-| `rt.write_all` | `(fd, ptr, len)` | nosplit; loops until all bytes are written, retries `EINTR` |
+| `rt.write_all` | `(fd, ptr, len) -> 0 or -errno` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
+| `rt.stdin_line` | `() -> Result` | `lingua1.md` `read_line`; fills a 64 KiB buffer allocated on first use |
+| `rt.stdin_all` | `() -> Result` | the rest of the buffer, then the rest of stdin |
+| `rt.stdout_write` | `(text) -> Result` | `rt.write_all` to fd 1. `ponytail:` one system call per `write_stdout`; a buffer flushed at exit, before a read, and before `log` is the upgrade |
+| `rt.fs_read` | `(path) -> Result` | opens, reads to the end, closes. A path with U+0000 is `PathNotFound` with no system call |
+| `rt.fs_write` | `(path, text) -> Result` | opens with `O_WRONLY`, `O_CREAT`, `O_TRUNC`, and mode `0666`, writes, closes. The same U+0000 rule |
+| `rt.utf8_valid` | `(ptr, len) -> 0/1` | input, files, and adapter text |
+| `rt.io_error` | `(errno, subject) -> Err` | `ENOENT` is `PathNotFound`, `EACCES` and `EPERM` are `AccessDenied`, the rest `IoFailed`. The three numbers are the same on every target |
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
 | `rt.bytes_eq` | `(p, q, n) -> 0/1` | 8 bytes at a time, then the last `n % 8` one at a time |
 | `rt.copy` | `(dst, src, n) -> 0` | the same two loops; the runs do not overlap |
@@ -463,6 +478,11 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 | Shim | Raw (Linux) | C, Linux `--dynamic` | C, darwin |
 |---|---|---|---|
 | `rt.sys_write(fd, ptr, len) -> n` | `write` | `write` | `_write` |
+| `rt.sys_read(fd, ptr, len) -> n` | `read` | `read` | `_read` |
+| `rt.sys_open(path, flags, mode) -> fd` | `openat(AT_FDCWD, ...)` | `open` | `_open` |
+| `rt.sys_close(fd)` | `close` | `close` | `_close` |
+| `rt.sys_ignore_sigpipe()` | `rt_sigaction` | `signal` | `_signal` |
+| `rt.host_call(slot, a, b)` | none | loads the slot and calls it with two pointers | the same |
 | `rt.sys_exit(code)` | `exit_group` | `_exit` | `__exit` |
 | `rt.sys_mmap(size) -> ptr or 0` | `mmap`; `-4095..-1` is failure | `mmap`; `MAP_FAILED` (`-1`) is failure | `_mmap`; `MAP_FAILED` is failure |
 | `rt.sys_munmap(ptr, size)` | `munmap` | `munmap` | `_munmap` |
@@ -471,9 +491,9 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 | `rt.sys_gettid() -> n` | `gettid` | `gettid` (glibc 2.30 or later) | `_pthread_threadid_np(0, buf)` |
 | `rt.sys_getaffinity(buf) -> n` | `sched_getaffinity(0, 128, buf)`; the popcount is LIR (`rt.ncpu`) | `sched_getaffinity` | `_sysctlbyname("hw.activecpu", buf, &len, 0, 0)` |
 
-`mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
+`mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. `O_WRONLY` is `1` on both systems. `O_CREAT`, `O_TRUNC`, and `O_CLOEXEC` are `0x40`, `0x200`, and `0x80000` on Linux, and `0x200`, `0x400`, and `0x1000000` on darwin. C `open` is variadic, and on `darwin/arm64` a variadic argument goes on the stack, so that shim stores `mode` at `0(SP)` and not in `X2`. `rt.host_call` passes a second pointer that `release` does not take; both C ABIs ignore an extra integer register. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
 
-A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `write` returns `-1` on any error without reading `errno`, so `rt.write_all` gives up instead of retrying `EINTR`. A program with no signal handlers never sees `EINTR`, because the kernel restarts the call.
+A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `read`, `write`, `open`, and `close` return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. `read` and `write` retry `EINTR`.
 
 darwin has no affinity mask, only a CPU count. Its `rt.sys_getaffinity` writes one byte of `1` for each active CPU, up to the 128-byte buffer, and returns how many it wrote, so `rt.ncpu`'s popcount is the count.
 
@@ -481,25 +501,33 @@ Linux system-call numbers for the raw shims:
 
 | Call | amd64 (`RAX`) | arm64 (`X8`) |
 |---|---|---|
+| `read` | 0 | 63 |
 | `write` | 1 | 64 |
+| `close` | 3 | 57 |
 | `mmap` | 9 | 222 |
+| `rt_sigaction` | 13 | 134 |
 | `getpid` | 39 | 172 |
 | `gettid` | 186 | 178 |
 | `sched_getaffinity` | 204 | 123 |
 | `clock_gettime` | 228 | 113 |
 | `exit_group` | 231 | 94 |
+| `openat` | 257 | 56 |
 
 Raw amd64 arguments go in `DI`, `SI`, `DX`, `R10`, `R8`, `R9`, and `syscall` clobbers `CX` and `R11`. Raw arm64 arguments go in `X0`–`X5`. C shims use `DI`, `SI`, `DX`, `CX`, `R8`, `R9` on amd64 and `X0`–`X7` on arm64. The registers that Lingua functions rely on across a call, none or `R12`–`R15`, are callee-saved in C too, so a C shim needs no saves beyond its own frame.
 
 **rt0.** Every target's rt0 does the same steps:
 
-1. Read `argc` and `argv`. On Linux, static or dynamic, `argc` is at `SP` and `argv` starts at `SP + 8` on entry. A dynamic Linux entry also receives a finalizer pointer in `DX` (amd64) or `X0` (arm64) from `ld.so`; rt0 ignores it, because the program exits through `_exit`. On darwin, `dyld` calls `_main` with `argc` in `X0` and `argv` in `X1`, per the C ABI; after step 2, rt0 copies `argc` and the `argv` pointers to the top of the Lingua stack, so `rt.argp` points to the same block as on Linux.
+1. Read `argc` and `argv`. On Linux, static or dynamic, `argc` is at `SP` and `argv` starts at `SP + 8` on entry. A dynamic Linux entry also receives a finalizer pointer in `DX` (amd64) or `X0` (arm64) from `ld.so`; rt0 ignores it. Library destructors are not promised. On darwin, `dyld` calls `_main` with `argc` in `X0` and `argv` in `X1`, per the C ABI; after step 2, rt0 copies `argc` and the `argv` pointers to the top of the Lingua stack, so `rt.argp` points to the same block as on Linux.
 2. Map the 64 MiB stack, set `rt.stack_limit`, and switch `SP`.
 3. If `main` takes `Process`, build it: `program` and `args` from `argv` (C strings copied into Text blocks), `os` and `arch` from rodata, `pid`, `thread` as `Thread(gettid, "main")`, `parallelism`.
 4. Call `main` with the Lingua ABI.
-5. Exit 0.
+5. Exit with `main`'s result when it returns an integer, and 0 otherwise.
 
-A dynamic Linux binary does not go through `__libc_start_main`. `ld.so` has already run `libc.so.6`'s initializers and set up thread-local storage before it jumps to `e_entry`, and the shims call only system-call wrappers whose one piece of libc state is `errno`. Go's internally linked dynamic binaries rely on the same property.
+A program that uses `stdio`, `fs`, or an adapter takes two more steps before `main`. It ignores `SIGPIPE`, so a write to a closed pipe is an error and not a signal. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened. The Rust runtime does the same for `lingua run`. A program that uses none of this keeps the code and imports it has without them.
+
+When `main` returns, a binary with an adapter ends through the C library's `exit`, which flushes C stdio. A fault or an exception ends through `_exit` and does not.
+
+A dynamic Linux binary does not go through `__libc_start_main`. `ld.so` has already run `libc.so.6`'s initializers and set up thread-local storage before it jumps to `e_entry`, and the shims call only system-call wrappers whose one piece of libc state is `errno`. Go's internally linked dynamic binaries rely on the same property. A host adapter uses more of the C library than that; what was checked is in [Risks](runtime-resources.md#risks).
 
 An argument that is not valid UTF-8 is copied with each invalid sequence replaced by U+FFFD, the same rule as Rust's `String::from_utf8_lossy`. That rule is not in `lingua1.md` yet; see [Open Questions](#open-questions).
 
@@ -507,14 +535,14 @@ An argument that is not valid UTF-8 is copied with each invalid sequence replace
 
 | Target | Default | `--dynamic` |
 |---|---|---|
-| `linux/*` | static: raw shims, no `PT_INTERP`, no imports | C shims, `PT_INTERP`, `DT_NEEDED libc.so.6` |
+| `linux/*` | static: raw shims, no `PT_INTERP`, no imports | C shims, `PT_INTERP`, `DT_NEEDED libc.so.6`, then one per adapter |
 | `darwin/arm64` | dynamic: C shims, `LC_LOAD_DYLIB libSystem.B.dylib` | accepted, no change |
 
 darwin is dynamic because macOS gives no other choice. It has no stable system-call ABI: Apple supports only `libSystem` as the kernel interface, and system-call numbers have changed between releases. Go called the kernel directly on darwin until Go 1.11 and moved to `libSystem` after that broke. Apple also does not support static executables on macOS. The supported shape is a Mach-O loaded by `/usr/lib/dyld` through `LC_MAIN`, and on `darwin/arm64` the kernel kills an executable at exec unless it carries a code signature, at least ad-hoc.
 
 There is no `--static` flag. Static is already the Linux default, and darwin cannot be static. `lingua build --static` is a usage error (exit 2) with a message that says what to do: "static is the default on linux; darwin binaries always link libSystem; remove --static".
 
-**Imports.** The link set's shims declare imports as `(library, symbol)` pairs. v1 has exactly one library per target: `libc.so.6` on Linux and `/usr/lib/libSystem.B.dylib` on darwin. Each distinct import gets one 8-byte slot, `got.<symbol>`, in a writable segment that becomes read-only after load. A C shim calls through its slot:
+**Imports.** The link set's shims declare imports as `(library, symbol)` pairs. The first library is `libc.so.6` on Linux and `/usr/lib/libSystem.B.dylib` on darwin. Each [host adapter](runtime-resources.md#linking-an-adapter) adds one library and two symbols per operation, the operation and its `release`. An adapter on Linux requires `--dynamic`, because a static binary has no loader. Each distinct import gets one 8-byte slot, `got.<symbol>`, in a writable segment that becomes read-only after load. A C shim calls through its slot:
 
 ```text
 amd64:  MOVQ  got.write(SB), AX       (* 48 8b 05 <pcrel32>: mov rax, [rip + disp] *)
@@ -528,10 +556,14 @@ The slot is an ordinary data symbol, so these use the ordinary `Pcrel32`, `AdrpP
 
 | Container | Library | Per slot | Binding |
 |---|---|---|---|
-| ELF | `DT_NEEDED libc.so.6` | an undefined `STB_GLOBAL STT_FUNC` symbol in `.dynsym`, and an `R_X86_64_GLOB_DAT` (6) or `R_AARCH64_GLOB_DAT` (1025) entry in `.rela.dyn` | `DT_FLAGS = DF_BIND_NOW`, `DT_FLAGS_1 = DF_1_NOW`; `PT_GNU_RELRO` covers `.got` |
-| Mach-O | `LC_LOAD_DYLIB`, ordinal 1 | an undefined symbol in `LC_SYMTAB`, an indirect-symbol entry for `__got` | non-lazy bind opcodes in `LC_DYLD_INFO_ONLY` |
+| ELF | `DT_NEEDED libc.so.6`, then `DT_NEEDED <basename>` per adapter and `DT_RUNPATH $ORIGIN` | an undefined `STB_GLOBAL STT_FUNC` symbol in `.dynsym`, and an `R_X86_64_GLOB_DAT` (6) or `R_AARCH64_GLOB_DAT` (1025) entry in `.rela.dyn` | `DT_FLAGS = DF_BIND_NOW`, `DT_FLAGS_1 = DF_1_NOW`; `PT_GNU_RELRO` covers `.got` |
+| Mach-O | `LC_LOAD_DYLIB`, ordinal 1; `LC_LOAD_DYLIB @executable_path/<basename>` per adapter, with the next ordinals | an undefined symbol in `LC_SYMTAB`, an indirect-symbol entry for `__got` | non-lazy bind opcodes in `LC_DYLD_INFO_ONLY` |
 
-All bindings are immediate. There is no PLT, no lazy-binding stub, and no `__stubs` section. A later FFI that resolves the Host ABI question in `lingua1.md` adds `(library, symbol)` pairs to the same table: another `DT_NEEDED` or `LC_LOAD_DYLIB`, more slots, and nothing new in selection or encoding.
+All bindings are immediate. There is no PLT, no lazy-binding stub, and no `__stubs` section. An adapter adds `(library, symbol)` pairs to the same table, and nothing new in selection or encoding.
+
+The binary holds an adapter's file name and not its path, so output stays reproducible and has no host path in it. The adapter ships in the same directory as the executable. On Linux, `LD_LIBRARY_PATH` overrides that. `libc.so.6` is first so that an adapter that exports a symbol called `write` does not replace the runtime's. An adapter's own dependencies are its own `DT_NEEDED` entries.
+
+The linker reads the library's symbol table to give `L081` before anything runs: `.dynsym` in ELF64, `LC_SYMTAB` in Mach-O. The reader only reads. It copies no code.
 
 #### What is not settled
 
@@ -796,7 +828,7 @@ With `--dynamic` the file adds:
 | `.dynamic`, `.got` | in the data segment |
 | `PT_DYNAMIC` | covers `.dynamic` |
 | `PT_GNU_RELRO` | covers `.dynamic` and `.got` |
-| `.dynamic` entries | `DT_NEEDED libc.so.6`, `DT_HASH`, `DT_SYMTAB`, `DT_STRTAB`, `DT_STRSZ`, `DT_SYMENT`, `DT_RELA`, `DT_RELASZ`, `DT_RELAENT`, `DT_FLAGS = DF_BIND_NOW`, `DT_FLAGS_1 = DF_1_NOW`, `DT_NULL` |
+| `.dynamic` entries | `DT_NEEDED libc.so.6`, with adapters `DT_NEEDED <basename>` for each and `DT_RUNPATH $ORIGIN`, `DT_HASH`, `DT_SYMTAB`, `DT_STRTAB`, `DT_STRSZ`, `DT_SYMENT`, `DT_RELA`, `DT_RELASZ`, `DT_RELAENT`, `DT_FLAGS = DF_BIND_NOW`, `DT_FLAGS_1 = DF_1_NOW`, `DT_NULL` |
 
 The executable stays `ET_EXEC` at the fixed base, so the only relocations are the `GLOB_DAT` entries for import slots. Import symbols are unversioned and bind to glibc's default version.
 
@@ -809,11 +841,11 @@ The executable stays `ET_EXEC` at the fixed base, so the only relocations are th
 | `LC_SEGMENT_64 __DATA_CONST` | `__got`, one slot per import; R+W at load, read-only after `dyld` binds |
 | `LC_SEGMENT_64 __DATA` | `__bss`; R+W |
 | `LC_SEGMENT_64 __LINKEDIT` | bind opcodes, symbol and string tables, code signature |
-| `LC_DYLD_INFO_ONLY` | non-lazy bind opcodes for the `__got` slots, ordinal 1 (`libSystem`) |
+| `LC_DYLD_INFO_ONLY` | non-lazy bind opcodes for the `__got` slots, ordinal 1 (`libSystem`), and 2 and up for adapters |
 | `LC_SYMTAB`, `LC_DYSYMTAB` | the undefined import symbols, indirect symbol table for `__got` |
 | `LC_LOAD_DYLINKER` | `/usr/lib/dyld` |
 | `LC_MAIN` | `entryoff` of `_main` (rt0), stack size 0 |
-| `LC_LOAD_DYLIB` | `/usr/lib/libSystem.B.dylib` |
+| `LC_LOAD_DYLIB` | `/usr/lib/libSystem.B.dylib`, then `@executable_path/<basename>` for each adapter |
 | `LC_BUILD_VERSION` | platform macOS, `minos` 11.0, SDK 11.0, no tools |
 | `LC_CODE_SIGNATURE` | offset and size of the signature at the end of `__LINKEDIT` |
 
@@ -864,10 +896,11 @@ Both profiles hold only what `rt.entry` reaches. The playground's `lingua_compil
 
 ### CLI
 
-`lingua build` keeps its `lingua1.md` interface, including `--dynamic`, and gains `--target`. Two dump commands are added beside `lex` and `parse`.
+`lingua build` keeps its `lingua1.md` interface, including `--dynamic`, and gains `--target` and `--adapter`. Two dump commands are added beside `lex` and `parse`, and `header` prints the C interface of a user resource.
 
 ```text
-lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--refresh | --offline] [PATH ...]
+lingua build [--source-root PATH] [--target TARGET] [--dynamic] [--adapter MODULE.RESOURCE=PATH]... [--refresh | --offline] [PATH ...]
+lingua header [--source-root PATH] FILE
 lingua lir [--profile debug|release] PATH
 lingua asm [--target TARGET] [--profile debug|release] PATH
 ```
@@ -884,9 +917,11 @@ A standing runner (`lingua build --serve`) keeps parsed modules, check results, 
 
 The runner's messages start with a protocol version, and each job names its target. A runner refuses jobs of another version without reading them, and the client says to stop the runner and start it again. A stop message has the same bytes after the version in every protocol, so any `lingua` can stop a runner of protocol 3 or later.
 
+A runner reads each adapter's symbol table for each job and does not keep it, because the library can be rebuilt between jobs.
+
 A check that ran a provider or `fs.read` is not kept, because its result depends on more than the key. A `--refresh` job reuses nothing and replaces what it computes. Each kind has an entry cap, and the least recently used entry is dropped first.
 
-`--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
+`--adapter` and `lingua header` are specified in [Linking an adapter](runtime-resources.md#linking-an-adapter) and [`lingua header`](runtime-resources.md#lingua-header), and their errors in `lingua1.md`, API. `--dynamic` is described in [Link modes and imports](#link-modes-and-imports); `--static` is a usage error with the message given there. `--target` defaults to the host. An unsupported or malformed value is exit 2, and the message lists the supported targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `wasm32`. A host that is not one of those targets must pass `--target`, and the error for a missing one says so. `lingua lir` and `lingua asm` run `check` first and exit 1 with its diagnostics if it fails. They apply `L074` and `L075`, as `build` does. `lingua asm` without `--target` uses the host, and on an unsupported host it uses `linux/amd64` so goldens are stable.
 
 `--profile` picks the LIR the dump is built from, as for a `lingua build` job: `release` promotes compound literals to rodata, fuses matched checked indexes, searches for the arm of a large match, and passes the parts of short texts as arguments while lowering (see [Lowering](#lowering-tir-to-lir)), and then runs `opt::optimize` (`src/build/opt`), and `debug`, the default, does none of these. For amd64, `lingua asm` then prints the [release selection](#release-selection). The optimizer repeats `cfg.rs`, `sroa.rs`, `constprop.rs`, and `dce.rs` until nothing changes, up to three times, after `rc.rs` adds reference counts (see [Memory](#memory)). `lingua lir --profile release` is their dump, with the `rt.drop.<type>` functions after the user's:
 
@@ -967,6 +1002,7 @@ src/sha256.rs             SHA-256
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
 | Binary output drifts from interpreter output | Low | Reports are rendered by the interpreter's own function at build time. Parity fixtures |
 | Misaligned `SP` at a `libSystem` call on arm64 | Low | Frames are multiples of 16 by construction. Container and end-to-end tests on darwin |
+| The C library misbehaves for an adapter in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64 only. Details in [Risks](runtime-resources.md#risks) |
 | `percent` 64-bit identity is wrong | Low | Exhaustive test at `of = INT_MAX`, random tests against `u128` |
 
 ---
@@ -1014,13 +1050,11 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 ## Open Questions
 
-**Foreign libraries.** Dynamic linking in v1 loads only the system C library. A foreign library needs the Host ABI that `lingua1.md` leaves open for `L072`: argument and `Result` layout across the boundary and ownership of resources. Once that is specified, a foreign library is one more `(library, symbol)` import, a `DT_NEEDED` or `LC_LOAD_DYLIB` entry, and more GOT slots. Nothing in the import mechanism has to change. Whether such a library may be static (an archive linked at build) is part of that question, not of this design.
+**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. An adapter for this target is `L081`, because it has no shared libraries.
 
 **`L077` versus reusing `L047`.** `L047` is the implementation-limit code and already covers heap. Stack exhaustion could be `L047` with summary "stack overflow" instead of a new code. A new code keeps one meaning per code, which is the catalog's stated rule.
 
 **Out-of-memory span.** Passing a site id to every `rt.alloc` call would give `L047` a span, at the cost of one argument per allocation. Not done in v1.
-
-**Host ABI for resource calls.** Unchanged from `lingua1.md`. The Lingua ABI here is internal and is not that boundary. `L072` stays.
 
 **Platform details** listed under [What is not settled](#what-is-not-settled) are to be verified before PR 18.6.
 
