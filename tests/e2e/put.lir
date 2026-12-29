@@ -1,0 +1,308 @@
+fn put.show params=3 vregs=26 stack=site.0
+b0:
+  v3 = load v0, 0
+  v4 = call rt.int_to_text(v3)
+  v5 = const 16
+  v6 = call rt.alloc(v5)
+  v7 = const 1
+  store v6, 0, v7
+  store v6, 8, v4
+  v8 = call rt.text_concat(v6)
+  v9 = move v8
+  v10 = move v0
+  v11 = load v10, 0
+  v12 = const 0
+  v13 = move v12
+  jump b1
+b1:
+  v14 = lt v13, v11
+  branch v14, b2, b3
+b2:
+  v15 = const 3
+  v16 = shl v13, v15
+  v17 = add v10, v16
+  v18 = load v17, 8
+  v19 = addr str.0
+  v20 = addr str.1
+  v21 = const 40
+  v22 = call rt.alloc(v21)
+  v23 = const 4
+  store v22, 0, v23
+  store v22, 8, v9
+  store v22, 16, v19
+  store v22, 24, v18
+  store v22, 32, v20
+  v24 = call rt.text_concat(v22)
+  v9 = move v24
+  v25 = const 1
+  v13 = add v13, v25
+  jump b1
+b3:
+  ret v9
+
+fn put.swap_in params=3 vregs=16 stack=site.1
+b0:
+  v3 = call rt.put(v0, v1, v2)
+  v4 = load v3, 0
+  v5 = const 0
+  v6 = eq v4, v5
+  branch v6, b3, b2
+b1:
+  v15 = const 0
+  ret v15
+b2:
+  v10 = load v3, 0
+  v11 = const 1
+  v12 = eq v10, v11
+  branch v12, b5, b4
+b3:
+  v7 = load v3, 8
+  v8 = move v7
+  v9 = move v8
+  v0 = move v9
+  tailcall put.show
+b4:
+  raise site.2
+b5:
+  v13 = load v3, 8
+  v14 = addr str.2
+  ret v14
+
+fn put.main params=0 vregs=138 stack=site.3
+b0:
+  v0 = const 1
+  v1 = call rt.int_to_text(v0)
+  v2 = const 16
+  v3 = call rt.alloc(v2)
+  v4 = const 1
+  store v3, 0, v4
+  store v3, 8, v1
+  v5 = call rt.text_concat(v3)
+  v6 = addr str.3
+  v7 = const 3
+  v8 = call rt.int_to_text(v7)
+  v9 = const 16
+  v10 = call rt.alloc(v9)
+  v11 = const 1
+  store v10, 0, v11
+  store v10, 8, v8
+  v12 = call rt.text_concat(v10)
+  v13 = const 32
+  v14 = call rt.alloc(v13)
+  v15 = const 3
+  store v14, 0, v15
+  store v14, 8, v5
+  store v14, 16, v6
+  store v14, 24, v12
+  v16 = move v14
+  v17 = const -1
+  v18 = const 4
+  v19 = move v18
+  v20 = move v17
+  jump b1
+b1:
+  v21 = lt v20, v19
+  branch v21, b2, b3
+b2:
+  v22 = move v20
+  v23 = call rt.int_to_text(v22)
+  v24 = addr str.4
+  v25 = call rt.int_to_text(v22)
+  v26 = addr str.5
+  v27 = const 24
+  v28 = call rt.alloc(v27)
+  v29 = const 2
+  store v28, 0, v29
+  store v28, 8, v25
+  store v28, 16, v26
+  v30 = call rt.text_concat(v28)
+  v31 = call put.swap_in(v16, v22, v30)
+  v32 = const 32
+  v33 = call rt.alloc(v32)
+  v34 = const 3
+  store v33, 0, v34
+  store v33, 8, v23
+  store v33, 16, v24
+  store v33, 24, v31
+  v35 = call rt.text_concat(v33)
+  v36 = call rt.log(v35)
+  v37 = const 1
+  v20 = add v20, v37
+  jump b1
+b3:
+  v38 = const 8
+  v39 = call rt.alloc(v38)
+  v40 = const 0
+  store v39, 0, v40
+  v41 = const 0
+  v42 = addr str.6
+  v43 = call put.swap_in(v39, v41, v42)
+  v44 = call rt.log(v43)
+  v45 = const 9223372036854775807
+  v46 = addr str.6
+  v47 = call put.swap_in(v16, v45, v46)
+  v48 = call rt.log(v47)
+  v49 = const 0
+  v50 = call put.show(v16, v49, v49)
+  v51 = call rt.log(v50)
+  v53 = const 0
+  v54 = call rt.list_index(v16, v53)
+  v55 = load v54, 0
+  v56 = const 0
+  v57 = eq v55, v56
+  branch v57, b6, b5
+b4:
+  v64 = move v52
+  v66 = const 0
+  v67 = call rt.put(v16, v66, v64)
+  v68 = load v67, 0
+  v69 = const 0
+  v70 = eq v68, v69
+  branch v70, b11, b10
+b5:
+  v60 = load v54, 0
+  v61 = const 1
+  v62 = eq v60, v61
+  branch v62, b8, b7
+b6:
+  v58 = load v54, 8
+  v59 = move v58
+  v52 = move v59
+  jump b4
+b7:
+  raise site.5
+b8:
+  v63 = load v54, 8
+  raise site.4
+b9:
+  v77 = const 0
+  v78 = call put.show(v65, v77, v77)
+  v79 = call rt.log(v78)
+  v81 = const 2
+  v82 = call rt.put(v16, v81, v64)
+  v83 = load v82, 0
+  v84 = const 0
+  v85 = eq v83, v84
+  branch v85, b16, b15
+b10:
+  v73 = load v67, 0
+  v74 = const 1
+  v75 = eq v73, v74
+  branch v75, b13, b12
+b11:
+  v71 = load v67, 8
+  v72 = move v71
+  v65 = move v72
+  jump b9
+b12:
+  raise site.7
+b13:
+  v76 = load v67, 8
+  raise site.6
+b14:
+  v92 = const 0
+  v93 = call put.show(v80, v92, v92)
+  v94 = call rt.log(v93)
+  v95 = const 1
+  v96 = const 2
+  v97 = const 3
+  v98 = const 32
+  v99 = call rt.alloc(v98)
+  v100 = const 3
+  store v99, 0, v100
+  store v99, 8, v95
+  store v99, 16, v96
+  store v99, 24, v97
+  v101 = move v99
+  v102 = const 0
+  v103 = const 3
+  v104 = move v103
+  v105 = move v102
+  jump b19
+b15:
+  v88 = load v82, 0
+  v89 = const 1
+  v90 = eq v88, v89
+  branch v90, b18, b17
+b16:
+  v86 = load v82, 8
+  v87 = move v86
+  v80 = move v87
+  jump b14
+b17:
+  raise site.9
+b18:
+  v91 = load v82, 8
+  raise site.8
+b19:
+  v106 = lt v105, v104
+  branch v106, b20, b21
+b20:
+  v107 = move v105
+  v109 = mul v107, v107
+  v110 = call rt.put(v101, v107, v109)
+  v111 = load v110, 0
+  v112 = const 0
+  v113 = eq v111, v112
+  branch v113, b24, b23
+b21:
+  v121 = move v101
+  v122 = load v121, 0
+  v123 = const 0
+  v124 = move v123
+  jump b27
+b22:
+  v101 = move v108
+  v120 = const 1
+  v105 = add v105, v120
+  jump b19
+b23:
+  v116 = load v110, 0
+  v117 = const 1
+  v118 = eq v116, v117
+  branch v118, b26, b25
+b24:
+  v114 = load v110, 8
+  v115 = move v114
+  v108 = move v115
+  jump b22
+b25:
+  raise site.11
+b26:
+  v119 = load v110, 8
+  raise site.10
+b27:
+  v125 = lt v124, v122
+  branch v125, b28, b29
+b28:
+  v126 = const 3
+  v127 = shl v124, v126
+  v128 = add v121, v127
+  v129 = load v128, 8
+  v130 = call rt.int_to_text(v129)
+  v131 = const 16
+  v132 = call rt.alloc(v131)
+  v133 = const 1
+  store v132, 0, v133
+  store v132, 8, v130
+  v134 = call rt.text_concat(v132)
+  v135 = call rt.log(v134)
+  v136 = const 1
+  v124 = add v124, v136
+  jump b27
+b29:
+  v137 = const 0
+  ret v137
+
+site.0 fault L077 put.lf:1:1
+site.1 fault L077 put.lf:15:1
+site.2 internal put.lf:24:9
+site.3 fault L077 put.lf:30:1
+site.4 exception put.lf:40:21
+site.5 internal put.lf:40:15
+site.6 exception put.lf:41:43
+site.7 internal put.lf:41:12
+site.8 exception put.lf:42:43
+site.9 internal put.lf:42:12
+site.10 exception put.lf:45:55
+site.11 internal put.lf:45:16

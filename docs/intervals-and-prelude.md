@@ -5,10 +5,10 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed, except steps 1 to 3 and 7 of the [Implementation Plan](#implementation-plan): `euler/` has no dummy loop sums, ranges are computed, drop overflow checks, and decide acceptance, and the scalar and text functions are in the prelude. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed, except steps 1 to 3 and 6 to 8 of the [Implementation Plan](#implementation-plan): `euler/` has no dummy loop sums, ranges are computed, drop overflow checks, and decide acceptance, a vacuous `set` is `L083`, and the scalar, text, and list functions are in the prelude. The list functions always copy. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
-The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude had no `min`, no `abs`, and almost no text operations, and it has no way to build a list of N elements in less than O(N²).
+The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude had no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
 
 ---
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7, with compile-time `L040` for `abs` alone. The `L083` parts of items 3 and 8, and item 9, landed with step 6.
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7, with compile-time `L040` for `abs` alone. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The five list functions of items 4 and 7 landed with step 8. The self-update cost guarantee of item 4 waits for step 9.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -648,5 +648,5 @@ Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and c
 5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.
 6. **`L083`.** Done in #197. After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** Done in #198. `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.
-8. **List functions.** `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.
+8. **List functions.** Done in #199. `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.
 9. **In-place updates.** The capacity word in lowering and in the interpreter. Tests alias the list before an update through each kind of read in the [table](#in-place-list-updates), and a test bounds the heap that N appends use. Then `problem008` and `problem010` move to the versions above.

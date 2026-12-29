@@ -91,6 +91,16 @@ fn text(v: &Value) -> Eval<Text> {
     }
 }
 
+fn argument(args: &[Value], i: usize) -> Eval<&Value> {
+    args.get(i)
+        .ok_or_else(|| internal("a prelude call is missing an argument"))
+}
+
+// `None` if no list is that long
+fn index(v: &Value) -> Eval<Option<usize>> {
+    Ok(usize::try_from(int(v)?).ok())
+}
+
 fn list(v: &Value) -> Eval<Items> {
     match v {
         Value::List(items) => Ok(items.clone()),
@@ -922,12 +932,52 @@ impl<'a> Machine<'a> {
             })
     }
 
+    // `slice`, `reverse`, `append`, `put`, or `repeat` of `args`
+    fn list_function(&mut self, span: Span, id: SymbolId, args: &[Value]) -> Eval<Value> {
+        let arg = |i: usize| argument(args, i);
+        match id {
+            prelude::SLICE => {
+                let items = list(arg(0)?)?;
+                let (low, high) = (index(arg(1)?)?, index(arg(2)?)?);
+                match low.zip(high).and_then(|(low, high)| items.get(low..high)) {
+                    Some(part) => {
+                        let part = self.list(span, part.to_vec())?;
+                        self.variant(span, prelude::OK, Some(part))
+                    }
+                    None => self.err(span, prelude::OUT_OF_RANGE),
+                }
+            }
+            prelude::REVERSE => {
+                let items = list(arg(0)?)?;
+                self.list(span, items.iter().rev().cloned().collect())
+            }
+            prelude::APPEND => {
+                let (items, item) = (list(arg(0)?)?, arg(1)?);
+                self.list(span, items.iter().chain([item]).cloned().collect())
+            }
+            prelude::PUT => {
+                let (items, at, item) = (list(arg(0)?)?, index(arg(1)?)?, arg(2)?);
+                let Some(at) = at.filter(|at| *at < items.len()) else {
+                    return self.err(span, prelude::OUT_OF_RANGE);
+                };
+                let mut items = items.to_vec();
+                items[at] = item.clone();
+                let items = self.list(span, items)?;
+                self.variant(span, prelude::OK, Some(items))
+            }
+            _ => {
+                // Charged before it is built, because the count can be anything
+                let count = index(arg(1)?)?.unwrap_or(usize::MAX);
+                let charge = self.charge(span, count.saturating_mul(8).saturating_add(8))?;
+                let items = vec![arg(0)?.clone(); count];
+                Ok(Value::List(Items::new(items, charge)))
+            }
+        }
+    }
+
     // A prelude function of `args`
     fn prelude(&mut self, span: Span, id: SymbolId, args: &[Value]) -> Eval<Value> {
-        let arg = |i: usize| {
-            args.get(i)
-                .ok_or_else(|| internal("a prelude call is missing an argument"))
-        };
+        let arg = |i: usize| argument(args, i);
         match id {
             prelude::TRIM => {
                 let t = text(arg(0)?)?;
@@ -978,6 +1028,11 @@ impl<'a> Machine<'a> {
                 let (left, right) = (list(arg(0)?)?, list(arg(1)?)?);
                 self.list(span, left.iter().chain(right.iter()).cloned().collect())
             }
+            prelude::SLICE
+            | prelude::REVERSE
+            | prelude::APPEND
+            | prelude::PUT
+            | prelude::REPEAT => self.list_function(span, id, args),
             prelude::MAX => Ok(Value::Int(int(arg(0)?)?.max(int(arg(1)?)?))),
             prelude::MIN => Ok(Value::Int(int(arg(0)?)?.min(int(arg(1)?)?))),
             prelude::ABS => {

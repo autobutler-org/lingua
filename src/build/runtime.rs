@@ -71,6 +71,11 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
             counted_join("rt.join", false),
             counted_join("rt.join.heap", true),
             list_index("rt.list_index.heap", true),
+            slice("rt.slice.heap", true),
+            reverse("rt.reverse.heap", true),
+            append("rt.append.heap", true),
+            put("rt.put.heap", true),
+            repeat("rt.repeat.heap", true),
         ]
     } else {
         vec![alloc(), join()]
@@ -101,6 +106,11 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         result("rt.ok", 0),
         result("rt.err", 1),
         list_index("rt.list_index", false),
+        slice("rt.slice", false),
+        reverse("rt.reverse", false),
+        append("rt.append", false),
+        put("rt.put", false),
+        repeat("rt.repeat", false),
         int_in_int(),
         int_in_text(),
         percent(),
@@ -1184,6 +1194,120 @@ fn list_index(name: &str, heap: bool) -> LirFn {
         b.ret(Some(ok));
     });
     ret_err(&mut b, OUT_OF_RANGE);
+    b.finish()
+}
+
+// list.elems[i] = elem, which `heap` says is counted
+fn share_elem(b: &mut FnBuilder, heap: bool, list: VReg, i: VReg, elem: VReg) {
+    if heap {
+        b.call_void("rt.inc", &[elem]);
+    }
+    let at = elem_addr(b, list, i);
+    b.store(at, 0, elem);
+}
+
+// The first `count` elements of `to` from the ones at `from`
+fn share_elems(b: &mut FnBuilder, heap: bool, to: VReg, from: VReg, count: VReg) {
+    let three = b.konst(3);
+    let bytes = b.bin(BinOp::Shl, count, three);
+    let start = add_n(b, to, 8);
+    b.call_void("rt.copy", &[start, from, bytes]);
+    if heap {
+        for_each(b, count, |b, i| {
+            let at = elem_addr(b, to, i);
+            let elem = b.load(at, 0);
+            b.call_void("rt.inc", &[elem]);
+        });
+    }
+}
+
+fn ret_ok(b: &mut FnBuilder, value: VReg) {
+    let ok = b.call("rt.ok", &[value]);
+    b.ret(Some(ok));
+}
+
+// rt.slice(list, low, high) -> Ok(list) or Err(OutOfRange) unless 0 <= low <= high <= length.
+// `heap` is whether the elements are counted, here and in the routines below.
+fn slice(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 3, None);
+    let len = b.load(0, 0);
+    // Unsigned, so a negative bound is past every length
+    let past = b.cmp(CmpOp::ULt, len, 2);
+    let crossed = b.cmp(CmpOp::ULt, 2, 1);
+    let outside = b.bin(BinOp::Or, past, crossed);
+    b.if_(outside, |b| ret_err(b, OUT_OF_RANGE));
+    let count = sub(&mut b, 2, 1);
+    let list = list_new(&mut b, count);
+    let from = elem_addr(&mut b, 0, 1);
+    share_elems(&mut b, heap, list, from, count);
+    ret_ok(&mut b, list);
+    b.finish()
+}
+
+// rt.reverse(list) -> list
+fn reverse(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 1, None);
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, len);
+    let top = add_n(&mut b, len, -1);
+    for_each(&mut b, len, |b, i| {
+        let at = elem_addr(b, 0, i);
+        let elem = b.load(at, 0);
+        let to = sub(b, top, i);
+        share_elem(b, heap, list, to, elem);
+    });
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.append(list, item) -> list
+fn append(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    let len = b.load(0, 0);
+    let count = add_n(&mut b, len, 1);
+    let list = list_new(&mut b, count);
+    let from = add_n(&mut b, 0, 8);
+    share_elems(&mut b, heap, list, from, len);
+    share_elem(&mut b, heap, list, len, 1);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.put(list, i, item) -> Ok(list) or Err(OutOfRange)
+fn put(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 3, None);
+    let len = b.load(0, 0);
+    let inside = b.cmp(CmpOp::ULt, 1, len);
+    b.if_(inside, |b| {
+        let list = list_new(b, len);
+        let from = add_n(b, 0, 8);
+        share_elems(b, heap, list, from, len);
+        if heap {
+            // `list` holds the element too, so this is not its last owner
+            let at = elem_addr(b, list, 1);
+            let replaced = b.load(at, 0);
+            dec(b, replaced, |_| {});
+        }
+        share_elem(b, heap, list, 1, 2);
+        ret_ok(b, list);
+    });
+    ret_err(&mut b, OUT_OF_RANGE);
+    b.finish()
+}
+
+// rt.repeat(item, count) -> list
+fn repeat(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    // Past the address space, and the size in bytes could wrap
+    let most = b.konst(1 << 48);
+    let huge = b.cmp(CmpOp::ULt, most, 1);
+    b.if_(huge, |b| {
+        let oom = b.addr(OOM);
+        b.call_void("rt.die", &[oom]);
+    });
+    let list = list_new(&mut b, 1);
+    for_each(&mut b, 1, |b, i| share_elem(b, heap, list, i, 0));
+    b.ret(Some(list));
     b.finish()
 }
 

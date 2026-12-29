@@ -207,7 +207,7 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Return(Call(g, args))`, `g` another user function | arguments into new vregs in source order, `Move`s into the parameters, `TailCall g` |
 | `Assert(c, m)` | `Branch(c, next, fail)`, `fail` ends in `Raise` of a new exception site |
 | `Fail(m)` | `Raise` of a new exception site |
-| prelude `trim`, `lower`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, `bytes`, `length`, `max`, `min`, `abs` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` and `min` are `Cmp` and a branch. `abs` is a `Cmp` with 0 and, for a negative operand, `Neg` with an `L040` site, or a plain subtraction from 0 if the exact range excludes `INT_MIN`. An operand that is never negative is its own `abs` |
+| prelude `trim`, `lower`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, `bytes`, `slice`, `reverse`, `append`, `put`, `repeat`, `length`, `max`, `min`, `abs` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` and `min` are `Cmp` and a branch. `abs` is a `Cmp` with 0 and, for a negative operand, `Neg` with an `L040` site, or a plain subtraction from 0 if the exact range excludes `INT_MIN`. An operand that is never negative is its own `abs` |
 
 A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above. In debug, a `List<Int>` const is an `rt.alloc` and one store per element at each use.
 
@@ -430,7 +430,7 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.inc` | `(ptr)` | release only; one more owner |
 | `rt.drop` | `(ptr)` | release only; one owner fewer, and `rt.free` after the last |
 | `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register under both ABIs, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
-| `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` (`site.oom`), `rt.split`, and `rt.replace` |
+| `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` and `rt.repeat` (`site.oom`), `rt.split`, and `rt.replace` |
 | `rt.write_all` | `(fd, ptr, len) -> 0 or -errno` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
 | `rt.host_init` | `()` | ignores `SIGPIPE` and opens `/dev/null` on each closed standard descriptor (see [rt0](#per-target-layer)) |
@@ -460,6 +460,11 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.bytes` | `(text) -> list` | one word per byte |
 | `rt.join` | `(left, right) -> list` | new list, both element runs copied; release takes over `left` and may grow it in place. `rt.join.heap` also counts the elements |
 | `rt.list_index` | `(list, i) -> Result` | `Ok(elem)` or `Err(OutOfRange)`; `rt.list_index.heap` also counts the element |
+| `rt.slice` | `(list, low, high) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` unless `0 <= low <= high <= length`. This routine and the four below always copy, and `.heap` after the name also counts the elements that the new list shares |
+| `rt.reverse` | `(list) -> list` | one new list |
+| `rt.append` | `(list, item) -> list` | one new list, one element longer |
+| `rt.put` | `(list, i, item) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` |
+| `rt.repeat` | `(item, count) -> list` | one new list; a `count` over 2^48 dies with `site.oom` before its size can wrap |
 | `rt.int_in_text` | `(text, lo, hi) -> Result` | `lingua1.md` `int_in` table: optional `-`, digits, no spaces |
 | `rt.int_in_int` | `(n, lo, hi) -> Result` | range test |
 | `rt.percent` | `(part, of, round) -> i64` | below |

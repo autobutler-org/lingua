@@ -521,6 +521,11 @@ impl<'a> FnLowerer<'a, '_> {
             prelude::ENDS_WITH => "rt.ends_with",
             prelude::CHARS => "rt.chars",
             prelude::BYTES => "rt.bytes",
+            prelude::SLICE => "rt.slice",
+            prelude::REVERSE => "rt.reverse",
+            prelude::APPEND => "rt.append",
+            prelude::PUT => "rt.put",
+            prelude::REPEAT => "rt.repeat",
             prelude::SPLIT | prelude::REPLACE => {
                 let site = self.program.fault_site(self.module, expr.span, &["L046"]);
                 let mut values = values;
