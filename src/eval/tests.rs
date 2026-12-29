@@ -346,6 +346,20 @@ end fn grow
     );
 }
 
+#[test]
+fn a_repeat_past_the_heap_is_refused_before_it_is_built() {
+    for count in ["10000000", "9223372036854775807"] {
+        let source = faulting(
+            count,
+            "  return length(repeat(item: 0, count: max(a: 0, b: n)))",
+        );
+        assert_eq!(
+            summaries(&source),
+            ["L047: example \"faults\" exceeded the 64 MiB heap limit"]
+        );
+    }
+}
+
 // 400 lists of 256 KiB, 100 MiB in all
 const CHURN: &str = "fn churn(n: Int) -> Int
   pure

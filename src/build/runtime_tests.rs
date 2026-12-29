@@ -298,6 +298,79 @@ fn join_copies_both_runs() {
     });
 }
 
+// Ok(list) as its elements
+fn list_result(m: &Machine, value: u64) -> Result<Vec<u64>, &'static str> {
+    result(m, value).map(|list| m.read_list(list))
+}
+
+#[test]
+fn slice_is_ok_only_inside_the_list() {
+    with_machine(|m| {
+        for elems in [&[][..], &[7], &[1, 2, 3]] {
+            let list = m.list(elems);
+            let bounds = [-1, 0, 1, 2, 3, 4, i64::MIN, i64::MAX];
+            for low in bounds {
+                for high in bounds {
+                    let args = [list, low.cast_unsigned(), high.cast_unsigned()];
+                    let got = call(m, "rt.slice", &args);
+                    let want = usize::try_from(low)
+                        .ok()
+                        .zip(usize::try_from(high).ok())
+                        .and_then(|(low, high)| elems.get(low..high))
+                        .map(<[u64]>::to_vec)
+                        .ok_or("OutOfRange");
+                    assert_eq!(list_result(m, got), want, "{elems:?} {low} {high}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn reverse_append_and_put_copy_the_list() {
+    with_machine(|m| {
+        for elems in [&[][..], &[7], &[1, 2], &[1, 2, 3]] {
+            let list = m.list(elems);
+            let out = call(m, "rt.reverse", &[list]);
+            let want: Vec<u64> = elems.iter().rev().copied().collect();
+            assert_eq!(m.read_list(out), want);
+            let out = call(m, "rt.append", &[list, 9]);
+            assert_eq!(m.read_list(out), [elems, &[9]].concat());
+            for i in [-1, 0, 1, 2, 3, i64::MIN, i64::MAX] {
+                let out = call(m, "rt.put", &[list, i.cast_unsigned(), 9]);
+                let mut want = elems.to_vec();
+                let want = match usize::try_from(i).ok().and_then(|i| want.get_mut(i)) {
+                    Some(elem) => {
+                        *elem = 9;
+                        Ok(want)
+                    }
+                    None => Err("OutOfRange"),
+                };
+                assert_eq!(list_result(m, out), want, "{elems:?} {i}");
+            }
+            assert_eq!(m.read_list(list), elems, "the argument does not change");
+        }
+    });
+}
+
+#[test]
+fn repeat_fills_a_list_or_runs_out_of_memory() {
+    with_machine(|m| {
+        for count in [0, 1, 5] {
+            let out = call(m, "rt.repeat", &[7, count]);
+            assert_eq!(m.read_list(out), vec![7; usize::try_from(count).unwrap()]);
+        }
+    });
+    // The size in bytes would wrap
+    for profile in [Profile::Debug, Profile::Release] {
+        for count in [1 << 60, (1 << 61) + 1, i64::MAX.cast_unsigned()] {
+            let functions = functions(profile);
+            let mut m = Machine::new(&functions, &[], profile);
+            assert_eq!(m.call("rt.repeat", &[7, count]), Err(Stop::Exit(1)));
+        }
+    }
+}
+
 #[test]
 fn list_index_is_ok_or_out_of_range() {
     with_machine(|m| {

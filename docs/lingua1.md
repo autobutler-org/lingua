@@ -105,7 +105,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **Upper bound of `at least`.** `Int at least N` is `N through 9223372036854775807`. There is no infinite integer in lingua1.
 
-**No shadowing, monomorphic user code.** Prelude functions may be polymorphic (`join`, `length`). User functions and user types are monomorphic. The checker is bidirectional against declared types. It is not a unification engine. Empty list `[]` does not synthesize; it only checks against an expected element type.
+**No shadowing, monomorphic user code.** Prelude functions may be polymorphic (`join`, `length`, `append`). User functions and user types are monomorphic. The checker is bidirectional against declared types. It is not a unification engine. Empty list `[]` does not synthesize; it only checks against an expected element type.
 
 **One file, one module, no import cycles.** The source root is a package of `.lf` files. `"money"` resolves to `{source_root}/money.lf`. There is no package manager. An import cycle is `L015`. A comptime value that depends on itself is `L061`, not a hang.
 
@@ -641,7 +641,7 @@ For `%`, drop `0` from `B`, and let `m` and `M` be the least and the greatest ma
 | every value in `A` has magnitude below `m` | `A` |
 | otherwise | from `max(La, -(M - 1))` if `La < 0`, else `0`; through `min(Ua, M - 1)` if `Ua > 0`, else `0` |
 
-Only the rules that accept or reject read `R(e)`: elimination to a bound and adoption above, and [dead branches](#dead-branches). A rule that produces a type reads types: an unannotated `let` or `var`, the element type of a list literal, match-arm join, the type arguments of `join`, and the index of a list literal. So `var x = 1 + 1` has type `Int at least 0`, and `set x += 1` checks.
+Only the rules that accept or reject read `R(e)`: elimination to a bound and adoption above, and [dead branches](#dead-branches). A rule that produces a type reads types: an unannotated `let` or `var`, the element type of a list literal, match-arm join, the type arguments of `join` and the other list functions, and the index of a list literal. So `var x = 1 + 1` has type `Int at least 0`, and `set x += 1` checks.
 
 There is no narrowing by control flow: after `if n >= 1`, `n` keeps its range. No relation between names is known: `x - x` is not known to be `0`.
 
@@ -715,6 +715,24 @@ Even when the source range is statically contained in the requested range, the t
 `length(list: List<T>) -> Int at least 0`, effect `pure`. One parameter, so the call is positional. The result is anonymous, not a nominal type.
 
 `join(left: List<T>, right: List<T>) -> List<T>`, effect `pure`. Both parameters have the same type, so both arguments are named. `T` is instantiated from a side that synthesizes. `[]` does not synthesize. If one argument is `[]` and the other synthesizes `List<T>`, check `[]` as that list. If both are `[]`, `L020`.
+
+```text
+slice(list: List<T>, low: Int, high: Int) -> Result<List<T>, BoundsError>
+reverse(list: List<T>) -> List<T>
+append(list: List<T>, item: T) -> List<T>
+put(list: List<T>, index: Int, item: T) -> Result<List<T>, BoundsError>
+repeat(item: T, count: Int at least 0) -> List<T>
+```
+
+All five have effect `pure` and return a new list. No list ever changes.
+
+- `slice` gives the elements `low` until `high`. It is `Err(OutOfRange)` unless `0 <= low <= high <= length(list)`. Nothing is clamped.
+- `put` gives `list` with element `index` replaced, or `Err(OutOfRange)` if there is no such element.
+- `repeat` takes a bound and not a `Result`, because `max(a: 0, b: n)` states the intent in one expression.
+
+`T` is the element type of `list`, and `item` checks against it, so a literal adopts it. For `append([], e)` and `repeat`, `T` is the type `item` synthesizes. `slice([], ...)`, `reverse([])`, and `put([], ...)` are `L020`.
+
+The [positional-call rule](#key-decisions) applies to the signature, and `T` counts as equal to any type it could be instantiated with. So `reverse(xs)` and `append(xs, e)` may be positional, because `List<T>` is never `T`. `low` and `high` of `slice`, `index` and `item` of `put`, and both arguments of `repeat` must be named, whatever `T` is in the call. `list` may be positional in every call.
 
 Indexing `e1[e2]`:
 
@@ -1747,6 +1765,11 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `replace` | `(text: Text, old: Text, new: Text) -> Text` | `pure` | every non-overlapping `old`, found left to right, becomes `new`. The result is not searched again. An empty `old` is `L046` (compile-time if the argument is the literal `""`, otherwise at run time). Named arguments |
 | `chars` | `(text: Text) -> List<Text>` | `pure` | one element per Unicode scalar, not per grapheme cluster: `e` and a combining accent are two. `chars("")` is `[]` |
 | `bytes` | `(text: Text) -> List<Int in 0 through 255>` | `pure` | the UTF-8 bytes. `length(bytes(t))` is the byte length. `List` is invariant, so this is not a `List<Int>`; each element still eliminates to `Int` |
+| `slice` | `(list: List<T>, low: Int, high: Int) -> Result<List<T>, BoundsError>` | `pure` | elements `low` until `high`. `Err(OutOfRange)` unless `0 <= low <= high <= length(list)`. `low` and `high` are named |
+| `reverse` | `(list: List<T>) -> List<T>` | `pure` | the elements, last first |
+| `append` | `(list: List<T>, item: T) -> List<T>` | `pure` | `list` with `item` at the end. Positional is legal |
+| `put` | `(list: List<T>, index: Int, item: T) -> Result<List<T>, BoundsError>` | `pure` | `list` with element `index` replaced. `Err(OutOfRange)` if there is no such element. `index` and `item` are named |
+| `repeat` | `(item: T, count: Int at least 0) -> List<T>` | `pure` | `count` copies of `item`. Named arguments |
 | `length` | `(list: List<T>) -> Int at least 0` | `pure` | function, not a method |
 | `log` | `(message: Text) -> Nothing` | ambient | legal in any effect |
 | `int_in` | special form | `pure` | |
@@ -2995,7 +3018,7 @@ Range { lo: i64, hi: i64 }
 
 `Nominal` for `Cents` points at the newtype symbol whose range is `0 through INT_MAX`. Anonymous `Int at least 0` is `Bound { lo: 0, hi: INT_MAX }` and is not the same `Type` as that nominal. The adoption rules in the typechecker produce a `Nominal` type on the TIR node; they do not unify the two.
 
-User functions have no type parameters. Prelude instantiations (`join`, `length`) store the substituted `Type` on the call node. There is no type-variable sort in `Type`.
+User functions have no type parameters. Prelude instantiations (`join`, `length`, `slice`, `reverse`, `append`, `put`, `repeat`) store the substituted `Type` on the call node. There is no type-variable sort in `Type`.
 
 ### Typed IR
 

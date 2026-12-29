@@ -76,13 +76,13 @@
                 :
                 (result int (nominal "AppError")))
               (arms
-                (arm (variant "Ok" (bind "ok#79")) (expr (local "ok#79" : int)))
+                (arm (variant "Ok" (bind "ok#84")) (expr (local "ok#84" : int)))
                 (arm
-                  (variant "Err" (bind "err#78"))
+                  (variant "Err" (bind "err#83"))
                   (statements
                     (return
                       (variant "Err"
-                        (local "err#78" : (nominal "AppError"))
+                        (local "err#83" : (nominal "AppError"))
                         :
                         (result int (nominal "AppError")))))))
               :
@@ -94,13 +94,13 @@
                 :
                 (result int (nominal "AppError")))
               (arms
-                (arm (variant "Ok" (bind "ok#82")) (expr (local "ok#82" : int)))
+                (arm (variant "Ok" (bind "ok#87")) (expr (local "ok#87" : int)))
                 (arm
-                  (variant "Err" (bind "err#81"))
+                  (variant "Err" (bind "err#86"))
                   (statements
                     (return
                       (variant "Err"
-                        (local "err#81" : (nominal "AppError"))
+                        (local "err#86" : (nominal "AppError"))
                         :
                         (result int (nominal "AppError")))))))
               :
@@ -111,18 +111,18 @@
               :
               (result int (nominal "AppError"))))))
       (fn "explain"
-        (params (param "problem#76" (nominal "AppError")))
+        (params (param "problem#81" (nominal "AppError")))
         text
         pure
         (examples
           (example "missing" function
             (inputs
-              (input "problem#76" (variant "Missing" : (nominal "AppError"))))
+              (input "problem#81" (variant "Missing" : (nominal "AppError"))))
             (value (text "missing" : text))))
         (statements
           (return
             (match
-              (local "problem#76" : (nominal "AppError"))
+              (local "problem#81" : (nominal "AppError"))
               (arms
                 (arm (variant "Missing") (expr (text "missing" : text)))
                 (arm
@@ -158,10 +158,10 @@
                   (expr
                     (concat (text "ok " : text) (local "value" : int) : text)))
                 (arm
-                  (variant "Err" (bind "problem#86"))
+                  (variant "Err" (bind "problem#91"))
                   (expr
                     (call "explain"
-                      (local "problem#86" : (nominal "AppError"))
+                      (local "problem#91" : (nominal "AppError"))
                       :
                       text))))
               :
