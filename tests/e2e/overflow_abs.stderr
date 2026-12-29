@@ -1,0 +1,6 @@
+9223372036854775807
+fault L040: arithmetic overflow
+  --> overflow_abs.lf:6:9
+   |
+ 6 |   log("{abs(bottom)}")
+   |         ^^^^^^^^^^^

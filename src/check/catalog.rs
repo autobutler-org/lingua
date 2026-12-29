@@ -54,7 +54,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L024",
         "Literal or static bound violation, including `L > U`",
     ),
-    ("L025", "Effect violation"),
+    (
+        "L025",
+        "Effect violation, including a redundant effect line on `main`",
+    ),
     (
         "L026",
         "`or return` with different error types and no mapping expression",
@@ -100,7 +103,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L046",
-        "`split` on an empty separator. Compile-time if the separator is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
+        "`split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
     ),
     (
         "L047",
@@ -177,7 +180,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L075",
-        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing` and not an integer type inside `0 through 255`. The compile program's `main` takes no parameter and returns `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
+        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing` and not an integer type inside `0 through 255`. The compile program's `main` takes no parameter and returns `Nothing`. Its effect rule, `writes build` alone, stays `L025`. No binary is written. Zero or duplicate `main` stays `L074`",
     ),
     (
         "L076",

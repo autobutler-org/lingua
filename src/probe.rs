@@ -93,7 +93,7 @@ fn count(n: usize, what: &str) -> String {
 
 // Whether `f` is probed: `pure`, not `main`, and callable at runtime
 fn runtime(symbols: &[Symbol], f: &TirFn) -> bool {
-    f.effect == crate::ast::Effect::Pure
+    f.effects == [crate::ast::Effect::Pure]
         && symbols[f.id as usize].name != "main"
         && !comptime_only(&f.ret)
         && !f

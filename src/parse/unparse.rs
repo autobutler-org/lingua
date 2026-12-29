@@ -348,7 +348,7 @@ impl Printer {
                 name,
                 params,
                 ret,
-                effect,
+                effects,
                 examples,
                 body,
                 ..
@@ -360,7 +360,9 @@ impl Printer {
                 self.sp().type_expr(ret);
                 self.nl();
                 self.indent += 1;
-                self.effect(effect);
+                for effect in effects {
+                    self.effect(effect);
+                }
                 for example in examples {
                     self.example(example);
                 }

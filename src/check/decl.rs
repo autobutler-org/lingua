@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-use super::body::FnCx;
+use super::body::{FnCx, effect_text, may_call};
 use super::package::Loaded;
 use super::query::{Note, Refers};
 use super::types::{self, FULL};
@@ -57,7 +57,7 @@ pub(super) struct Sig {
     pub params: Vec<(String, Type)>,
     pub ids: Vec<SymbolId>,
     pub ret: Type,
-    pub effect: Effect,
+    pub effects: Vec<Effect>,
     pub module: usize,
 }
 
@@ -178,6 +178,14 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
         ("join", Binding::PreludeFn(prelude::JOIN)),
         ("max", Binding::PreludeFn(prelude::MAX)),
         ("length", Binding::PreludeFn(prelude::LENGTH)),
+        ("min", Binding::PreludeFn(prelude::MIN)),
+        ("abs", Binding::PreludeFn(prelude::ABS)),
+        ("contains", Binding::PreludeFn(prelude::CONTAINS)),
+        ("starts_with", Binding::PreludeFn(prelude::STARTS_WITH)),
+        ("ends_with", Binding::PreludeFn(prelude::ENDS_WITH)),
+        ("replace", Binding::PreludeFn(prelude::REPLACE)),
+        ("chars", Binding::PreludeFn(prelude::CHARS)),
+        ("bytes", Binding::PreludeFn(prelude::BYTES)),
         ("log", Binding::Log),
         ("Process", Binding::Type(prelude::PROCESS)),
         ("Thread", Binding::Type(prelude::THREAD)),
@@ -425,7 +433,7 @@ impl<'a> Checker<'a> {
             kind,
             ty,
             range: None,
-            effect: None,
+            effects: Vec::new(),
             mutable: false,
             span,
             module: self.key(m).to_owned(),
@@ -849,10 +857,13 @@ impl<'a> Checker<'a> {
                     self.variants.insert(id, ids);
                 }
                 Decl::Function {
-                    span, name, effect, ..
+                    span,
+                    name,
+                    effects,
+                    ..
                 } => {
                     let id = self.push_symbol(name, SymbolKind::Function, Type::Nothing, m, *span);
-                    self.symbols[id as usize].effect = Some(effect.clone());
+                    self.symbols[id as usize].effects.clone_from(effects);
                     self.declare(m, name, Binding::Function(id), *span);
                     self.export(m, name, Binding::Function(id));
                 }
@@ -1040,19 +1051,22 @@ impl<'a> Checker<'a> {
                 name,
                 params,
                 ret,
-                effect,
+                effects,
                 body,
                 ..
             } => {
                 let Some(Binding::Function(id)) = self.mods[m].names.get(name).copied() else {
                     return;
                 };
-                self.check_effect(m, *span, effect);
+                for effect in effects {
+                    self.check_effect(m, *span, effect);
+                }
+                self.redundant_effects(m, ret.span().end.line, effects);
                 let mut sig = Sig {
                     params: Vec::new(),
                     ids: Vec::new(),
                     ret: Type::Nothing,
-                    effect: effect.clone(),
+                    effects: effects.clone(),
                     module: m,
                 };
                 let mut ok = true;
@@ -1125,10 +1139,10 @@ impl<'a> Checker<'a> {
                     params: Vec::new(),
                     ids: Vec::new(),
                     ret: Type::Nothing,
-                    effect: match op.effect {
+                    effects: vec![match op.effect {
                         crate::ast::ResourceEffect::Read => Effect::Reads(name.clone()),
                         crate::ast::ResourceEffect::Write => Effect::Writes(name.clone()),
-                    },
+                    }],
                     module: m,
                 };
                 let mut ok = true;
@@ -1146,7 +1160,9 @@ impl<'a> Checker<'a> {
                     self.poisoned.insert(op_id);
                 }
                 self.symbols[op_id as usize].ty = sig.ret.clone();
-                self.symbols[op_id as usize].effect = Some(sig.effect.clone());
+                self.symbols[op_id as usize]
+                    .effects
+                    .clone_from(&sig.effects);
                 self.sigs.insert(op_id, sig);
             }
             Decl::Const {
@@ -1318,6 +1334,41 @@ impl<'a> Checker<'a> {
         }
     }
 
+    // `L025` for each line another one covers. The lines follow line `header`, one effect each:
+    // the grammar allows no blank or comment line between them
+    fn redundant_effects(&mut self, m: usize, header: usize, effects: &[Effect]) {
+        for (i, effect) in effects.iter().enumerate() {
+            let covers = |j: usize, other: &Effect| {
+                // Of two equal lines, the later is the redundant one
+                i != j && may_call(other, m, effect, m) && (*other != *effect || j < i)
+            };
+            let Some((_, other)) = effects.iter().enumerate().find(|(j, e)| covers(*j, e)) else {
+                continue;
+            };
+            let text = effect_text(effect);
+            let line = Location {
+                line: header + 1 + i,
+                column: 1,
+            };
+            let span = Span {
+                start: line,
+                end: line,
+            };
+            let word = text.split(' ').next().unwrap_or_default();
+            let span = find_word(self.source(m), span, word);
+            self.report_help(
+                m,
+                "L025",
+                span,
+                format!(
+                    "`{text}` is redundant: `{}` already covers it",
+                    effect_text(other)
+                ),
+                format!("delete the line `{text}`"),
+            );
+        }
+    }
+
     // percent(part: Int in 1 through 100, of: Cents, round: Rounding) -> Cents, pure, in money
     fn is_percent(&self, m: usize, name: &str, sig: &Sig) -> bool {
         let named = |ty: &Type, want: &str| matches!(ty, Type::Nominal(id) if self.symbols[*id as usize].name == want);
@@ -1333,7 +1384,7 @@ impl<'a> Checker<'a> {
         let param_names: Vec<&str> = sig.params.iter().map(|(n, _)| n.as_str()).collect();
         self.key(m) == "money"
             && name == "percent"
-            && sig.effect == Effect::Pure
+            && sig.effects == [Effect::Pure]
             && param_names == ["part", "of", "round"]
             && sig.params[0].1 == Type::Bound { lo: 1, hi: 100 }
             && cents(&sig.params[1].1)
@@ -1434,7 +1485,7 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
     )
 }
 
-/// `L075` and the entry effect rule for the `main` at `checked.modules[m].functions[i]`.
+/// `L075` for the `main` at `checked.modules[m].functions[i]`.
 pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnostic> {
     let module = &checked.modules[m];
     let main = &module.functions[i];
@@ -1467,16 +1518,6 @@ pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnost
             "`main` must return `Nothing` or an exit code",
             "use Nothing or Int in 0 through 255",
         ));
-    }
-    if !matches!(main.effect, Effect::Pure | Effect::ReadsClock) {
-        out.push(
-            Diagnostic::new(
-                "L025",
-                "`main` must be `pure` or `reads clock`",
-                &module.path,
-            )
-            .at(&module.source, main.span),
-        );
     }
     out
 }
@@ -1523,7 +1564,7 @@ pub(super) fn compile_entry(checked: Checked) -> Result<CompileProgram, Vec<Diag
     if main.ret != Type::Nothing {
         out.push(at("L075", main.span, "`main` must return `Nothing`"));
     }
-    if main.effect != Effect::Writes(key.to_owned()) {
+    if main.effects != [Effect::Writes(key.to_owned())] {
         out.push(at(
             "L025",
             main.span,

@@ -1,5 +1,5 @@
 before 2
-fault L046: split on an empty separator
+fault L046: split on an empty separator, or replace of an empty old
   --> split_empty_separator.lf:6:15
    |
  6 |   let parts = split(text: "abc", separator: sep)

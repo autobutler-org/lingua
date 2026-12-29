@@ -166,3 +166,62 @@ fn host_abi_fingerprint_matches_its_text() {
     assert_eq!(format!("{hash:016x}"), expected);
     assert_eq!(text.matches(&format!("open_orders_{expected}")).count(), 2);
 }
+
+// The text from `start` up to the next `end`
+fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    let (_, rest) = text.split_once(start).unwrap();
+    rest.split_once(end).unwrap().0
+}
+
+// Every reason in a `NetUnavailable("...")`, sorted
+fn net_reasons(text: &str) -> Vec<&str> {
+    let mut reasons: Vec<&str> = text
+        .split("NetUnavailable(\"")
+        .skip(1)
+        .map(|rest| rest.split_once('"').unwrap().0)
+        .collect();
+    reasons.sort_unstable();
+    reasons.dedup();
+    reasons
+}
+
+// A program can compare the reason, so the spec, the design, and the client have the same ones
+#[test]
+fn http_get_reasons_agree() {
+    let spec = doc("lingua1.md");
+    let design = doc("http-provider.md");
+    let listed = net_reasons(between(&spec, "\n**`http_get`.**", "\n**`fs.read`.**"));
+    assert_eq!(listed.len(), 13, "{listed:?}");
+    assert_eq!(
+        listed,
+        net_reasons(between(&design, "\n### Results", "\n### "))
+    );
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source: String = ["src/http.rs", "src/http/client.rs", "src/tls.rs"]
+        .iter()
+        .map(|file| fs::read_to_string(root.join(file)).unwrap())
+        .collect();
+    for reason in listed {
+        assert!(source.contains(&format!("\"{reason}\"")), "{reason}");
+    }
+}
+
+// Prelude and Security & Privacy both state the limits of `http_get`
+#[test]
+fn http_get_limits_are_in_both_sections() {
+    let spec = doc("lingua1.md");
+    for section in [
+        between(&spec, "\n**`http_get`.**", "\n**`fs.read`.**"),
+        between(&spec, "\n- `reads net`: `http_get`.", "\n- `reads fs`"),
+    ] {
+        for rule in [
+            "globally reachable unicast",
+            "(http-provider.md#addresses)",
+            "`SSL_CERT_FILE`",
+            "at most 100 calls",
+        ] {
+            assert!(section.contains(rule), "missing {rule:?} in:\n{section}");
+        }
+    }
+}

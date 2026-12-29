@@ -1,0 +1,32 @@
+(program
+  (main "main")
+  (module "replace_empty" "replace_empty.lf"
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "old" (text "" : text))
+          (expr
+            (log
+              (call "replace"
+                (text "abc" : text)
+                (text "b" : text)
+                (local "old" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "replace"
+                (text "abc" : text)
+                (local "old" : text)
+                (text "x" : text)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

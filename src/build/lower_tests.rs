@@ -575,4 +575,14 @@ fn an_overflow_check_the_ranges_disprove_is_not_emitted() {
         let text = body(op);
         assert_eq!(text.matches(".chk").count(), 1, "{op}\n{text}");
     }
+    // `abs` compares only if its operand may be negative, and faults only on `INT_MIN`
+    for (op, compares, faults) in [
+        ("abs(a)", false, false),
+        ("abs(a - 5)", true, false),
+        ("abs(n)", true, true),
+    ] {
+        let text = body(op);
+        assert_eq!(text.contains(" = ge "), compares, "{op}\n{text}");
+        assert_eq!(text.contains("L040"), faults, "{op}\n{text}");
+    }
 }

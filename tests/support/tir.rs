@@ -62,7 +62,7 @@ impl Program {
             kind,
             ty,
             range: None,
-            effect: None,
+            effects: Vec::new(),
             mutable: false,
             span: AT,
             module: self.current(),
@@ -89,7 +89,7 @@ impl Program {
         let function = TirFn {
             id,
             span: span(line, 1, 2),
-            effect: Effect::Pure,
+            effects: vec![Effect::Pure],
             params,
             ret,
             body,

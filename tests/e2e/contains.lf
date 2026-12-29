@@ -1,0 +1,29 @@
+fn show(b: Bool) -> Text
+  pure
+  example "yes"
+    b: true
+    -> "yes"
+  end
+
+  if b
+    return "yes"
+  end
+  return "no"
+end fn show
+
+fn main() -> Nothing
+  pure
+
+  log(show(contains(text: "héllo 日本", part: "日")))
+  log(show(contains(text: "héllo 日本", part: "本")))
+  log(show(contains(text: "héllo", part: "é")))
+  log(show(contains(text: "héllo", part: "è")))
+  log(show(contains(text: "aab", part: "ab")))
+  log(show(contains(text: "ab", part: "abc")))
+  log(show(contains(text: "abc", part: "")))
+  log(show(contains(text: "", part: "")))
+  log(show(contains(text: "", part: "a")))
+  let word: Text = "本"
+  log(show(contains(part: word, text: "日本語")))
+  return nothing
+end fn main

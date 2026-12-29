@@ -53,8 +53,8 @@ pub struct Symbol {
     /// The exact range of an unannotated `let`, a `for` binder, or an argument temporary, where
     /// the checker knows more than `ty` says.
     pub range: Option<Range>,
-    /// Functions and resource ops.
-    pub effect: Option<Effect>,
+    /// Functions and resource ops; empty for the rest.
+    pub effects: Vec<Effect>,
     /// `var` only.
     pub mutable: bool,
     pub span: Span,
@@ -152,7 +152,8 @@ pub struct TirFn {
     pub id: SymbolId,
     /// The function header, which `L077` points at.
     pub span: Span,
-    pub effect: Effect,
+    /// One, except on `main`.
+    pub effects: Vec<Effect>,
     pub params: Vec<SymbolId>,
     pub ret: Type,
     pub body: TirBody,
@@ -171,8 +172,8 @@ pub struct TirExample {
     pub span: Span,
     pub kind: ExampleKind,
     pub inputs: Vec<(SymbolId, TirExpr)>,
-    /// The resource or clock list.
-    pub script: Option<TirExpr>,
+    /// The list for each resource or clock effect; at most one, except on `main`.
+    pub scripts: Vec<(Effect, TirExpr)>,
     /// A package example's statements; empty for a function example.
     pub body: Vec<TirStmt>,
     pub expect: TirExpect,
@@ -279,7 +280,8 @@ pub enum TirKind {
     Record(SymbolId, Vec<TirExpr>),
     Variant(SymbolId, Option<Box<TirExpr>>),
     /// A user function or a prelude function (`trim`, `lower`, `split`, `join`, `length`,
-    /// `max`), arguments in parameter order.
+    /// `max`, `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`,
+    /// `bytes`), arguments in parameter order.
     Call(SymbolId, Vec<TirExpr>),
     /// Field index in declaration order.
     Field(Box<TirExpr>, u32),
@@ -406,8 +408,16 @@ pub mod prelude {
     pub const DB_META_ERROR: SymbolId = 42;
     pub const NOT_CONFIGURED: SymbolId = 43;
     pub const DB_UNAVAILABLE: SymbolId = 44;
+    pub const MIN: SymbolId = 45;
+    pub const ABS: SymbolId = 46;
+    pub const CONTAINS: SymbolId = 47;
+    pub const STARTS_WITH: SymbolId = 48;
+    pub const ENDS_WITH: SymbolId = 49;
+    pub const REPLACE: SymbolId = 50;
+    pub const CHARS: SymbolId = 51;
+    pub const BYTES: SymbolId = 52;
     /// The first id after the prelude.
-    pub const END: SymbolId = 45;
+    pub const END: SymbolId = 53;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -431,7 +441,7 @@ pub mod prelude {
             kind,
             ty,
             range: None,
-            effect: None,
+            effects: Vec::new(),
             mutable: false,
             span: NOWHERE,
             module: "prelude".to_owned(),
@@ -572,6 +582,19 @@ pub mod prelude {
             variant("NotConfigured", DB_META_ERROR, 0, None),
             variant("DbUnavailable", DB_META_ERROR, 1, Some(Type::Text)),
         ]);
+        symbols.extend([
+            function("min"),
+            Symbol {
+                ty: at_least(0),
+                ..function("abs")
+            },
+            function("contains"),
+            function("starts_with"),
+            function("ends_with"),
+            function("replace"),
+            function("chars"),
+            function("bytes"),
+        ]);
         symbols
     }
 
@@ -587,6 +610,29 @@ pub mod prelude {
             assert_eq!(
                 [OK, ERR, OUT_OF_RANGE, NOT_AN_INTEGER, SPLIT, LENGTH].map(name),
                 ["Ok", "Err", "OutOfRange", "NotAnInteger", "split", "length"]
+            );
+            assert_eq!(
+                [
+                    MIN,
+                    ABS,
+                    CONTAINS,
+                    STARTS_WITH,
+                    ENDS_WITH,
+                    REPLACE,
+                    CHARS,
+                    BYTES
+                ]
+                .map(name),
+                [
+                    "min",
+                    "abs",
+                    "contains",
+                    "starts_with",
+                    "ends_with",
+                    "replace",
+                    "chars",
+                    "bytes"
+                ]
             );
             assert_eq!(name(PROCESS_FIELD + 6), "parallelism");
             assert_eq!([THREAD_FIELD, THREAD_FIELD + 1].map(name), ["id", "name"]);

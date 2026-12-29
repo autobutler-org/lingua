@@ -137,7 +137,7 @@ impl Names<'_> {
                 [
                     name,
                     string(&self.label(*resource)),
-                    symbol.effect.as_ref().map_or_else(|| atom("nil"), effect),
+                    effects(&symbol.effects),
                 ],
             )),
             SymbolKind::Field { .. }
@@ -165,7 +165,7 @@ impl Names<'_> {
                     }),
                 ),
                 self.ty(&function.ret),
-                effect(&function.effect),
+                effects(&function.effects),
                 node(
                     "examples",
                     function
@@ -193,8 +193,8 @@ impl Names<'_> {
                     .map(|(id, value)| node("input", [string(&self.label(*id)), self.expr(value)])),
             ),
         ];
-        if let Some(script) = &example.script {
-            children.push(node("script", [self.expr(script)]));
+        for (on, script) in &example.scripts {
+            children.push(node("script", [effect(on), self.expr(script)]));
         }
         if !example.body.is_empty() {
             children.push(self.statements(&example.body));
@@ -573,6 +573,14 @@ fn integer(value: i64) -> Sexpr {
 
 fn node(head: &str, children: impl IntoIterator<Item = Sexpr>) -> Sexpr {
     Sexpr::List(std::iter::once(atom(head)).chain(children).collect())
+}
+
+// One effect prints alone, as in the `.ast` form
+fn effects(effects: &[Effect]) -> Sexpr {
+    match effects {
+        [one] => effect(one),
+        all => node("effects", all.iter().map(effect)),
+    }
 }
 
 fn effect(effect: &Effect) -> Sexpr {

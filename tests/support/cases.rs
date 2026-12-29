@@ -794,7 +794,13 @@ fn split_empty_separator() -> Case {
     case(
         "split_empty_separator",
         program,
-        &fault("L046", "split on an empty separator", 4, 10, 5),
+        &fault(
+            "L046",
+            "split on an empty separator, or replace of an empty old",
+            4,
+            10,
+            5,
+        ),
         1,
     )
 }
