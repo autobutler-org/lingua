@@ -441,7 +441,7 @@ pub(super) fn entry(
             name: n,
             params,
             ret,
-            effect,
+            effects,
             ..
         } if n == name => {
             // A bound broken over lines stays in the comment
@@ -450,11 +450,12 @@ pub(super) fn entry(
                 .iter()
                 .map(|p| format!("{}: {}", p.name, ty(&p.ty)))
                 .collect();
+            let effects: Vec<String> = effects.iter().map(effect_text).collect();
             let sig = format!(
                 "# {n}({}) -> {}\n#   {}\n",
                 params.join(", "),
                 ty(ret),
-                effect_text(effect)
+                effects.join("\n#   ")
             );
             Some((*span, sig))
         }
