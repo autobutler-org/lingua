@@ -407,8 +407,13 @@ pub mod prelude {
     pub const DB_META_ERROR: SymbolId = 42;
     pub const NOT_CONFIGURED: SymbolId = 43;
     pub const DB_UNAVAILABLE: SymbolId = 44;
+    /// Comptime only: it needs `reads net`.
+    pub const HTTP_GET: SymbolId = 45;
+    pub const NET_ERROR: SymbolId = 46;
+    pub const NET_UNAVAILABLE: SymbolId = 47;
+    pub const BAD_STATUS: SymbolId = 48;
     /// The first id after the prelude.
-    pub const END: SymbolId = 45;
+    pub const END: SymbolId = 49;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -572,6 +577,14 @@ pub mod prelude {
             ),
             variant("NotConfigured", DB_META_ERROR, 0, None),
             variant("DbUnavailable", DB_META_ERROR, 1, Some(Type::Text)),
+            function("http_get"),
+            symbol(
+                "NetError",
+                SymbolKind::Type(TypeKind::Sum),
+                Type::Nominal(NET_ERROR),
+            ),
+            variant("NetUnavailable", NET_ERROR, 0, Some(Type::Text)),
+            variant("BadStatus", NET_ERROR, 1, Some(Type::Int)),
         ]);
         symbols
     }
@@ -588,6 +601,10 @@ pub mod prelude {
             assert_eq!(
                 [OK, ERR, OUT_OF_RANGE, NOT_AN_INTEGER, SPLIT, LENGTH].map(name),
                 ["Ok", "Err", "OutOfRange", "NotAnInteger", "split", "length"]
+            );
+            assert_eq!(
+                [HTTP_GET, NET_ERROR, NET_UNAVAILABLE, BAD_STATUS].map(name),
+                ["http_get", "NetError", "NetUnavailable", "BadStatus"]
             );
             assert_eq!(name(PROCESS_FIELD + 6), "parallelism");
             assert_eq!([THREAD_FIELD, THREAD_FIELD + 1].map(name), ["id", "name"]);

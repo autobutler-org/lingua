@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Diagnostic, Error};
 use crate::ast::{Effect, Module, Span};
+use crate::http::{self, HttpFail};
 use crate::lex::Location;
 use crate::parse::{self, parse_source};
 use crate::pg;
@@ -92,6 +93,8 @@ pub struct Loaded {
     pub cache: Cache,
     /// The text of `lingua.toml`, empty when there is none.
     pub toml: String,
+    /// Whether this compiler can perform `reads net`; `http_get` is `L072` when it cannot.
+    pub sockets: bool,
     pub sources: Vec<Source>,
     pub requested: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
@@ -114,6 +117,13 @@ impl Loaded {
         self.live.store(true, Ordering::Relaxed);
     }
 
+    /// [`Cache::refuses`], but for `reads net` without sockets: checking the call reports why it
+    /// cannot run, under any policy.
+    pub(super) fn refuses(&self, effect: &Effect) -> Option<&'static str> {
+        let performable = self.sockets || *effect != Effect::ReadsNet;
+        self.cache.refuses(effect).filter(|_| performable)
+    }
+
     /// `fs.read(path)` under the source root.
     ///
     /// # Errors
@@ -127,8 +137,17 @@ impl Loaded {
     /// `DbUnavailable` reason, or `None` when no URL is set.
     pub fn catalog_columns(&self, table: &str) -> Option<Result<pg::Columns, String>> {
         self.set_live();
-        let url = read_toml(&self.toml).1?;
+        let url = read_toml(&self.toml).1.db_url?;
         Some(pg::columns(&url, table))
+    }
+
+    /// `http_get(url)` as the next call of the comptime root that `calls` belongs to.
+    ///
+    /// # Errors
+    /// See [`HttpFail`].
+    pub fn http_get(&self, url: &str, calls: &http::Calls) -> Result<String, HttpFail> {
+        self.set_live();
+        calls.get(url, || read_toml(&self.toml).1.allow_non_public)
     }
 
     /// Everything a check that is not [`Loaded::live`] depends on, including each module's
@@ -228,10 +247,17 @@ fn redacted(section: &str, raw: &str) -> String {
     }
 }
 
-// The diagnostics of [`check_toml`], and `[db] url`
-fn read_toml(text: &str) -> (Vec<Diagnostic>, Option<String>) {
+/// What `lingua.toml` sets.
+#[derive(Debug, Default)]
+struct Config {
+    db_url: Option<String>,
+    allow_non_public: bool,
+}
+
+// The diagnostics of [`check_toml`], and the legal settings
+fn read_toml(text: &str) -> (Vec<Diagnostic>, Config) {
     let mut diagnostics = Vec::new();
-    let mut db_url = None;
+    let mut config = Config::default();
     let mut section = String::new();
     let mut seen: Vec<String> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -287,17 +313,17 @@ fn read_toml(text: &str) -> (Vec<Diagnostic>, Option<String>) {
                 None => diagnostics.push(bad("`version` must be the string \"lingua1\"".into())),
             },
             "db.url" => match string {
-                Some(url) => db_url = Some(url.to_owned()),
+                Some(url) => config.db_url = Some(url.to_owned()),
                 None => diagnostics.push(bad("`[db] url` must be a string".into())),
             },
             "net.allow_non_public" if value != "true" && value != "false" => {
                 diagnostics.push(bad("`[net] allow_non_public` must be true or false".into()));
             }
-            "net.allow_non_public" => {}
+            "net.allow_non_public" => config.allow_non_public = value == "true",
             _ => diagnostics.push(bad(format!("`{full}` is not a lingua.toml key"))),
         }
     }
-    (diagnostics, db_url)
+    (diagnostics, config)
 }
 
 /// The module key of `build.lf`, the compile program at the source root. It is not a module.
@@ -629,6 +655,7 @@ pub fn load(paths: &[PathBuf], options: &Options, parse: Parse) -> Result<Loaded
         root,
         cache: options.cache,
         toml,
+        sockets: cfg!(not(target_family = "wasm")),
         sources,
         requested,
         diagnostics,
@@ -678,6 +705,7 @@ pub(super) fn load_compile_program(
         // Its diagnostics are the modules' to report; `catalog.columns` still reads `[db] url`
         toml: std::fs::read_to_string(root.join("lingua.toml")).unwrap_or_default(),
         root,
+        sockets: cfg!(not(target_family = "wasm")),
         sources,
         requested: vec![COMPILE_PROGRAM.to_owned()],
         diagnostics,
@@ -727,6 +755,7 @@ pub(super) fn load_memory(key: &str, source: &str) -> Loaded {
         root: PathBuf::from(MEMORY_ROOT),
         cache: Cache::Offline,
         toml: String::new(),
+        sockets: false,
         sources: vec![Source {
             key: key.to_owned(),
             path,

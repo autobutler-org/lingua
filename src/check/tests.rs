@@ -1007,11 +1007,87 @@ fn l025_const_effects() {
         "fn now() -> Int\n  reads clock\n  example \"e\"\n    clock: [1]\n    -> 1\n  end\n\n  return clock.now()\nend fn now\n\nconst t = now()\n",
         "L025",
     );
-    // `http_get` is a per-declaration "not yet": lingua has no HTTPS client
+    // `http_get` needs `reads net`, on a declaration that may have it
+    rejects("const x = http_get(\"http://x\")\n", "L025");
     rejects(
-        "const x: Text\n  reads net\n  = http_get(\"https://example.com\") or fail \"down\"\n",
-        super::NOT_YET,
+        "const x: Text\n  reads fs\n  = http_get(\"http://x\") or fail \"down\"\n",
+        "L025",
     );
+    rejects(
+        &main(
+            "  match http_get(\"http://x\")\n    Ok(_) -> log(\"up\")\n    Err(_) -> log(\"down\")\n  end",
+        ),
+        "L025",
+    );
+}
+
+// None of these opens a socket: the URL is refused first
+#[test]
+fn http_get_is_a_prelude_function() {
+    accepts(
+        "const why: Bool\n  reads net\n  = match http_get(url: \"http://x\")\n    Err(NetUnavailable(\"not https\")) -> true\n    Err(NetUnavailable(_)) -> false\n    Err(BadStatus(_)) -> false\n    Ok(_) -> false\n  end\n\nexample \"why\"\n  -> why\nend\n",
+    );
+    // `NetError` is closed, `BadStatus` has an `Int`, and the argument is one `Text`
+    let net = |init: &str| format!("const x: Bool\n  reads net\n  = {init}\n");
+    rejects(
+        &net(
+            "match http_get(\"http://x\")\n    Err(NetUnavailable(_)) -> true\n    Ok(_) -> false\n  end",
+        ),
+        "L031",
+    );
+    accepts("const e: NetError = BadStatus(404)\n");
+    rejects("const e: NetError = BadStatus(\"404\")\n", "L020");
+    rejects(
+        &net("match http_get(1)\n    Err(_) -> true\n    Ok(_) -> false\n  end"),
+        "L020",
+    );
+    rejects(
+        &net("match http_get()\n    Err(_) -> true\n    Ok(_) -> false\n  end"),
+        "L028",
+    );
+}
+
+#[test]
+fn l058_help_is_the_last_provider_failure_of_the_root() {
+    let help = |source: &str| {
+        let root = package(&[("m.lf", source)]);
+        let Err(Error::Diagnostics(d)) = check(&[root], &Options::default()) else {
+            panic!("{source}")
+        };
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, "L058");
+        d[0].help.clone()
+    };
+    for (effect, init, expected) in [
+        (
+            "reads net",
+            "http_get(\"http://x\") or fail \"down\"",
+            "http_get: not https: the URL does not start with https://",
+        ),
+        (
+            "reads fs",
+            "fs.read(\"nope.txt\") or fail \"down\"",
+            "fs.read: not found: nope.txt",
+        ),
+        // The text is data: it cannot write a line, or a control code, of its own
+        (
+            "reads fs",
+            "fs.read(\"a\\nb\") or fail \"down\"",
+            "fs.read: not found: a\\nb",
+        ),
+    ] {
+        let source = format!("const x: Text\n  {effect}\n  = {init}\n");
+        assert_eq!(help(&source).as_deref(), Some(expected));
+    }
+    assert_eq!(
+        help(
+            "const x: List<Column>\n  reads catalog\n  = catalog.columns(\"t\") or fail \"down\"\n"
+        )
+        .as_deref(),
+        Some("catalog.columns: `[db] url` is not set in lingua.toml")
+    );
+    // No operation failed in this root
+    assert_eq!(help("comptime\n  assert 1 == 2, \"broken\"\nend\n"), None);
 }
 
 #[test]
@@ -1074,23 +1150,24 @@ fn package_example_rules() {
 }
 
 #[test]
-fn comptime_constructs_still_not_supported_are_per_declaration() {
-    let generative = "type Customers\n  reads net\n  comptime\n    const body = http_get(\"https://x\") or fail \"down\"\n    return record_from_columns([])\n  end\nend type Customers\n\n";
+fn what_is_not_supported_yet_is_per_declaration() {
+    let nested = "type S\n  Stop\n  Go(Result<Int, Text>)\nend type S\n\nfn two() -> Int\n  pure\n  example \"e\"\n    -> 3\n  end\n\n  var s: S = Stop\n  while s is Go(Ok(_))\n    set s = Stop\n  end\n  return 2\nend fn two\n\n";
     // The rest of the module still checks and runs its examples
     let wrong =
         "fn one() -> Int\n  pure\n  example \"e\"\n    -> 2\n  end\n\n  return 1\nend fn one\n";
+    // ...but not the examples of the function with the unsupported loop, or of one that calls it
+    let leans = "fn three() -> Int\n  pure\n  example \"e\"\n    -> 0\n  end\n\n  return two() + 1\nend fn three\n\n";
     assert_eq!(
-        codes(&format!("{generative}{wrong}")),
+        codes(&format!("{nested}{leans}{wrong}")),
         [super::NOT_YET, "L043"]
     );
-    // ...but not the examples of a function that leans on an unsupported declaration, or of
-    // one that calls such a function
-    let url = "const url: Text\n  reads net\n  = http_get(\"https://x\") or fail \"down\"\n\n";
-    let leans = "fn two() -> Int\n  pure\n  example \"e\"\n    -> 3\n  end\n\n  log(url)\n  return 2\nend fn two\n\nfn three() -> Int\n  pure\n  example \"e\"\n    -> 0\n  end\n\n  return two() + 1\nend fn three\n\n";
-    assert_eq!(
-        codes(&format!("{url}{leans}{wrong}")),
-        [super::NOT_YET, "L043"]
-    );
+}
+
+// A const that has no value is reported once, not again at each use
+#[test]
+fn a_failed_provider_const_is_one_diagnostic() {
+    let url = "const url: Text\n  reads net\n  = http_get(\"http://x\") or fail \"down\"\n\n";
+    assert_eq!(codes(&format!("{url}{}", main("  log(url)"))), ["L058"]);
 }
 
 #[test]

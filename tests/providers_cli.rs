@@ -3,6 +3,9 @@
 //! Fixtures and the expected expanded text live in `tests/providers/`; every test copies them
 //! into a fresh source root, so no cache file is left in the repository.
 
+#[path = "support/server.rs"]
+mod server;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -11,6 +14,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use lingua::pg;
+use server::{End, Reply, Server};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(
@@ -1086,4 +1090,200 @@ fn a_cache_hit_runs_no_effect_but_still_checks_the_body() {
     let output = lingua(&dir, &["check", "orders.lf"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(asked.iter().take(1).flatten().count(), 1);
+}
+
+// `Customer` of tests/providers/openapi.json, over HTTPS as in lingua1.md, Type providers
+fn customer(server: &Server) -> String {
+    let url = format!("https://{}/openapi.json", server.address);
+    format!(
+        "type Customer\n  reads net\n  comptime\n    const body = http_get(\"{url}\") or fail \"schema unavailable\"\n    return schema(types_from_openapi(body), \"Customer\")\n  end\nend type Customer\n"
+    )
+}
+
+// A source root that may reach loopback, holding `source` as net.lf
+fn net_dir(name: &str, source: &str) -> PathBuf {
+    let dir = workdir(name, &[]);
+    std::fs::write(dir.join("lingua.toml"), "[net]\nallow_non_public = true\n").unwrap();
+    std::fs::write(dir.join("net.lf"), source).unwrap();
+    dir
+}
+
+// `lingua`, trusting the test CA
+fn lingua_net(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lingua"))
+        .args(args)
+        .current_dir(dir)
+        .env("SSL_CERT_FILE", server::CA)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn http_get_expands_a_document_and_the_cache_outlives_the_server() {
+    let edited = fixture("openapi.json").replace("\"name\"", "\"label\"");
+    let server = Server::start(
+        "localhost",
+        vec![Reply::ok(&fixture("openapi.json")), Reply::ok(&edited)],
+    );
+    let dir = net_dir("net_customer", &customer(&server));
+    let expanded = fixture("customer.expanded");
+
+    let missing = lingua_net(&dir, &["check", "--offline", "net.lf"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let shown = stderr(&missing);
+    assert!(
+        shown.starts_with("L071: `--offline` and `Customer` has no entry in provided/net.lf\n"),
+        "{shown}"
+    );
+    assert_eq!(server.requests(), []);
+
+    let first = lingua_net(&dir, &["expand", "net.lf"]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(stdout(&first), expanded);
+    assert_eq!(cache(&dir, "net").as_ref(), Some(&expanded));
+    let request = &server.requests()[0].text;
+    assert!(
+        request.starts_with("GET /openapi.json HTTP/1.1\r\n"),
+        "{request}"
+    );
+
+    // `--refresh` fetches again, which is the last reply: the server is gone afterwards
+    let refreshed = lingua_net(&dir, &["expand", "--refresh", "net.lf"]);
+    assert_eq!(refreshed.status.code(), Some(0), "{}", stderr(&refreshed));
+    let label = expanded.replace("name:", "label:");
+    assert_eq!(stdout(&refreshed), label);
+    assert_eq!(server.requests().len(), 2);
+    for args in [
+        &["check", "net.lf"][..],
+        &["check", "--offline", "net.lf"],
+        &["expand", "net.lf"],
+    ] {
+        let output = lingua_net(&dir, args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+    assert_eq!(cache(&dir, "net"), Some(label));
+    // With no server, a refresh fails and leaves the cache
+    let output = lingua_net(&dir, &["check", "--refresh", "net.lf"]);
+    let shown = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains("= help: http_get: connection failed: 127.0.0.1: "),
+        "{shown}"
+    );
+    assert!(cache(&dir, "net").is_some());
+}
+
+#[test]
+fn http_get_refuses_loopback_without_allow_non_public() {
+    let server = Server::start("localhost", vec![Reply::ok("{}")]);
+    let dir = net_dir("net_refused", &customer(&server));
+    for toml in ["", "[net]\nallow_non_public = false\n"] {
+        std::fs::write(dir.join("lingua.toml"), toml).unwrap();
+        let output = lingua_net(&dir, &["check", "net.lf"]);
+        assert_eq!(output.status.code(), Some(1));
+        let shown = stderr(&output);
+        assert!(
+            shown.starts_with("L058: exception \"schema unavailable\" aborted"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with("= help: http_get: non-public address: 127.0.0.1: 127.0.0.1\n"),
+            "{shown}"
+        );
+    }
+    assert_eq!(server.requests(), []);
+    assert_eq!(cache(&dir, "net"), None);
+}
+
+#[test]
+fn http_get_failures_are_values_and_the_l058_help() {
+    let missing = "HTTP/1.1 404 Not Found\r\n\r\n";
+    let garbage = "HTTP/9.9 200 \u{1b}[2J\r\n\r\n";
+    for (name, certificate, reply, error, help) in [
+        (
+            "status",
+            "localhost",
+            missing,
+            "BadStatus(404)",
+            "http_get: status 404\n",
+        ),
+        (
+            "expired",
+            "expired",
+            missing,
+            "NetUnavailable(\"bad certificate\")",
+            "http_get: bad certificate: 127.0.0.1: ",
+        ),
+        (
+            "garbage",
+            "localhost",
+            garbage,
+            "NetUnavailable(\"bad response\")",
+            "http_get: bad response: 127.0.0.1: ",
+        ),
+    ] {
+        let server = Server::start(
+            certificate,
+            vec![Reply::new(reply, End::Close), Reply::new(reply, End::Close)],
+        );
+        let dir = net_dir(&format!("net_{name}"), &customer(&server));
+        let url = format!("https://{}/", server.address);
+        let why = format!(
+            "const why: Bool\n  reads net\n  = match http_get(\"{url}\")\n    Err({error}) -> true\n    Err(_) -> false\n    Ok(_) -> false\n  end\n\nexample \"why\"\n  -> why\nend\n"
+        );
+        std::fs::write(dir.join("why.lf"), why).unwrap();
+        let output = lingua_net(&dir, &["check", "why.lf"]);
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        let output = lingua_net(&dir, &["check", "net.lf"]);
+        let shown = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{name}: {shown}");
+        assert!(shown.contains(&format!("= help: {help}")), "{shown}");
+        assert!(!shown.contains('\u{1b}'), "{shown}");
+    }
+}
+
+#[test]
+fn http_get_limits_are_l047() {
+    let server = Server::start("localhost", vec![Reply::ok(&"x".repeat((1 << 20) + 1))]);
+    let dir = net_dir("net_limits", &customer(&server));
+    let output = lingua_net(&dir, &["check", "net.lf"]);
+    let shown = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    let summary = format!(
+        "L047: `http_get(\"https://{}/openapi.json\")`: the body is over the 1 MiB limit\n",
+        server.address
+    );
+    assert!(shown.starts_with(&summary), "{shown}");
+    // One root makes 100 calls, whatever their results
+    for (calls, code) in [(100, 0), (101, 1)] {
+        let items = vec!["1"; calls].join(", ");
+        let source = format!(
+            "comptime\n  reads net\n  for i in [{items}]\n    match http_get(\"http://x\")\n      Ok(_) -> log(\"up\")\n      Err(_) -> log(\"down\")\n    end\n  end\nend\n"
+        );
+        std::fs::write(dir.join("net.lf"), source).unwrap();
+        let output = lingua_net(&dir, &["check", "net.lf"]);
+        let shown = stderr(&output);
+        assert_eq!(output.status.code(), Some(code), "{shown}");
+        assert_eq!(
+            shown.starts_with(
+                "L047: `http_get(\"http://x\")`: more than 100 calls in one comptime root\n"
+            ),
+            code == 1,
+            "{shown}"
+        );
+    }
+}
+
+// A root runs again when it reaches a function nothing has checked yet
+#[test]
+fn a_root_that_starts_over_does_not_fetch_again() {
+    let server = Server::start("localhost", vec![Reply::ok(" hi ")]);
+    let url = format!("https://{}/", server.address);
+    let source = format!(
+        "const greeting: Text\n  reads net\n  = clean(http_get(\"{url}\") or fail \"down\")\n\nfn clean(text: Text) -> Text\n  pure\n  example \"e\"\n    text: \" a \"\n    -> \"a\"\n  end\n\n  return trim(text)\nend fn clean\n\nexample \"greeting\"\n  -> greeting == \"hi\"\nend\n"
+    );
+    let dir = net_dir("net_replay", &source);
+    let output = lingua_net(&dir, &["check", "net.lf"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(server.requests().len(), 1);
 }

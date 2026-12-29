@@ -4,27 +4,27 @@
     (types (type "Percent" (newtype int (range 0 100))))
     (functions
       (fn "mean"
-        (params (param "a#51" (bound 1 10)) (param "b" (bound 1 10)))
+        (params (param "a#55" (bound 1 10)) (param "b" (bound 1 10)))
         (bound 1 10)
         pure
         (examples
           (example "rounds down" function
             (inputs
-              (input "a#51" (int 3 : (bound 1 10)))
+              (input "a#55" (int 3 : (bound 1 10)))
               (input "b" (int 8 : (bound 1 10))))
             (value (int 5 : (bound 1 10)))))
         (statements
-          (let "total#57"
+          (let "total#61"
             (range 2 20)
             (add
-              (local "a#51" : (bound 1 10))
+              (local "a#55" : (bound 1 10))
               (local "b" : (bound 1 10))
               :
               (bound 0 int-max)
               (range 2 20)))
           (return
             (div
-              (local "total#57" : (bound 0 int-max) (range 2 20))
+              (local "total#61" : (bound 0 int-max) (range 2 20))
               (int 2 : int)
               :
               (bound 0 4611686018427387903)
@@ -46,22 +46,22 @@
               :
               (nominal "Percent")))))
       (fn "wide"
-        (params (param "a#54" (bound 1 10)))
+        (params (param "a#58" (bound 1 10)))
         int
         pure
         (examples
           (example "an annotation resets the range" function
-            (inputs (input "a#54" (int 2 : (bound 1 10))))
+            (inputs (input "a#58" (int 2 : (bound 1 10))))
             (value (int 6 : int))))
         (statements
-          (let "total#59"
+          (let "total#63"
             (add
-              (local "a#54" : (bound 1 10))
+              (local "a#58" : (bound 1 10))
               (int 1 : int)
               :
               (bound 0 int-max)
               (range 2 11)))
-          (return (add (local "total#59" : int) (local "total#59" : int) : int))))
+          (return (add (local "total#63" : int) (local "total#63" : int) : int))))
       (fn "spread"
         (params (param "n" (bound -4 4)) (param "d" (bound -3 3)))
         int

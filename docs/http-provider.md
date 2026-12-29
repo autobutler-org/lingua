@@ -5,10 +5,10 @@
 | **Document** | Design of `http_get`: the TLS client, the HTTP/1.1 client, address checks, timeouts, and the offline test harness (issue #148) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are in force. [lingua1.md](lingua1.md) is normative. Where this page and it disagree, lingua1.md wins. This page is normative for the details it links here for: [URLs](#urls), [Addresses](#addresses), and [Request and response](#request-and-response). Steps 1 through 4 of the [plan](#implementation-plan) are done, in `src/http.rs`, `src/http/client.rs`, and `src/tls.rs`. Step 5, which connects the client to the checker, is not |
+| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are in force. [lingua1.md](lingua1.md) is normative. Where this page and it disagree, lingua1.md wins. This page is normative for the details it links here for: [URLs](#urls), [Addresses](#addresses), and [Request and response](#request-and-response). All five steps of the [plan](#implementation-plan) are done. The client is `src/http.rs`, `src/http/client.rs`, and `src/tls.rs` |
 | **Audience** | Engineers changing `src/check`, `src/eval`, `src/provider.rs`, `Cargo.toml`, and the release build |
 
-`http_get` typechecks to "not supported yet" until step 5 of the plan connects the client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
+[Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
 
 ---
 
@@ -287,7 +287,7 @@ Connection: close
 | `Err(NetUnavailable("body is not UTF-8"))` | the body does not decode |
 | `Err(NetUnavailable("too many redirects"))` | a fourth redirect |
 | `L047` | body over 1 MiB, or more than 100 calls in one comptime root |
-| `L072` | the compiler was built without sockets (wasm) |
+| `L072` | the compiler was built without sockets (wasm). The checker reports it at the call, before any policy such as `--offline`, and nothing runs |
 
 `std` reports an expired socket timeout as `WouldBlock` on Unix and `TimedOut` on Windows. Both are `"timeout"`.
 
@@ -338,9 +338,11 @@ The fields of `Net` exist for the tests. The compiler makes one with `Net::syste
 
 `calls` counts the calls made with a `Net`, whatever their result. After 100, `get` returns `TooManyCalls` and does nothing else. Fuel charges one step per call, so without this a hostile loop could make thousands of 30 second calls before `L042`. The cap bounds a root at 50 minutes.
 
+The checker evaluates a root from its start again each time the root reaches a function that is not checked yet. `http::Calls` holds the `Net` of one root and the result of each call, so a second evaluation repeats the results: it sends no request and counts no call.
+
 `src/tls.rs` and `src/http/client.rs` are not compiled for wasm.
 
-`Loaded` in `src/check/package.rs` gets `http_get` beside `fs_read`. It calls `set_live`, so the check result is not kept in the build cache, and reads `[net] allow_non_public` from the `lingua.toml` text that `check_toml` has already validated. The interpreter turns the outcome into a prelude value as it does for `fs.read`. `http_get` is an ordinary prelude call in the `.tir` dump, so no stage dump gets a new form.
+`Loaded` in `src/check/package.rs` gets `http_get` beside `fs_read`. It takes the root's `http::Calls` and calls `set_live`, so the check result is not kept in the build cache, and reads `[net] allow_non_public` from the `lingua.toml` text that `check_toml` has already validated. The interpreter turns the outcome into a prelude value as it does for `fs.read`. `http_get` is an ordinary prelude call in the `.tir` dump, so no stage dump gets a new form.
 
 The provider cache does not change. A generated type is fetched once and then read from `provided/`. A file-level `const` with `reads net` has no cache entry, so it fetches on every check.
 

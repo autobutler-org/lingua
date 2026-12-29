@@ -11,9 +11,8 @@
 //! A macro call (a function that returns `Expr`) splices into the caller's body before the
 //! caller's check goes on (`splice.rs`); the macro itself is comptime only and is not linked.
 //!
-//! Out of scope until their PRs, and reported per declaration as
-//! `error: ... not supported yet` rather than guessed at: `http_get`.
-//! Such a diagnostic does not stop the module's examples,
+//! What the checker does not support yet is reported as `error: ... not supported yet` rather
+//! than guessed at. Such a diagnostic does not stop the module's examples,
 //! only those of functions whose check had a diagnostic or met the unsupported declaration, and
 //! of examples that call them.
 

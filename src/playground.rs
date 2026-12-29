@@ -281,6 +281,23 @@ end fn main
         assert!(!PathBuf::from("/lingua-playground").exists());
     }
 
+    // The playground has no sockets, whatever host these tests run on
+    #[test]
+    fn http_get_is_l072_without_sockets() {
+        let rest = "http_get(\"https://x\") or fail \"down\"";
+        for source in [
+            format!("const t: Text\n  reads net\n  = {rest}\n"),
+            format!(
+                "type Row\n  reads net\n  comptime\n    const t = {rest}\n    return schema(types_from_openapi(t), \"Row\")\n  end\nend type Row\n"
+            ),
+        ] {
+            let views = compile("factorial", &source);
+            assert!(views.tir.starts_with("L072: "), "{}", views.tir);
+            assert!(views.tir.contains("= help: "), "{}", views.tir);
+            assert!(!views.tir.contains("L071"), "{}", views.tir);
+        }
+    }
+
     #[test]
     fn an_offline_generative_type_is_l071_and_writes_no_cache() {
         let source = "\

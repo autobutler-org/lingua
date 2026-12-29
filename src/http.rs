@@ -1,6 +1,7 @@
 //! The HTTP/1.1 client of `http_get`. This file has the parts that need no socket: URLs, the
 //! address filter, and the response reader. The rules are in docs/http-provider.md.
 
+use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -28,6 +29,63 @@ pub enum HttpFail {
     TooBig,
     /// The comptime root has made all the calls it may
     TooManyCalls,
+}
+
+/// The calls of [`get`] that one comptime root makes. The checker may evaluate a root again from
+/// its start, and evaluation is deterministic, so a call made before has its result kept: it
+/// neither fetches again nor counts again.
+#[derive(Default)]
+pub struct Calls {
+    #[cfg(not(target_family = "wasm"))]
+    net: std::cell::OnceCell<Net<'static>>,
+    // ponytail: at most `CALL_LIMIT` bodies, outside the root's heap limit; share the text with
+    // the interpreter if 100 MiB ever matters
+    made: RefCell<Vec<Result<String, HttpFail>>>,
+    next: Cell<usize>,
+}
+
+impl Calls {
+    /// The root is evaluated from its start again.
+    pub(crate) fn restart(&self) {
+        self.next.set(0);
+    }
+
+    /// Make the next call, or repeat its result.
+    pub(crate) fn get(
+        &self,
+        url: &str,
+        allow_non_public: impl FnOnce() -> bool,
+    ) -> Result<String, HttpFail> {
+        let next = self.next.replace(self.next.get() + 1);
+        if let Some(made) = self.made.borrow().get(next) {
+            return made.clone();
+        }
+        let result = self.fetch(url, allow_non_public);
+        self.made.borrow_mut().push(result.clone());
+        result
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn fetch(
+        &self,
+        url: &str,
+        allow_non_public: impl FnOnce() -> bool,
+    ) -> Result<String, HttpFail> {
+        let net = self.net.get_or_init(|| {
+            Net::system(
+                allow_non_public(),
+                std::env::var_os("SSL_CERT_FILE").as_deref(),
+            )
+        });
+        get(url, net)
+    }
+
+    /// The checker reports `L072` for the call, so none is evaluated
+    #[cfg(target_family = "wasm")]
+    #[allow(clippy::unused_self)]
+    fn fetch(&self, _: &str, _: impl FnOnce() -> bool) -> Result<String, HttpFail> {
+        Err(unavailable("connection failed", "no sockets"))
+    }
 }
 
 pub(crate) fn unavailable(reason: &'static str, detail: impl Into<String>) -> HttpFail {

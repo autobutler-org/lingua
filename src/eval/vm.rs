@@ -12,6 +12,7 @@ use super::{
     Ast, At, Charge, DEPTH, Eval, FUEL, File, Functions, HEAP, Items, Stop, Text, Value, internal,
 };
 use crate::ast::{QuoteBody, Span};
+use crate::http::HttpFail;
 use crate::tir::{
     CmpOp, Symbol, SymbolId, SymbolKind, TirExpr, TirFn, TirModule, TirStmt, Type, prelude,
 };
@@ -25,8 +26,11 @@ struct Frame {
 
 pub(super) struct Machine<'a> {
     pub symbols: &'a [Symbol],
-    /// The source root `fs.read` resolves against; `None` outside a comptime root.
-    pub root: Option<&'a crate::check::Loaded>,
+    /// The source root `fs.read` resolves against, and the comptime root's `http_get` calls;
+    /// `None` outside a comptime root.
+    pub root: Option<(&'a crate::check::Loaded, &'a crate::http::Calls)>,
+    /// The last provider operation that failed, and why: the `L058` help.
+    pub failed: Option<String>,
     pub files: Vec<File<'a>>,
     code: Code<'a>,
     pub fuel: u64,
@@ -81,6 +85,16 @@ fn list(v: &Value) -> Eval<Items> {
     }
 }
 
+// Text from a server, the OS, or a program, for a diagnostic: nothing in it can start a line or
+// a terminal control code
+fn printable(text: &str) -> String {
+    let escaped = text.chars().map(|c| match c {
+        ' '..='~' => c.to_string(),
+        c => c.escape_debug().to_string(),
+    });
+    escaped.collect()
+}
+
 impl<'a> Machine<'a> {
     /// The machine for `modules`, without the functions in `skip`.
     pub fn new(symbols: &'a [Symbol], modules: &'a [TirModule], skip: &HashSet<SymbolId>) -> Self {
@@ -104,6 +118,7 @@ impl<'a> Machine<'a> {
         Machine {
             symbols,
             root: None,
+            failed: None,
             files,
             code: Code::new(functions),
             fuel: FUEL,
@@ -697,7 +712,7 @@ impl<'a> Machine<'a> {
 
     // `catalog.columns(table)` as the prelude's `Result<List<Column>, DbMetaError>`
     fn catalog_columns(&mut self, span: Span, table: &str) -> Eval<Value> {
-        let root = self.root.ok_or(Stop::Skipped)?;
+        let (root, _) = self.root.ok_or(Stop::Skipped)?;
         let error = match root.catalog_columns(table) {
             Some(Ok(columns)) => {
                 let columns = columns
@@ -712,18 +727,23 @@ impl<'a> Machine<'a> {
                 return self.variant(span, prelude::OK, Some(columns));
             }
             Some(Err(reason)) => {
+                self.failed = Some(format!("catalog.columns: {reason}"));
                 let reason = self.text(span, reason)?;
                 self.variant(span, prelude::DB_UNAVAILABLE, Some(reason))?
             }
-            None => self.variant(span, prelude::NOT_CONFIGURED, None)?,
+            None => {
+                self.failed =
+                    Some("catalog.columns: `[db] url` is not set in lingua.toml".to_owned());
+                self.variant(span, prelude::NOT_CONFIGURED, None)?
+            }
         };
         self.variant(span, prelude::ERR, Some(error))
     }
 
     // `fs.read(path)` as the prelude's `Result<Text, FsError>`
     fn fs_read(&mut self, span: Span, path: &str) -> Eval<Value> {
-        let root = self.root.ok_or(Stop::Skipped)?;
-        let error = match root.fs_read(path) {
+        let (root, _) = self.root.ok_or(Stop::Skipped)?;
+        let (error, reason) = match root.fs_read(path) {
             Ok(text) => {
                 let text = self.text(span, text)?;
                 return self.variant(span, prelude::OK, Some(text));
@@ -734,12 +754,44 @@ impl<'a> Machine<'a> {
                     format!("`fs.read(\"{path}\")`: the file is over the 1 MiB limit"),
                 ));
             }
-            Err(crate::provider::FsFail::NotFound) => prelude::NOT_FOUND,
-            Err(crate::provider::FsFail::EscapesRoot) => prelude::ESCAPES_ROOT,
-            Err(crate::provider::FsFail::BadEncoding) => prelude::BAD_ENCODING,
+            Err(crate::provider::FsFail::NotFound) => (prelude::NOT_FOUND, "not found"),
+            Err(crate::provider::FsFail::EscapesRoot) => {
+                (prelude::ESCAPES_ROOT, "outside the source root")
+            }
+            Err(crate::provider::FsFail::BadEncoding) => (prelude::BAD_ENCODING, "not UTF-8"),
         };
+        self.failed = Some(format!("fs.read: {reason}: {}", printable(path)));
         let path = self.text(span, path.to_owned())?;
         let error = self.variant(span, error, Some(path))?;
+        self.variant(span, prelude::ERR, Some(error))
+    }
+
+    // `http_get(url)` as the prelude's `Result<Text, NetError>`
+    fn http_get(&mut self, span: Span, url: &str) -> Eval<Value> {
+        let (root, calls) = self.root.ok_or(Stop::Skipped)?;
+        let limit = |what: &str| {
+            let summary = format!("`http_get(\"{}\")`: {what}", printable(url));
+            Err(Stop::Limit(self.at(span), summary))
+        };
+        let error = match root.http_get(url, calls) {
+            Ok(body) => {
+                let body = self.text(span, body)?;
+                return self.variant(span, prelude::OK, Some(body));
+            }
+            Err(HttpFail::TooBig) => return limit("the body is over the 1 MiB limit"),
+            Err(HttpFail::TooManyCalls) => {
+                return limit("more than 100 calls in one comptime root");
+            }
+            Err(HttpFail::Unavailable { reason, detail }) => {
+                self.failed = Some(format!("http_get: {reason}: {}", printable(&detail)));
+                let reason = self.text(span, reason.to_owned())?;
+                self.variant(span, prelude::NET_UNAVAILABLE, Some(reason))?
+            }
+            Err(HttpFail::Status(code)) => {
+                self.failed = Some(format!("http_get: status {code}"));
+                self.variant(span, prelude::BAD_STATUS, Some(Value::Int(code.into())))?
+            }
+        };
         self.variant(span, prelude::ERR, Some(error))
     }
 
@@ -822,6 +874,10 @@ impl<'a> Machine<'a> {
                 .ok_or_else(|| internal("a prelude call is missing an argument"))
         };
         match id {
+            prelude::HTTP_GET => {
+                let url = text(arg(0)?)?;
+                self.http_get(span, &url)
+            }
             prelude::TRIM => {
                 let t = text(arg(0)?)?;
                 self.text(span, t.trim_matches([' ', '\t', '\n', '\r']).to_owned())
