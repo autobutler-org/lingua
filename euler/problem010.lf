@@ -1,5 +1,3 @@
-import is_prime from "helpers"
-
 fn problem010(limit: Int) -> Int
   pure
   example "below ten"
@@ -12,9 +10,14 @@ fn problem010(limit: Int) -> Int
   end
 
   var total: Int = 0
+  var composite = repeat(item: false, count: max(a: 0, b: limit))
   for n in 2 until limit
-    if is_prime(n)
+    let crossed = composite[n] or fail "n is below limit"
+    if crossed == false
       set total += n
+      for k in n until (limit - 1) / n + 1
+        set composite = put(composite, index: n * k, item: true) or fail "n * k is below limit"
+      end
     end
   end
   return total

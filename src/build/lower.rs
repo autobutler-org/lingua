@@ -2,10 +2,10 @@
 //! runtime residue, plus `rt.entry`, the interned Text blocks, variant singletons, and fault
 //! and exception sites with their reports rendered by `crate::report`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::lir::{
-    Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, REGISTER_ARGS,
+    Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, REGISTER_ARGS,
     Report, ReportKind, RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
 use super::prog::Loc;
@@ -16,7 +16,7 @@ use crate::check::types;
 use crate::report;
 use crate::tir::{
     self, HostOp, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn,
-    TirKind, TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude,
+    TirKind, TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude, self_update,
 };
 
 type Lowered<T> = Result<T, Error>;
@@ -336,6 +336,37 @@ struct FnLowerer<'a, 'p> {
     id: SymbolId,
     /// `LirFn.heap`.
     heap: BTreeMap<VReg, ShapeId>,
+    /// `Debug` only: the lists with a self-update, and the capacity of each one bound so far,
+    /// how many elements its buffer has room for. Zero means that the buffer may be shared.
+    /// A `Release` block has a count instead, which is 1 when it is not.
+    updated: HashSet<SymbolId>,
+    capacities: HashMap<SymbolId, VReg>,
+}
+
+// The variables that `stmts` update in place
+fn self_updated(stmts: &[TirStmt], out: &mut HashSet<SymbolId>) {
+    for stmt in stmts {
+        match stmt {
+            TirStmt::Set(id, e) if self_update(*id, e).is_some() => {
+                out.insert(*id);
+            }
+            TirStmt::If(_, then, otherwise, _) => {
+                self_updated(then, out);
+                self_updated(otherwise, out);
+            }
+            TirStmt::ForList(_, _, body)
+            | TirStmt::ForRange(_, _, _, body)
+            | TirStmt::WhileIs { body, .. } => self_updated(body, out),
+            TirStmt::Match(_, arms) => {
+                for arm in arms {
+                    if let TirArmBody::Stmts(body) = &arm.body {
+                        self_updated(body, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn bytes_offset(i: usize) -> Lowered<i32> {
@@ -510,7 +541,118 @@ impl<'a> FnLowerer<'a, '_> {
         result
     }
 
+    // Says that something else may hold the buffer of the list `id`
+    fn share(&mut self, id: SymbolId) {
+        if let Some(&capacity) = self.capacities.get(&id) {
+            self.b.push(Inst::Const(capacity, 0));
+        }
+    }
+
+    // The list in `length(list)` or `list[i]`, which reads one word of it and keeps nothing
+    fn peek(&mut self, list: &'a TirExpr) -> Lowered<VReg> {
+        match list.kind {
+            TirKind::Local(id) => self.local(id),
+            _ => self.expr(list),
+        }
+    }
+
+    // `set var = append(var, item)`, `Debug` only: `Release` appends in place in `rt.append`
+    fn append(&mut self, var: VReg, capacity: VReg, item: VReg) {
+        let len = self.b.load(var, 0);
+        // A capacity of 0 is always full
+        let full = self.b.cmp(CmpOp::Le, capacity, len);
+        self.b.if_(full, |b| {
+            b.bin_into(capacity, BinOp::Add, len, len);
+            let small = b.cmp_imm(CmpOp::Lt, capacity, 4);
+            b.if_(small, |b| b.push(Inst::Const(capacity, 4)));
+            let grown = b.call("rt.grow", &[var, capacity]);
+            b.mov(var, grown);
+        });
+        self.set_elem(var, len, item);
+        let one = self.b.konst(1);
+        let longer = self.b.bin(BinOp::Add, len, one);
+        self.b.store(var, 0, longer);
+    }
+
+    // `list.elems[index] = item`
+    fn set_elem(&mut self, list: VReg, index: VReg, item: VReg) {
+        let three = self.b.konst(3);
+        let off = self.b.bin(BinOp::Shl, index, three);
+        let at = self.b.bin(BinOp::Add, list, off);
+        self.b.store(at, 8, item);
+    }
+
+    // `set var = put(var, index: index, item: item) or ...`, without the `Result`: `miss` is the
+    // arm for an index out of range
+    fn put(&mut self, id: SymbolId, index: VReg, item: VReg, miss: &'a TirArm) -> Lowered<()> {
+        let var = self.local(id)?;
+        let len = self.b.load(var, 0);
+        // Unsigned, so a negative index is past every length
+        let inside = self.b.cmp(CmpOp::ULt, index, len);
+        let (ok, err, done) = (self.b.block(), self.b.block(), self.b.block());
+        self.b.branch(inside, ok, err);
+        self.b.switch(err);
+        let payload = self.b.addr(runtime::OUT_OF_RANGE);
+        if let TirPat::Variant(_, Some(inner)) = &miss.pat {
+            // The checker's `or` binds the error or ignores it, so this never fails
+            self.pattern(payload, inner, err)?;
+        }
+        self.arm_body(miss, None, done)?;
+        self.b.switch(ok);
+        if let Some(&capacity) = self.capacities.get(&id) {
+            let shared = self.b.cmp_imm(CmpOp::Eq, capacity, 0);
+            self.b.if_(shared, |b| {
+                let copy = b.call("rt.grow", &[var, len]);
+                b.mov(var, copy);
+                b.mov(capacity, len);
+            });
+            self.set_elem(var, index, item);
+        } else {
+            let own = self.b.call("rt.own", &[var]);
+            self.track_shape(own, self.heap.get(&var).copied());
+            let replaced = self.b.call("rt.swap", &[own, index, item]);
+            if let Some(&Children::Elems(shape)) = self.children(own) {
+                self.track_shape(replaced, Some(shape));
+            }
+            self.b.mov(var, own);
+        }
+        self.b.jump(done);
+        self.b.switch(done);
+        Ok(())
+    }
+
+    // Lowers `set id = e` as an update in place, if it is one that needs its own code
+    fn update(&mut self, id: SymbolId, e: &'a TirExpr) -> Lowered<bool> {
+        let Some(update) = self_update(id, e) else {
+            return Ok(false);
+        };
+        if self.program.profile == Profile::Release && update.index.is_none() {
+            return Ok(false);
+        }
+        self.binds(update.binds)?;
+        let index = match update.index {
+            Some((index, miss)) => Some((self.expr(index)?, miss)),
+            None => None,
+        };
+        let item = self.expr(update.item)?;
+        self.at(update.call.span, |f| {
+            if let Some((index, miss)) = index {
+                return f.put(id, index, item, miss);
+            }
+            let capacity = f.capacities.get(&id).copied();
+            let capacity = capacity.ok_or_else(|| internal("a list without a capacity"))?;
+            let var = f.local(id)?;
+            f.append(var, capacity, item);
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
     fn call(&mut self, expr: &'a TirExpr, callee: SymbolId, args: &'a [TirExpr]) -> Lowered<VReg> {
+        if let (prelude::LENGTH, [list]) = (callee, args) {
+            let list = self.peek(list)?;
+            return Ok(self.b.load(list, 0));
+        }
         let values = self.exprs(args)?;
         let routine = match callee {
             prelude::TRIM => "rt.trim",
@@ -534,7 +676,6 @@ impl<'a> FnLowerer<'a, '_> {
                 let routine = if split { "rt.split" } else { "rt.replace" };
                 return Ok(self.b.call(routine, &values));
             }
-            prelude::LENGTH => return Ok(self.b.load(values[0], 0)),
             prelude::MAX | prelude::MIN => {
                 let (a, b) = (values[0], values[1]);
                 let result = self.b.fresh();
@@ -613,7 +754,10 @@ impl<'a> FnLowerer<'a, '_> {
                 let sym = self.program.intern(text);
                 self.b.addr(&sym)
             }
-            TirKind::Local(id) => self.local(*id)?,
+            TirKind::Local(id) => {
+                self.share(*id);
+                self.local(*id)?
+            }
             TirKind::List(elems) => {
                 let values = self.exprs(elems)?;
                 self.block_of(Some(values.len()), &values)?
@@ -642,7 +786,7 @@ impl<'a> FnLowerer<'a, '_> {
                 index,
                 checked,
             } => {
-                let (list, index) = (self.expr(list)?, self.expr(index)?);
+                let (list, index) = (self.peek(list)?, self.expr(index)?);
                 if *checked {
                     self.b.call("rt.list_index", &[list, index])
                 } else {
@@ -1084,11 +1228,19 @@ impl<'a> FnLowerer<'a, '_> {
             TirStmt::Let(id, e) => {
                 let v = self.expr(e)?;
                 self.bind(*id, v);
+                if self.updated.contains(id) {
+                    let capacity = self.b.konst(0);
+                    self.capacities.insert(*id, capacity);
+                }
             }
             TirStmt::Set(id, e) => {
+                if self.update(*id, e)? {
+                    return Ok(());
+                }
                 let v = self.expr(e)?;
                 let var = self.local(*id)?;
                 self.b.mov(var, v);
+                self.share(*id);
             }
             TirStmt::Return(e) => self.ret(e)?,
             TirStmt::Assert {
@@ -1215,7 +1367,12 @@ fn lower_fn<'a>(
         locals: function.params.iter().copied().zip(0..).collect(),
         id: function.id,
         heap: BTreeMap::new(),
+        updated: HashSet::new(),
+        capacities: HashMap::new(),
     };
+    if let (Profile::Debug, TirBody::Stmts(stmts)) = (lowerer.program.profile, &function.body) {
+        self_updated(stmts, &mut lowerer.updated);
+    }
     for (param, id) in (0..).zip(&function.params) {
         let ty = &lowerer.program.symbol(*id)?.ty;
         lowerer.track(param, ty);

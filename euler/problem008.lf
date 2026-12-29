@@ -41,7 +41,7 @@ const thousand_digits: List<Int> = [
   4, 2, 0, 7, 5, 2, 9, 6, 3, 4, 5, 0,
 ]
 
-fn problem008(digits: List<Int>, window: Int) -> Int
+fn problem008(digits: List<Int>, window: Int at least 1) -> Int
   pure
   example "four adjacent digits"
     digits: [1, 2, 9, 9, 8, 9, 0, 3]
@@ -56,13 +56,12 @@ fn problem008(digits: List<Int>, window: Int) -> Int
 
   var best: Int = 0
   for start in 0 until length(digits) - window + 1
+    let run = slice(digits, low: start, high: start + window) or fail "window runs past the digits"
     var product: Int = 1
-    for offset in 0 until window
-      set product = product * (digits[start + offset] or fail "window runs past the digits")
+    for digit in run
+      set product = product * digit
     end
-    if product > best
-      set best = product
-    end
+    set best = max(a: best, b: product)
   end
   return best
 end fn problem008

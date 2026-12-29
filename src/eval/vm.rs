@@ -348,6 +348,22 @@ impl<'a> Machine<'a> {
         self.stack.len().saturating_sub(n as usize)
     }
 
+    // `Op::Take`. `put` out of range leaves the list where it is: `or return` may read it.
+    fn take(&mut self, slot: usize, n: u32) {
+        let at = self.top(n);
+        let miss = match (&self.stack[slot], &self.stack[at..]) {
+            (Value::List(items), [_, Value::Int(i), _]) => {
+                usize::try_from(*i).map_or(true, |i| i >= items.len())
+            }
+            _ => false,
+        };
+        if miss {
+            self.stack[at] = self.stack[slot].clone();
+        } else {
+            self.stack.swap(slot, at);
+        }
+    }
+
     #[inline]
     fn arith(&mut self, span: Span, op: impl Fn(i64, i64) -> Option<i64>) -> Eval<()> {
         let [.., Value::Int(a), Value::Int(b)] = self.stack.as_mut_slice() else {
@@ -398,6 +414,10 @@ impl<'a> Machine<'a> {
                 Op::Load(slot) => self.stack[base + slot as usize].clone(),
                 Op::Store(slot) => {
                     self.stack[base + slot as usize] = self.pop();
+                    continue;
+                }
+                Op::Take { slot, n } => {
+                    self.take(base + slot as usize, n);
                     continue;
                 }
                 Op::Pop => {
@@ -609,7 +629,10 @@ impl<'a> Machine<'a> {
             Op::IntIn(range) => self.int_in(span, range)?,
             Op::Prelude(id, n) => {
                 let args = self.stack.split_off(self.top(n));
-                self.prelude(span, id, &args)?
+                match id {
+                    prelude::APPEND | prelude::PUT => self.updated(span, args)?,
+                    _ => self.prelude(span, id, &args)?,
+                }
             }
             Op::Primitive(i) => {
                 let f = self.code.fns[i as usize].f;
@@ -984,7 +1007,41 @@ impl<'a> Machine<'a> {
             })
     }
 
-    // `slice`, `reverse`, `append`, `put`, or `repeat` of `args`
+    // `append` or `put` of `args`. A list that nothing else holds is updated where it is, and
+    // is charged for room for twice its length when it has to grow.
+    fn updated(&mut self, span: Span, args: Vec<Value>) -> Eval<Value> {
+        let mut args = args.into_iter();
+        let (Some(Value::List(mut items)), Some(second)) = (args.next(), args.next()) else {
+            return Err(internal("an update of something other than a list"));
+        };
+        let len = items.len();
+        let Some(item) = args.next() else {
+            if items.room().is_some_and(|room| room <= len) {
+                let charge = self.charge(span, 8 + 8 * (2 * len).max(4))?;
+                items.recharge(charge);
+            }
+            return if let Some(owned) = items.owned() {
+                owned.push(second);
+                Ok(Value::List(items))
+            } else {
+                self.list(span, items.iter().cloned().chain([second]).collect())
+            };
+        };
+        let Some(at) = index(&second)?.filter(|at| *at < len) else {
+            return self.err(span, prelude::OUT_OF_RANGE);
+        };
+        let list = if let Some(owned) = items.owned() {
+            owned[at] = item;
+            Value::List(items)
+        } else {
+            let mut items = items.to_vec();
+            items[at] = item;
+            self.list(span, items)?
+        };
+        self.variant(span, prelude::OK, Some(list))
+    }
+
+    // `slice`, `reverse`, or `repeat` of `args`
     fn list_function(&mut self, span: Span, id: SymbolId, args: &[Value]) -> Eval<Value> {
         let arg = |i: usize| argument(args, i);
         match id {
@@ -1002,20 +1059,6 @@ impl<'a> Machine<'a> {
             prelude::REVERSE => {
                 let items = list(arg(0)?)?;
                 self.list(span, items.iter().rev().cloned().collect())
-            }
-            prelude::APPEND => {
-                let (items, item) = (list(arg(0)?)?, arg(1)?);
-                self.list(span, items.iter().chain([item]).cloned().collect())
-            }
-            prelude::PUT => {
-                let (items, at, item) = (list(arg(0)?)?, index(arg(1)?)?, arg(2)?);
-                let Some(at) = at.filter(|at| *at < items.len()) else {
-                    return self.err(span, prelude::OUT_OF_RANGE);
-                };
-                let mut items = items.to_vec();
-                items[at] = item.clone();
-                let items = self.list(span, items)?;
-                self.variant(span, prelude::OK, Some(items))
             }
             _ => {
                 // Charged before it is built, because the count can be anything
@@ -1084,11 +1127,9 @@ impl<'a> Machine<'a> {
                 let (left, right) = (list(arg(0)?)?, list(arg(1)?)?);
                 self.list(span, left.iter().chain(right.iter()).cloned().collect())
             }
-            prelude::SLICE
-            | prelude::REVERSE
-            | prelude::APPEND
-            | prelude::PUT
-            | prelude::REPEAT => self.list_function(span, id, args),
+            prelude::SLICE | prelude::REVERSE | prelude::REPEAT => {
+                self.list_function(span, id, args)
+            }
             prelude::MAX => Ok(Value::Int(int(arg(0)?)?.max(int(arg(1)?)?))),
             prelude::MIN => Ok(Value::Int(int(arg(0)?)?.min(int(arg(1)?)?))),
             prelude::ABS => {

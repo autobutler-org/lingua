@@ -759,6 +759,8 @@ repeat(item: T, count: Int at least 0) -> List<T>
 
 All five have effect `pure` and return a new list. No list ever changes.
 
+A `var` that updates itself does not pay for a copy each time. A **self-update** is `set xs = append(xs, e)`, or `set xs = put(xs, index: i, item: e)` with `or fail`, `or return`, or `or return` and a value, in any legal spelling of the arguments. When nothing else holds the buffer of `xs`, the new element is written in it. So N appends to one `var` take O(N) time and memory, and a `put` is O(1) after the first. `length(xs)` and `xs[i]` do not count as holding it. Any other read of `xs` between two updates (an argument, a `let`, an element, `for x in xs`) can cost one O(N) copy at the next one. This is a guarantee about cost only: no program can observe it except through time and memory.
+
 - `slice` gives the elements `low` until `high`. It is `Err(OutOfRange)` unless `0 <= low <= high <= length(list)`. Nothing is clamped.
 - `put` gives `list` with element `index` replaced, or `Err(OutOfRange)` if there is no such element.
 - `repeat` takes a bound and not a `Result`, because `max(a: 0, b: n)` states the intent in one expression.

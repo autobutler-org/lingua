@@ -299,3 +299,52 @@ fn what_stdio_reads_and_writes_is_freed() {
         assert_eq!(run.live, 0, "{stdin:?}");
     }
 }
+
+#[test]
+fn self_updates_reuse_the_buffer() {
+    let program = run(
+        "",
+        "  var xs: List<Text> = []
+  for i in 0 until 50000
+    set xs = append(xs, \"{i}\")
+  end
+  for i in 0 until 50000
+    set xs = put(xs, index: i, item: \"{length(xs)}\") or fail \"inside\"
+  end
+  let last = xs[49999] or fail \"inside\"
+  log(last)
+",
+        "50000\n",
+    );
+    // A copy per update would map a block for each
+    assert!(program.maps <= 8, "{} mappings", program.maps);
+    assert!(program.peak < 12 * MIB, "{} bytes", program.peak);
+}
+
+#[test]
+fn an_update_writes_to_a_sole_owner_and_copies_a_shared_list() {
+    with_machine(|m| {
+        let [a, b] = [1, 2].map(|n| m.call("rt.int_to_text", &[n]).unwrap());
+        let rodata = m.list(&[a]);
+        let list = m.call("rt.append.heap", &[rodata, b]).unwrap();
+        assert_ne!(list, rodata);
+        assert_eq!((count(m, a), count(m, b)), (2, 2));
+        // 24 bytes of data in a block with room for 48
+        assert_eq!(m.call("rt.append.heap", &[list, b]), Ok(list));
+        assert_eq!(m.read_list(list), [a, b, b]);
+        assert_eq!((count(m, a), count(m, b)), (2, 3));
+
+        assert_eq!(m.call("rt.own.heap", &[list]), Ok(list));
+        m.call("rt.inc", &[list]).unwrap();
+        let copy = m.call("rt.own.heap", &[list]).unwrap();
+        assert_ne!(copy, list);
+        assert_eq!((count(m, list), count(m, copy)), (1, 1));
+        assert_eq!((count(m, a), count(m, b)), (3, 5));
+
+        // The references move: the new element's in, the old one's out
+        assert_eq!(m.call("rt.swap", &[copy, 1, a]), Ok(b));
+        assert_eq!(m.read_list(copy), [a, a, b]);
+        assert_eq!(m.read_list(list), [a, b, b]);
+        assert_eq!((count(m, a), count(m, b)), (3, 5));
+    });
+}

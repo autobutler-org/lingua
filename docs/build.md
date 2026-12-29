@@ -326,6 +326,13 @@ A value that is only passed along costs nothing. `rt.drop` releases a block that
 
 **In-place `join`.** `rt.join` takes over `left`. When its count is 1 and `right` fits in the rest of the block, the elements are written there and `left` is returned. Otherwise the lists are copied to a new block, whose rounded size leaves room for the next elements. So `set xs = join(left: xs, right: [x])` in a loop is amortized O(1) for each element, and quadratic only when something else still holds `xs`. In `join(left: xs, right: xs)` the caller's hold on `right` makes the count 2, so a list is never written while it is read. `ponytail:` a list read out of a record still has the record as an owner, so growing a field copies it; reusing the fields of a record that dies is the upgrade.
 
+**In-place `append` and `put`.** A [self-update](lingua1.md#lists-indexing-length-join) writes to the list's own buffer when nothing else can see it.
+
+- Release: the count says so. `rt.append` takes over its list and grows it as `rt.join` does. A `put` self-update is a bounds test, then `rt.own`, which returns the list itself when its count is 1 and a copy otherwise, then `rt.swap`, whose result is the replaced element for the caller to drop.
+- Debug: no block has a count, so lowering keeps a hidden register for each list `var` that has a self-update: its **capacity**, how many elements its buffer has room for. `0` means that the buffer may be shared. `var`, any other `set`, and any read of the whole list store `0`; `length(xs)` and `xs[i]` do not. An `append` with `length >= capacity` calls `rt.grow` for `max(4, 2 * length)` elements, and a `put` with a capacity of `0` calls it for `length`. `lingua lir` shows the register.
+
+Neither builds the `Result` of `put`: an index out of range branches to the `or` arm.
+
 The interpreter's 64 MiB heap cap (`L047`) does not apply to the binary, the same way fuel does not. Allocation failure is `fault L047: out of memory` with no span line, because an allocation site is not tracked. See [Open Questions](#open-questions).
 
 ### Lingua ABI
@@ -460,9 +467,12 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.bytes` | `(text) -> list` | one word per byte |
 | `rt.join` | `(left, right) -> list` | new list, both element runs copied; release takes over `left` and may grow it in place. `rt.join.heap` also counts the elements |
 | `rt.list_index` | `(list, i) -> Result` | `Ok(elem)` or `Err(OutOfRange)`; `rt.list_index.heap` also counts the element |
-| `rt.slice` | `(list, low, high) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` unless `0 <= low <= high <= length`. This routine and the four below always copy, and `.heap` after the name also counts the elements that the new list shares |
+| `rt.slice` | `(list, low, high) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` unless `0 <= low <= high <= length`. This routine and the list routines below copy unless their row says otherwise, and `.heap` after the name also counts the elements that the new list shares |
 | `rt.reverse` | `(list) -> list` | one new list |
-| `rt.append` | `(list, item) -> list` | one new list, one element longer |
+| `rt.append` | `(list, item) -> list` | one new list, one element longer; release takes over `list` and may grow it in place |
+| `rt.grow` | `(list, capacity) -> list` | debug only; a copy with room for `capacity` elements |
+| `rt.own` | `(list) -> list` | release only; takes over `list` and returns it, or a copy if it has another owner. `rt.own.heap` also counts the elements of the copy |
+| `rt.swap` | `(list, i, item) -> elem` | release only; stores `item`, which it takes over, and returns the element it replaces |
 | `rt.put` | `(list, i, item) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` |
 | `rt.repeat` | `(item, count) -> list` | one new list; a `count` over 2^48 dies with `site.oom` before its size can wrap |
 | `rt.int_in_text` | `(text, lo, hi) -> Result` | `lingua1.md` `int_in` table: optional `-`, digits, no spaces |

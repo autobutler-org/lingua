@@ -87,7 +87,6 @@ impl Drop for Charge {
 #[derive(Debug)]
 struct Block<T> {
     data: T,
-    #[allow(dead_code, reason = "held for its `Drop`")]
     charge: Option<Charge>,
 }
 
@@ -136,6 +135,23 @@ impl FromIterator<Value> for Items {
 impl Items {
     fn new(data: Vec<Value>, charge: Option<Charge>) -> Self {
         Items(Rc::new(Block { data, charge }))
+    }
+
+    // The items, to write to, when nothing else holds them
+    fn owned(&mut self) -> Option<&mut Vec<Value>> {
+        Rc::get_mut(&mut self.0).map(|block| &mut block.data)
+    }
+
+    // How many items the block is charged for, when nothing else holds it
+    fn room(&mut self) -> Option<usize> {
+        let block = Rc::get_mut(&mut self.0)?;
+        Some(block.charge.as_ref().map_or(0, |c| c.bytes / 8 - 1))
+    }
+
+    fn recharge(&mut self, charge: Option<Charge>) {
+        if let Some(block) = Rc::get_mut(&mut self.0) {
+            block.charge = charge;
+        }
     }
 
     // Moves the children only this holds, and that have children, to `out`

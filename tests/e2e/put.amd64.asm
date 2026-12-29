@@ -211,7 +211,7 @@ LABEL L6
 TEXT put.main(SB)
   LEAQ  -1152(SP), R11
   CMPQ  R11, rt.stack_limit(SB)
-  JCS   L30
+  JCS   L31
   PUSHQ BP
   MOVQ  SP, BP
   SUBQ  $1136, SP
@@ -678,12 +678,14 @@ LABEL L14
   MOVQ  AX, -816(BP)
   MOVQ  $0, AX
   MOVQ  AX, -824(BP)
-  MOVQ  $3, AX
+  MOVQ  $0, AX
   MOVQ  AX, -832(BP)
-  MOVQ  -832(BP), AX
+  MOVQ  $3, AX
   MOVQ  AX, -840(BP)
-  MOVQ  -824(BP), AX
+  MOVQ  -840(BP), AX
   MOVQ  AX, -848(BP)
+  MOVQ  -832(BP), AX
+  MOVQ  AX, -856(BP)
   JMP   L19
 LABEL L15
   MOVQ  -664(BP), AX
@@ -720,172 +722,175 @@ LABEL L18
   LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)
 LABEL L19
-  MOVQ  -848(BP), AX
-  MOVQ  -840(BP), CX
+  MOVQ  -856(BP), AX
+  MOVQ  -848(BP), CX
   CMPQ  AX, CX
   SETLT AX
   MOVBQZX AX, AX
-  MOVQ  AX, -856(BP)
-  MOVQ  -856(BP), AX
+  MOVQ  AX, -864(BP)
+  MOVQ  -864(BP), AX
   TESTQ AX, AX
   JNE   L20
   JMP   L21
 LABEL L20
-  MOVQ  -848(BP), AX
-  MOVQ  AX, -864(BP)
-  MOVQ  -864(BP), AX
-  MOVQ  -864(BP), CX
+  MOVQ  -856(BP), AX
+  MOVQ  AX, -872(BP)
+  MOVQ  -872(BP), AX
+  MOVQ  -872(BP), CX
   IMULQ CX, AX
   MOVQ  AX, -880(BP)
   MOVQ  -816(BP), AX
-  MOVQ  AX, 0(SP)
-  MOVQ  -864(BP), AX
-  MOVQ  AX, 8(SP)
-  MOVQ  -880(BP), AX
-  MOVQ  AX, 16(SP)
-  CALL  rt.put(SB)
-  MOVQ  24(SP), AX
-  MOVQ  AX, -888(BP)
-  MOVQ  -888(BP), AX
   MOVQ  0(AX), AX
-  MOVQ  AX, -896(BP)
-  MOVQ  $0, AX
-  MOVQ  AX, -904(BP)
-  MOVQ  -896(BP), AX
-  MOVQ  -904(BP), CX
+  MOVQ  AX, -888(BP)
+  MOVQ  -872(BP), AX
+  MOVQ  -888(BP), CX
   CMPQ  AX, CX
-  SETEQ AX
+  SETCS AX
   MOVBQZX AX, AX
-  MOVQ  AX, -912(BP)
-  MOVQ  -912(BP), AX
+  MOVQ  AX, -896(BP)
+  MOVQ  -896(BP), AX
   TESTQ AX, AX
-  JNE   L24
+  JNE   L22
   JMP   L23
 LABEL L21
-  MOVQ  -816(BP), AX
-  MOVQ  AX, -976(BP)
-  MOVQ  -976(BP), AX
-  MOVQ  0(AX), AX
-  MOVQ  AX, -984(BP)
   MOVQ  $0, AX
-  MOVQ  AX, -992(BP)
-  MOVQ  -992(BP), AX
-  MOVQ  AX, -1000(BP)
-  JMP   L27
-LABEL L22
-  MOVQ  -872(BP), AX
-  MOVQ  AX, -816(BP)
-  MOVQ  $1, AX
+  MOVQ  AX, -824(BP)
+  MOVQ  -816(BP), AX
   MOVQ  AX, -968(BP)
-  MOVQ  -848(BP), AX
-  MOVQ  -968(BP), CX
-  ADDQ  CX, AX
-  MOVQ  AX, -848(BP)
-  JMP   L19
-LABEL L23
-  MOVQ  -888(BP), AX
+  MOVQ  -968(BP), AX
   MOVQ  0(AX), AX
-  MOVQ  AX, -936(BP)
-  MOVQ  $1, AX
-  MOVQ  AX, -944(BP)
-  MOVQ  -936(BP), AX
-  MOVQ  -944(BP), CX
+  MOVQ  AX, -976(BP)
+  MOVQ  $0, AX
+  MOVQ  AX, -984(BP)
+  MOVQ  -984(BP), AX
+  MOVQ  AX, -992(BP)
+  JMP   L28
+LABEL L22
+  MOVQ  $0, AX
+  MOVQ  AX, -912(BP)
+  MOVQ  -824(BP), AX
+  MOVQ  -912(BP), CX
   CMPQ  AX, CX
   SETEQ AX
   MOVBQZX AX, AX
-  MOVQ  AX, -952(BP)
-  MOVQ  -952(BP), AX
-  TESTQ AX, AX
-  JNE   L26
-  JMP   L25
-LABEL L24
-  MOVQ  -888(BP), AX
-  MOVQ  8(AX), AX
   MOVQ  AX, -920(BP)
   MOVQ  -920(BP), AX
-  MOVQ  AX, -928(BP)
-  MOVQ  -928(BP), AX
-  MOVQ  AX, -872(BP)
-  JMP   L22
-LABEL L25
-  LEAQ  site.11(SB), AX
-  JMP   rt.fault(SB)
-LABEL L26
-  MOVQ  -888(BP), AX
-  MOVQ  8(AX), AX
-  MOVQ  AX, -960(BP)
+  TESTQ AX, AX
+  JNE   L25
+  JMP   L26
+LABEL L23
+  LEAQ  var.prelude.BoundsError.OutOfRange(SB), AX
+  MOVQ  AX, -904(BP)
   LEAQ  site.10(SB), AX
   JMP   rt.fault(SB)
+LABEL L24
+  MOVQ  $1, AX
+  MOVQ  AX, -960(BP)
+  MOVQ  -856(BP), AX
+  MOVQ  -960(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -856(BP)
+  JMP   L19
+LABEL L25
+  MOVQ  -816(BP), AX
+  MOVQ  AX, 0(SP)
+  MOVQ  -888(BP), AX
+  MOVQ  AX, 8(SP)
+  CALL  rt.grow(SB)
+  MOVQ  16(SP), AX
+  MOVQ  AX, -928(BP)
+  MOVQ  -928(BP), AX
+  MOVQ  AX, -816(BP)
+  MOVQ  -888(BP), AX
+  MOVQ  AX, -824(BP)
+  JMP   L27
+LABEL L26
+  JMP   L27
 LABEL L27
-  MOVQ  -1000(BP), AX
-  MOVQ  -984(BP), CX
+  MOVQ  $3, AX
+  MOVQ  AX, -936(BP)
+  MOVQ  -872(BP), AX
+  MOVQ  -936(BP), CX
+  SHLQ  CX, AX
+  MOVQ  AX, -944(BP)
+  MOVQ  -816(BP), AX
+  MOVQ  -944(BP), CX
+  ADDQ  CX, AX
+  MOVQ  AX, -952(BP)
+  MOVQ  -952(BP), AX
+  MOVQ  -880(BP), CX
+  MOVQ  CX, 8(AX)
+  JMP   L24
+LABEL L28
+  MOVQ  -992(BP), AX
+  MOVQ  -976(BP), CX
   CMPQ  AX, CX
   SETLT AX
   MOVBQZX AX, AX
-  MOVQ  AX, -1008(BP)
-  MOVQ  -1008(BP), AX
-  TESTQ AX, AX
-  JNE   L28
-  JMP   L29
-LABEL L28
-  MOVQ  $3, AX
-  MOVQ  AX, -1016(BP)
+  MOVQ  AX, -1000(BP)
   MOVQ  -1000(BP), AX
-  MOVQ  -1016(BP), CX
+  TESTQ AX, AX
+  JNE   L29
+  JMP   L30
+LABEL L29
+  MOVQ  $3, AX
+  MOVQ  AX, -1008(BP)
+  MOVQ  -992(BP), AX
+  MOVQ  -1008(BP), CX
   SHLQ  CX, AX
-  MOVQ  AX, -1024(BP)
-  MOVQ  -976(BP), AX
-  MOVQ  -1024(BP), CX
+  MOVQ  AX, -1016(BP)
+  MOVQ  -968(BP), AX
+  MOVQ  -1016(BP), CX
   ADDQ  CX, AX
+  MOVQ  AX, -1024(BP)
+  MOVQ  -1024(BP), AX
+  MOVQ  8(AX), AX
   MOVQ  AX, -1032(BP)
   MOVQ  -1032(BP), AX
-  MOVQ  8(AX), AX
-  MOVQ  AX, -1040(BP)
-  MOVQ  -1040(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.int_to_text(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -1048(BP)
+  MOVQ  AX, -1040(BP)
   MOVQ  $16, AX
-  MOVQ  AX, -1056(BP)
-  MOVQ  -1056(BP), AX
+  MOVQ  AX, -1048(BP)
+  MOVQ  -1048(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.alloc(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -1064(BP)
+  MOVQ  AX, -1056(BP)
   MOVQ  $1, AX
-  MOVQ  AX, -1072(BP)
-  MOVQ  -1064(BP), AX
-  MOVQ  -1072(BP), CX
+  MOVQ  AX, -1064(BP)
+  MOVQ  -1056(BP), AX
+  MOVQ  -1064(BP), CX
   MOVQ  CX, 0(AX)
-  MOVQ  -1064(BP), AX
-  MOVQ  -1048(BP), CX
+  MOVQ  -1056(BP), AX
+  MOVQ  -1040(BP), CX
   MOVQ  CX, 8(AX)
-  MOVQ  -1064(BP), AX
+  MOVQ  -1056(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.text_concat(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -1080(BP)
-  MOVQ  -1080(BP), AX
+  MOVQ  AX, -1072(BP)
+  MOVQ  -1072(BP), AX
   MOVQ  AX, 0(SP)
   CALL  rt.log(SB)
   MOVQ  8(SP), AX
-  MOVQ  AX, -1088(BP)
+  MOVQ  AX, -1080(BP)
   MOVQ  $1, AX
-  MOVQ  AX, -1096(BP)
-  MOVQ  -1000(BP), AX
-  MOVQ  -1096(BP), CX
+  MOVQ  AX, -1088(BP)
+  MOVQ  -992(BP), AX
+  MOVQ  -1088(BP), CX
   ADDQ  CX, AX
-  MOVQ  AX, -1000(BP)
-  JMP   L27
-LABEL L29
+  MOVQ  AX, -992(BP)
+  JMP   L28
+LABEL L30
   MOVQ  $0, AX
-  MOVQ  AX, -1104(BP)
-  MOVQ  -1104(BP), AX
+  MOVQ  AX, -1096(BP)
+  MOVQ  -1096(BP), AX
   MOVQ  AX, 16(BP)
   MOVQ  BP, SP
   POPQ  BP
   RET
-LABEL L30
+LABEL L31
   LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)

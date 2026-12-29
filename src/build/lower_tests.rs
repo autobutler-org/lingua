@@ -4,7 +4,7 @@ use super::Error;
 use super::*;
 use crate::build::Profile;
 use crate::build::lir::dump;
-use crate::build::lir_eval::run_program;
+use crate::build::lir_eval::{run_full, run_program};
 use crate::tir::{TirKind, Type};
 
 #[path = "../../tests/support/mod.rs"]
@@ -588,5 +588,80 @@ fn an_overflow_check_the_ranges_disprove_is_not_emitted() {
         let text = body(op);
         assert_eq!(text.contains(" = ge "), compares, "{op}\n{text}");
         assert_eq!(text.contains("L040"), faults, "{op}\n{text}");
+    }
+}
+
+fn main_of(body: &str) -> LirProgram {
+    let source = format!("fn main() -> Nothing\n  pure\n\n{body}  return nothing\nend fn main\n");
+    let program = crate::check::link_source("m", &source).unwrap();
+    lower(&program, Profile::Debug, Abi::Stack).unwrap()
+}
+
+// The debug heap never frees, so what is mapped is all that was ever allocated, and the rest of
+// the last 4 MiB chunk
+#[test]
+fn self_updates_allocate_at_most_four_times_the_list() {
+    let appended = main_of(
+        "  var xs: List<Int> = []
+  for i in 0 until 600000
+    set xs = append(xs, i)
+  end
+  log(\"{length(xs)}\")
+",
+    );
+    let run = run_full(&appended, Profile::Debug, &[b"m"], 1000);
+    assert_eq!(run.output.1, b"600000\n");
+    let most = 4 * 8 * 600_000 + (4 << 20);
+    assert!(run.peak <= most, "{} bytes", run.peak);
+
+    let put = main_of(
+        "  var xs = repeat(item: false, count: 100000)
+  for i in 0 until 100000
+    let before = xs[i] or fail \"inside\"
+    if before == false
+      set xs = put(xs, index: i, item: true) or fail \"inside\"
+    end
+  end
+  let last = xs[99999] or fail \"inside\"
+  assert last, \"every element is set\"
+",
+    );
+    let run = run_full(&put, Profile::Debug, &[b"m"], 1000);
+    assert_eq!(run.output.2, 0);
+    // Two lists, and a `Result` for each index
+    assert!(run.peak <= 4 << 20, "{} bytes", run.peak);
+}
+
+#[test]
+fn only_a_read_of_the_whole_list_makes_the_next_update_copy() {
+    // The list is larger than a chunk, so each copy is a mapping
+    let maps = |read: &str| {
+        let body = format!(
+            "  var xs = repeat(item: 1, count: 600000)
+  set xs = put(xs, index: 0, item: 2) or fail \"inside\"
+{read}  set xs = put(xs, index: 1, item: 3) or fail \"inside\"
+  assert length(xs) == 600000, \"no element is lost\"
+"
+        );
+        let run = run_full(&main_of(&body), Profile::Debug, &[b"m"], 1000);
+        assert_eq!(run.output.2, 0, "{read}");
+        run.maps
+    };
+    let base = maps("");
+    for read in [
+        "  log(\"{length(xs)}\")\n",
+        "  let x = xs[0] or fail \"inside\"\n  log(\"{x}\")\n",
+        "  set xs = put(xs, index: length(xs) - 1, item: 4) or fail \"inside\"\n",
+        "  if length(xs) == 0\n    let ys = xs\n    log(\"{length(ys)}\")\n  end\n",
+    ] {
+        assert_eq!(maps(read), base, "{read}");
+    }
+    for read in [
+        "  let ys = xs\n  log(\"{length(ys)}\")\n",
+        "  for x in xs\n    assert x > 0, \"a count\"\n  end\n",
+        "  log(\"{length([xs])}\")\n",
+        "  set xs = xs\n",
+    ] {
+        assert_eq!(maps(read), base + 1, "{read}");
     }
 }

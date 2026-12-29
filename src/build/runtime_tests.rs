@@ -682,3 +682,15 @@ fn compact_reports_print_what_was_rendered_and_share_their_source_line() {
         .filter(|w| *w == line.as_bytes());
     assert_eq!(times.count(), 1);
 }
+
+#[test]
+fn grow_copies_a_list_to_a_block_with_room() {
+    let functions = functions(Profile::Debug);
+    let mut m = Machine::new(&functions, &[], Profile::Debug);
+    let list = m.list(&[1, 2]);
+    let grown = m.call("rt.grow", &[list, 4]).unwrap();
+    assert_ne!(grown, list);
+    assert_eq!(m.read_list(grown), [1, 2]);
+    // The next block starts after all four elements
+    assert_eq!(m.call("rt.alloc", &[8]), Ok(grown + 8 + 8 * 4));
+}
