@@ -5,10 +5,10 @@
 | **Document** | Design of `http_get`: the TLS client, the HTTP/1.1 client, address checks, timeouts, and the offline test harness (issue #148) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Steps 1 through 3 of the [plan](#implementation-plan) are implemented, in `src/http.rs`, `src/http/client.rs`, and `src/tls.rs`. The rest is not, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Accepted. The [amendments](#amendments-to-lingua1md) are in force. [lingua1.md](lingua1.md) is normative. Where this page and it disagree, lingua1.md wins. This page is normative for the details it links here for: [URLs](#urls), [Addresses](#addresses), and [Request and response](#request-and-response). Steps 1 through 4 of the [plan](#implementation-plan) are done, in `src/http.rs`, `src/http/client.rs`, and `src/tls.rs`. Step 5, which connects the client to the checker, is not |
 | **Audience** | Engineers changing `src/check`, `src/eval`, `src/provider.rs`, `Cargo.toml`, and the release build |
 
-`http_get` typechecks to "not supported yet" because the compiler has no HTTPS client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) already fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
+`http_get` typechecks to "not supported yet" until step 5 of the plan connects the client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
 
 ---
 
@@ -376,9 +376,9 @@ The TLS choice is in [TLS options](#tls-options), and each decision above names 
 
 ---
 
-## Proposed amendments to lingua1.md
+## Amendments to lingua1.md
 
-Not in force until `lingua1.md` is edited.
+These are in force there.
 
 1. **Prelude, `http_get`.** List the [reasons](#results) as the complete set. State that the 5 seconds cover the name lookup and the TCP connection of one hop, and that a body that is not UTF-8 is `Err(NetUnavailable("body is not UTF-8"))`.
 2. **Prelude and Security & Privacy, refused addresses.** Replace the list with "any address that is not globally reachable unicast" and a link to [Addresses](#addresses). This adds carrier-grade NAT, multicast, reserved, documentation, and IPv4-mapped addresses. State that the rule applies to every address in the answer, on every hop.
@@ -406,7 +406,7 @@ Each step is one child issue and one PR, test first. Steps 1 and 2 can be done i
 1. **Pure HTTP pieces, no sockets.** `src/http.rs` with the URL parser, `Location` resolution, `is_public`, and the response reader over any `Read`. Tests first: each URL rule accepting and rejecting, the first and last address of each refused range and the neighbors outside it, and each framing rule, including both length headers, a truncated chunk, and a body of exactly 1 MiB and one byte more. Still no dependency.
 2. **musl release build.** The `Makefile`, `Dockerfile`, and CI build Linux binaries for the musl targets, and `.cargo/config.toml` loses its glibc flag and comment. The existing static-executable and Docker checks must pass. Compare the time of `make euler` before and after, since musl's allocator is slower.
 3. **TLS and the client.** `rustls` and `webpki-roots` in `Cargo.toml`, `src/tls.rs`, `http::get`, `THIRD_PARTY_LICENSES`, and the `cargo deny` job. The harness and certificates come first, with failing tests for: a good fetch by name and by address, unknown root, expired, wrong name, each redirect rule, a redirect to `169.254.169.254` with no connection attempted, an answer that mixes public and private addresses, a resolver whose second answer would be private and that is called once per hop, a stalled lookup, a stalled handshake, a slow body, and an end without `close_notify`. The wasm job must still build without a C compiler.
-4. **Spec.** Apply the [amendments](#proposed-amendments-to-lingua1md), including the call cap.
+4. **Spec.** Apply the [amendments](#amendments-to-lingua1md), including the call cap.
 5. **`http_get` in the checker and interpreter.** Prelude symbols for `http_get`, `NetError`, `NetUnavailable`, and `BadStatus`; `Loaded::http_get`; the values, `L047`, `L072`, and the `L058` help. Remove the "not supported yet" branch and the two tests that expect it. End-to-end tests: the `Customer` fixture from [Type providers](lingua1.md#type-providers) served by the harness and compared as exact expanded text, a second check that uses the cache with the server stopped, `--refresh`, `--offline` with `L071`, and `allow_non_public` absent with `"non-public address"`.
 
 ---

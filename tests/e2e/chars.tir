@@ -1,0 +1,40 @@
+(program
+  (main "main")
+  (module "chars" "chars.lf"
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (for-list "text"
+            (list
+              (text "" : text)
+              (text "abc" : text)
+              (text "aé日🎉z" : text)
+              (text "é" : text)
+              :
+              (list text))
+            (statements
+              (let "shown"
+                (concat
+                  (call "length"
+                    (call "chars" (local "text" : text) : (list text))
+                    :
+                    (bound 0 int-max))
+                  :
+                  text))
+              (for-list "c"
+                (call "chars" (local "text" : text) : (list text))
+                (statements
+                  (set "shown"
+                    (concat
+                      (local "shown" : text)
+                      (text " [" : text)
+                      (local "c" : text)
+                      (text "]" : text)
+                      :
+                      text))))
+              (expr (log (local "shown" : text) : nothing))))
+          (return (nothing : nothing)))))))

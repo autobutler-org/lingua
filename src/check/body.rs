@@ -5,15 +5,15 @@
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::query::Refers;
 use super::types::{self, comptime_only, contains};
-use crate::ast::print::op_text;
+use crate::ast::print::{self, op_text};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
     Pattern, Span, Stmt, TextPart, TypeExpr,
 };
 use crate::lex::Location;
 use crate::tir::{
-    CmpOp, ExampleKind, Range, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExample,
-    TirExpect, TirExpr, TirFn, TirKind, TirPat, TirStmt, Type, TypeKind, prelude,
+    CmpOp, ExampleKind, HostOp, Range, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody,
+    TirExample, TirExpect, TirExpr, TirFn, TirKind, TirPat, TirStmt, Type, TypeKind, prelude,
 };
 
 /// The enclosing function, and the local scopes from outermost to innermost.
@@ -157,56 +157,114 @@ fn effects_text(effects: &[Effect]) -> String {
     all.join("` and `")
 }
 
-// The effect lattice: pure < reads R < writes R; pure < reads clock. Resources are per module.
+/// The prelude resource, which is one resource in every module.
+pub(super) const STDIO: &str = "stdio";
+
+// The effect lattice: pure < reads R < writes R; pure < reads clock. A user's resources are per
+// module.
 pub(super) fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module: usize) -> bool {
     match (to, from) {
         (Effect::Pure, _) | (Effect::ReadsClock, Effect::ReadsClock) => true,
         (Effect::Reads(r), Effect::Reads(c) | Effect::Writes(c))
-        | (Effect::Writes(r), Effect::Writes(c)) => r == c && from_module == to_module,
+        | (Effect::Writes(r), Effect::Writes(c)) => {
+            r == c && (from_module == to_module || r == STDIO)
+        }
         _ => false,
     }
 }
 
-// Whether a path through `stmts` can reach the end without `set var`; `None` if every path
-// leaves the function (docs/lingua1.md, `while` definite assignment)
-fn reaches_end(stmts: &[Stmt], var: &str, assigned: bool) -> Option<bool> {
-    let mut assigned = assigned;
+// What the paths from the top of a `while` body to one point have done to its variable
+#[derive(Clone, Copy)]
+struct Assigned {
+    /// Every path has set it. An inner loop may run zero times, so its `set`s do not count.
+    all: bool,
+    /// Some path has set it.
+    any: bool,
+}
+
+impl Assigned {
+    const NO: Assigned = Assigned {
+        all: false,
+        any: false,
+    };
+
+    fn join(self, other: Assigned) -> Assigned {
+        Assigned {
+            all: self.all && other.all,
+            any: self.any || other.any,
+        }
+    }
+}
+
+// Walks a `while` body for the `set`s of `var` (docs/lingua1.md, `while` definite assignment).
+// The result is the state at the end, `None` if every path leaves the function. `first`
+// collects the span and value of each plain `set` that no other `set` can come before, where
+// `var` still holds what the `while` matched
+fn assigned_at_end<'s>(
+    stmts: &'s [Stmt],
+    var: &str,
+    start: Assigned,
+    first: &mut Vec<(Span, &'s Expr)>,
+) -> Option<Assigned> {
+    let mut now = start;
     for stmt in stmts {
         match stmt {
-            Stmt::Set { name, .. } if name == var => assigned = true,
+            Stmt::Set {
+                span,
+                name,
+                op,
+                value,
+            } if name == var => {
+                if !now.any && *op == AssignOp::Assign {
+                    first.push((*span, value));
+                }
+                now = Assigned {
+                    all: true,
+                    any: true,
+                };
+            }
             Stmt::Return { .. } | Stmt::Fail { .. } => return None,
             Stmt::ExprStmt {
                 expr: Expr::Match(_, _, arms, ArmKind::StmtArms),
                 ..
             } => {
-                let mut out: Option<bool> = None;
+                let mut out: Option<Assigned> = None;
                 for arm in arms {
                     if let ArmBody::StmtArm(body) = &arm.body
-                        && let Some(a) = reaches_end(body, var, assigned)
+                        && let Some(a) = assigned_at_end(body, var, now, first)
                     {
-                        out = Some(out.unwrap_or(true) && a);
+                        out = Some(out.map_or(a, |o| o.join(a)));
                     }
                 }
-                {
-                    let a = out?;
-                    assigned = a;
-                }
+                now = out?;
             }
             Stmt::If {
                 then, otherwise, ..
             } => {
-                let t = reaches_end(then, var, assigned);
-                let e = reaches_end(otherwise.as_deref().unwrap_or(&[]), var, assigned);
-                match (t, e) {
-                    (None, None) => return None,
-                    (Some(a), None) | (None, Some(a)) => assigned = a,
-                    (Some(a), Some(b)) => assigned = a && b,
+                let t = assigned_at_end(then, var, now, first);
+                let e = assigned_at_end(otherwise.as_deref().unwrap_or(&[]), var, now, first);
+                now = match (t, e) {
+                    (Some(a), Some(b)) => a.join(b),
+                    (a, b) => a.or(b)?,
+                };
+            }
+            Stmt::ForList { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::WhileIs { body, .. } => {
+                let before = first.len();
+                let end = assigned_at_end(body, var, now, first);
+                let repeats = end.is_some_and(|end| end.any);
+                // A `set` in an earlier iteration comes before every one in the body, and an
+                // inner `while` over `var` checks its own
+                if repeats || matches!(stmt, Stmt::WhileIs { name, .. } if name == var) {
+                    first.truncate(before);
                 }
+                now.any |= repeats;
             }
             _ => {}
         }
     }
-    Some(assigned)
+    Some(now)
 }
 
 /// Arguments in parameter order, by the positional-call rule.
@@ -479,11 +537,16 @@ impl Checker<'_> {
         })
     }
 
-    // The script is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
+    // `stdio`'s script is a model of the host: `Text`, or a `StdioScript` when it may write. Any
+    // other is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
     // wrapped in `Ok`
     fn script(&mut self, cx: &mut FnCx, effect: &Effect, value: &Expr) -> Option<TirExpr> {
         let ret = match effect {
             Effect::ReadsClock => Type::Int,
+            Effect::Reads(r) if r == STDIO => return self.check(cx, value, &Type::Text),
+            Effect::Writes(r) if r == STDIO => {
+                return self.check(cx, value, &Type::Nominal(prelude::STDIO_SCRIPT));
+            }
             _ => self
                 .resource_ops
                 .values()
@@ -1037,7 +1100,9 @@ impl Checker<'_> {
         }
         let (body_tir, _) = self.block(cx, body);
         cx.scopes.pop();
-        if reaches_end(body, name, false) == Some(false) {
+        let mut first = Vec::new();
+        let end = assigned_at_end(body, name, Assigned::NO, &mut first);
+        if end.is_some_and(|end| !end.all) {
             self.report(
                 m,
                 "L030",
@@ -1048,6 +1113,23 @@ impl Checker<'_> {
             );
         }
         let (id, (variant, _)) = (id?, found?);
+        if ok {
+            // As source, the pattern is also the expression for the value it matched, except
+            // that no expression is spelled `V(_)`
+            let held = print::pattern(pattern);
+            for (at, value) in first {
+                let value = print::expr(value);
+                if value == name || value == held {
+                    self.report_help(
+                        m,
+                        "L083",
+                        at,
+                        format!("`set {name} = {value}` changes nothing: `{name}` is already `{held}` here"),
+                        "carry the loop's progress in the variant, or use `for ... until` with an early `return`".into(),
+                    );
+                }
+            }
+        }
         ok.then_some(TirStmt::WhileIs {
             span,
             scrutinee: id,
@@ -1322,7 +1404,7 @@ impl Checker<'_> {
                 let adoption = match e {
                     Expr::Binary(_, op, ..) if is_arithmetic(*op) => Some(false),
                     Expr::UnaryNeg(..) => Some(false),
-                    Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if n == "max" && self.lookup(cx.m, "max") == Some(Binding::PreludeFn(prelude::MAX))) => {
+                    Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if matches!(self.lookup(cx.m, n), Some(Binding::PreludeFn(prelude::MAX | prelude::MIN | prelude::ABS)))) => {
                         Some(false)
                     }
                     Expr::IntIn(..) | Expr::IntAtLeast(..) => Some(true),
@@ -1374,7 +1456,7 @@ impl Checker<'_> {
                 self.show(&s.ty),
                 self.show(t)
             );
-            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
+            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `min` / `abs` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
             return None;
         }
         self.mismatch(cx, span, t, &s.ty);
@@ -2061,6 +2143,9 @@ impl Checker<'_> {
             && let Expr::Name(rspan, r) = base.as_ref()
             && let Some(Binding::Resource(rid)) = self.resolve_name(cx, r)
         {
+            if rid == prelude::STDIO {
+                return self.stdio_call(cx, span, *rspan, op, args);
+            }
             if let Some(&id) = self.resource_ops.get(&rid) {
                 let at = last_word(callee.span(), op);
                 self.note(m, at, &self.sym_ty(id), Some(Refers::Symbol(id)));
@@ -2219,6 +2304,49 @@ impl Checker<'_> {
         }
     }
 
+    fn stdio_call(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        rspan: Span,
+        op: &str,
+        args: &[Arg],
+    ) -> Option<TirExpr> {
+        let reads = Effect::Reads(STDIO.to_owned());
+        let text = ("text".to_owned(), Type::Text);
+        let (host, effect, params, ok) = match op {
+            "read_line" => {
+                let line = Type::Nominal(prelude::STDIN_LINE);
+                (HostOp::StdioReadLine, reads, vec![], line)
+            }
+            "read_all" => (HostOp::StdioReadAll, reads, vec![], Type::Text),
+            "write_stdout" => {
+                let writes = Effect::Writes(STDIO.to_owned());
+                (HostOp::StdioWriteStdout, writes, vec![text], Type::Nothing)
+            }
+            _ => {
+                let summary = format!("resource `stdio` has no operation `{op}`");
+                let help = alternatives(&["read_line", "read_all", "write_stdout"]);
+                self.report_help(cx.m, "L011", span, summary, help);
+                return None;
+            }
+        };
+        let what = format!("stdio.{op}");
+        // `L060` even where no effect line could allow it, such as a file-level `const`
+        if cx.comptime && !cx.example {
+            let summary = format!(
+                "`{what}` acts on the running program's stdin or stdout; a comptime context cannot call it"
+            );
+            self.report(cx.m, "L060", rspan, summary);
+            return None;
+        }
+        let matched = self.match_args(cx, span, &what, &params, args);
+        let effect_ok = self.effect_check(cx, rspan, &what, &[effect], cx.m);
+        let args = self.checked_args(cx, &matched?, &params)?;
+        let ty = Type::Result(Box::new(ok), Box::new(Type::Nominal(prelude::IO_ERROR)));
+        effect_ok.then(|| tx(ty, span, TirKind::HostCall(host, args)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resource_call(
         &mut self,
@@ -2270,28 +2398,44 @@ impl Checker<'_> {
         let text = || ("text".to_owned(), Type::Text);
         let any_list = Type::List(Box::new(Type::Nothing));
         match id {
-            prelude::TRIM | prelude::LOWER => {
-                let params = [text()];
+            prelude::TRIM
+            | prelude::LOWER
+            | prelude::SPLIT
+            | prelude::CONTAINS
+            | prelude::STARTS_WITH
+            | prelude::ENDS_WITH
+            | prelude::REPLACE
+            | prelude::CHARS
+            | prelude::BYTES => {
+                let list = |elem| Type::List(Box::new(elem));
+                // The other `Text` parameters, and the result
+                let (rest, ty): (&[&str], Type) = match id {
+                    prelude::SPLIT => (&["separator"], list(Type::Text)),
+                    prelude::CONTAINS => (&["part"], Type::Bool),
+                    prelude::STARTS_WITH => (&["prefix"], Type::Bool),
+                    prelude::ENDS_WITH => (&["suffix"], Type::Bool),
+                    prelude::REPLACE => (&["old", "new"], Type::Text),
+                    prelude::CHARS => (&[], list(Type::Text)),
+                    prelude::BYTES => (&[], list(Type::Bound { lo: 0, hi: 255 })),
+                    _ => (&[], Type::Text),
+                };
+                let params: Vec<(String, Type)> = std::iter::once(text())
+                    .chain(rest.iter().map(|n| ((*n).to_owned(), Type::Text)))
+                    .collect();
                 let matched = self.match_args(cx, span, name, &params, args)?;
-                let args = self.checked_args(cx, &matched, &params)?;
-                Some(tx(Type::Text, span, TirKind::Call(id, args)))
-            }
-            prelude::SPLIT => {
-                let params = [text(), ("separator".to_owned(), Type::Text)];
-                let matched = self.match_args(cx, span, name, &params, args)?;
-                if let Some(sep) = matched.args[1]
-                    && hole_free(sep).is_some_and(|s| s.is_empty())
+                let empty = match id {
+                    prelude::SPLIT => Some("`split` on an empty separator"),
+                    prelude::REPLACE => Some("`replace` of an empty `old`"),
+                    _ => None,
+                };
+                if let Some(summary) = empty
+                    && let Some(needle) = matched.args[1]
+                    && hole_free(needle).is_some_and(|s| s.is_empty())
                 {
-                    self.report(
-                        m,
-                        "L046",
-                        sep.span(),
-                        "`split` on an empty separator".into(),
-                    );
+                    self.report(m, "L046", needle.span(), summary.into());
                     return None;
                 }
                 let args = self.checked_args(cx, &matched, &params)?;
-                let ty = Type::List(Box::new(Type::Text));
                 Some(self.in_source_order(cx, &matched.order, args, |args| {
                     tx(ty, span, TirKind::Call(id, args))
                 }))
@@ -2319,16 +2463,43 @@ impl Checker<'_> {
                     TirKind::Call(id, vec![list]),
                 ))
             }
-            prelude::MAX => {
+            prelude::ABS => {
+                let params = [("n".to_owned(), Type::Int)];
+                let matched = self.match_args(cx, span, name, &params, args)?;
+                let args = self.checked_args(cx, &matched, &params)?;
+                let magnitude = types::magnitude(self.exact_range(&args[0])?);
+                let Some(range) = types::clip(magnitude, types::FULL) else {
+                    self.report(m, "L040", span, "arithmetic overflow".into());
+                    return None;
+                };
+                let ty = Type::Bound {
+                    lo: 0,
+                    hi: i64::MAX,
+                };
+                Some(TirExpr {
+                    range: Some(range),
+                    ..tx(ty, span, TirKind::Call(id, args))
+                })
+            }
+            prelude::MAX | prelude::MIN => {
+                let range = if id == prelude::MAX {
+                    types::max
+                } else {
+                    types::min
+                };
                 let params = [("a".to_owned(), Type::Int), ("b".to_owned(), Type::Int)];
                 let matched = self.match_args(cx, span, name, &params, args)?;
                 let args = self.checked_args(cx, &matched, &params)?;
                 let (a, b) = (self.expr_range(&args[0])?, self.expr_range(&args[1])?);
-                let ty = types::of_range(types::max(a, b));
+                let ty = match range(a, b) {
+                    // Source cannot spell a bound that starts at `INT_MIN`
+                    Range { lo: i64::MIN, .. } => Type::Int,
+                    bound => types::of_range(bound),
+                };
                 let (a, b) = (self.exact_range(&args[0])?, self.exact_range(&args[1])?);
                 Some(
                     self.in_source_order(cx, &matched.order, args, |args| TirExpr {
-                        range: Some(types::max(a, b)),
+                        range: Some(range(a, b)),
                         ..tx(ty, span, TirKind::Call(id, args))
                     }),
                 )

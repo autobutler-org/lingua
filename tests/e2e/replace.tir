@@ -1,0 +1,192 @@
+(program
+  (main "main")
+  (module "replace" "replace.lf"
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "a-b-c" : text)
+                  (text "-" : text)
+                  (text "+" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "日本日本" : text)
+                  (text "日" : text)
+                  (text "月" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "naïve café" : text)
+                  (text "é" : text)
+                  (text "e" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "aaa" : text)
+                  (text "aa" : text)
+                  (text "b" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "aa" : text)
+                  (text "a" : text)
+                  (text "aa" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "a--b" : text)
+                  (text "-" : text)
+                  (text "" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "---" : text)
+                  (text "-" : text)
+                  (text "" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "abc" : text)
+                  (text "x" : text)
+                  (text "y" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "ab" : text)
+                  (text "abc" : text)
+                  (text "y" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "" : text)
+                  (text "a" : text)
+                  (text "b" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "é" : text)
+                  (text "é" : text)
+                  (text "日本語" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (let "dash" (text "-" : text))
+          (expr
+            (log
+              (concat
+                (text "[" : text)
+                (call "replace"
+                  (text "1-2" : text)
+                  (local "dash" : text)
+                  (text "/" : text)
+                  :
+                  text)
+                (text "]" : text)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

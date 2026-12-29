@@ -44,7 +44,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 - Nominal types, including unbounded `type CustomerId = Text`, so same-representation values do not interchange.
 - Expected failures as `Result<T, E>`. Unrecoverable bugs as `assert` / `fail`, with no `catch`. No null. No implicit truthiness.
 - An interpreter inside the compiler for comptime values, const initializers, generative types, macro splices, and examples. `lingua build` then emits the runtime residue as one executable, static by default where the OS allows it.
-- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. Exceptions use one span-and-message shape in the interpreter and in the native binary.
+- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L083`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. `L083` help names the two loop idioms. Exceptions use one span-and-message shape in the interpreter and in the native binary.
 - A formatter, a context packer, and `lingua expand` (`lingua fmt`, `lingua pack`, `lingua expand`) with the CLI in [API](#api--interface).
 
 ### Non-Goals (lingua1)
@@ -85,7 +85,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`let` / `var` / `set`.** `let` is the runtime immutable binding. It binds once. A second binding of the same name anywhere in the enclosing scope chain is `L013`. No shadowing in lingua1, including pattern bindings, parameters, and prelude names. `var` is the only mutable binding. `set` assigns to a `var`. `set x += e` is the only compound assignment and is sugar for `set x = x + e` in a checking context of `x`'s type. `set` on a `let` is `L014`. `const` is not a `let`: it is the comptime binding, legal at file level and inside functions, and it is specified with comptime below.
 
-**`while` assignment.** `while name is Variant(pattern)` is the only `while`. Every path that returns to the condition must `set` that name. A path that `return`s (including `or return`) does not. Missing assignment is `L030`. This is a generation rail, not a termination proof. Fuel is the backstop.
+**`while` assignment.** `while name is Variant(pattern)` is the only `while`. Every path that returns to the condition must `set` that name. A path that `return`s (including `or return`) does not. Missing assignment is `L030`, and a `set` to the value the name already holds is `L083`. This is a generation rail, not a termination proof. Fuel is the backstop.
 
 **Positional calls only when parameter types are pairwise distinct.** Names are always allowed, including on `fs.read` (`path:`) and `catalog.columns` (`table:`). If two parameters have the same type, those arguments must be named. The formatter preserves names the author wrote and never invents or drops them. Evaluation is left to right in source order. This is why `db.open_orders(customer, after: cursor)` may mix a positional `CustomerId` with a named `Cursor`, and why `max`, `split`, and `join` in the normative programs pass same-typed arguments by name. `fs.read("openapi.json")` and `catalog.columns("orders")` stay legal because each has one parameter.
 
@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L083`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. `L083` help names the two loop idioms. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. `L058` also has `help:` when a provider operation failed in the same root: the operation and the reason. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -480,7 +480,7 @@ The static type of binary `+`, `-`, `*`, `/`, and `%` on integer operands, **bef
 
 Evaluation uses the mathematical value. If that value is outside signed 64-bit, the example faults with `L040`. The fault is not a Lingua value, not an exception the function can `match`, and not wrap. Unary `-` of a runtime value that does not fit (the only case is negating `INT_MIN`, which subtraction can produce: `(-9223372036854775807) - 1`) is the same fault.
 
-`a / b` truncates toward zero. `a % b` has the sign of `a`, so `a == (a / b) * b + a % b` always holds. `7 / -2` is `-3` and `-7 % 2` is `-1`. `INT_MIN / -1` does not fit and is `L040`. `INT_MIN % -1` follows the identity and is the same `L040`.
+`a / b` truncates toward zero. `a % b` has the sign of `a`, so `a == (a / b) * b + a % b` always holds. `7 / -2` is `-3` and `-7 % 2` is `-1`. `INT_MIN / -1` does not fit and is `L040`. `INT_MIN % -1` follows the identity and is the same `L040`. `abs(INT_MIN)` is `L040` too, at compile time if `INT_MIN` is the only value the operand can have.
 
 A divisor of `0` in `/` or `%` faults with `L076`. It is the same class as `L040`: not a Lingua value, not an exception, and not matchable. A divisor that is the literal `0` (or `-0`) is `L076` at compile time, the same way `split` with the literal `""` is `L046` at compile time. Any other divisor is checked at run time.
 
@@ -567,7 +567,7 @@ Not implicit, ever:
 1. If `S` is `T`, accept.
 2. If `S <: T` by the table above, or `T` is an anonymous bound that contains `R(e)`, accept (elimination). The expression may be a name, and it keeps type `S`.
 3. If the expression is one of the adoption forms below and `R(e)` is contained in `range(T)` (equal, for `int_in` / `int_at_least`), accept and give the expression type `T`.
-4. If `T` is nominal or a tighter bound and `S` is an integer type, `L023` (implicit narrowing). The summary gives `R(e)` where it is narrower than `range(S)`: ``implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5` ``. The `help:` line names the legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
+4. If `T` is nominal or a tighter bound and `S` is an integer type, `L023` (implicit narrowing). The summary gives `R(e)` where it is narrower than `range(S)`: ``implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5` ``. The `help:` line names the legal forms: a literal, `int_at_least` / `int_in`, or `max` / `min` / `abs` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
 5. Otherwise `L020`.
 
 Adoption forms. The expression itself must be one of these, not a variable that happens to have the anonymous type or a range that fits:
@@ -575,7 +575,7 @@ Adoption forms. The expression itself must be one of these, not a variable that 
 | Form | Adopt `T` when |
 |---|---|
 | Integer literal `V`, or unary `-` of an integer literal (value `-V`) | the value is in `range(T)`; otherwise `L024`, not `L023` |
-| `max(...)` | `R(e)` contained in `range(T)` |
+| `max(...)`, `min(...)`, `abs(...)` | `R(e)` contained in `range(T)` |
 | `+`, binary `-`, `*`, `/`, `%`, or unary `-` of any other operand | `R(e)` contained in `range(T)` |
 | `int_in` / `int_at_least`, optionally under `or return` | success range **equals** `range(T)` |
 
@@ -617,6 +617,8 @@ There is no user-level `==` on lists, products, sums, or `Result`. The example r
 | a call of a user function, a field, a list element, `or return`, `or fail`, a `match` expression | `range(T)` |
 | the binder of `for i in low until high` | the lower end of `R(low)` through one below the upper end of `R(high)`; `range(T)` if that is empty |
 | `max(a: e1, b: e2)` | `max(La, Lb) through max(Ua, Ub)` |
+| `min(a: e1, b: e2)` | `min(La, Lb) through min(Ua, Ub)` |
+| `abs(e)`, with `R(e)` = `L through U` | `L through U` if `L >= 0`; `-U through -L` if `U <= 0`; otherwise `0 through max(-L, U)`. Clipped as below |
 | `length(xs)` | `0 through INT_MAX` |
 | `+ - * / %`, unary `-` | the table below |
 
@@ -670,6 +672,19 @@ capped to the implementation range. If the lower bound is `L > INT_MIN` and the 
 `max` is commutative at run time. The static rule looks at both arguments, so `max(a: sum - off, b: 0)` restores the same bound. If neither argument has an exact range with a lower bound of `0` or more, returning the result as `Cents` is `L023`.
 
 This rule is what makes the cents-off example typecheck: `200 - 500` is the `Int` `-300`, and `max` with literal `0` restores `Cents`. It is also why `max` cannot be "just" `fn max(a: Int, b: Int) -> Int` with no extra judgment: that signature alone cannot produce `Cents`.
+
+#### `min` and `abs`
+
+```text
+min(a: Int, b: Int) -> Int
+abs(n: Int) -> Int at least 0
+```
+
+Both have effect `pure`. The arguments of `min` are named, as for `max`, and the one argument of `abs` is positional.
+
+`min` follows the bound rule of `max`: `range(min(a, b)) = min(La, Lb) through min(Ua, Ub)`. If both lower bounds are above `INT_MIN`, `synth` yields the anonymous bound with that range. Otherwise it yields `Int`, and only the exact range keeps the upper bound: `min(a: n, b: 3)` with `n: Int` is an `Int` with the range `INT_MIN through 3`.
+
+`abs` always has type `Int at least 0`. With `a` and `b` in `0 through 100`, the exact range of `abs(a - b)` is `0 through 100`, so it adopts `Int in 0 through 100`. `abs(INT_MIN)` does not fit and is `L040`: at compile time if the exact range of the operand is `{INT_MIN}`, otherwise at run time.
 
 #### `int_in` and `int_at_least`
 
@@ -784,7 +799,27 @@ The normative shape `for index in 0 until n` therefore gives `index` the type `I
 
 **Definite assignment.** On entry to the body, `name` is marked "not yet assigned on this path." `set name = ...` marks the path assigned. `return`, `or return`, `fail`, and `or fail` mark the path as exiting the function. `assert` does not: the condition may be true and the path continues. `if` requires every fall-through path to be assigned; an `if` without `else` that assigns only inside the `if` leaves the fall-through path unassigned. At `end`, every path that reaches `end` must be assigned. Otherwise `L030`, pointing at the `while` and naming the variable. Nested loops have independent marks. The assignment must be of that variable, not merely a call that might assign it.
 
-`for` has no assignment requirement. A `while` that assigns `next = next` typechecks and is stopped by fuel if it never leaves the variant.
+**Vacuous assignment.** A `set` that gives `name` the value it already holds is `L083`, at the `set`. The walk above also marks whether *some* path from the top of the body has assigned `name`. A `set` where none has is vacuous when it is one of:
+
+| Loop | Vacuous `set` |
+|---|---|
+| any | `set name = name` |
+| `while name is V`, `V` with no payload | `set name = V` |
+| `while name is V(p)` | `set name = V(p)`, where `p` is the loop's own binding |
+
+A `set` that can follow another one, including one in an earlier iteration of an inner loop, is not diagnosed, because the variable may have changed. Neither is a different payload: `set next = More(first)` typechecks and is stopped by fuel if it never leaves the variant.
+
+```text
+L083: `set state = Again` changes nothing: `state` is already `Again` here
+  --> helpers.lf:78:7
+   |
+78 |       set state = Again
+   |       ^^^^^^^^^^^^^^^^^
+   |
+   = help: carry the loop's progress in the variant, or use `for ... until` with an early `return`
+```
+
+`for` has no assignment requirement.
 
 #### Return paths
 
@@ -840,6 +875,11 @@ any other / or % ⇒ Int
 
 Γ ⊢ max(a: e1, b: e2) ⇒ Anonymous(max(L1,L2)..max(U1,U2))
    with singleton ranges for literals
+
+Γ ⊢ min(a: e1, b: e2) ⇒ Anonymous(min(L1,L2)..min(U1,U2))    if L1 > INT_MIN and L2 > INT_MIN
+Γ ⊢ min(a: e1, b: e2) ⇒ Int                                  otherwise
+
+Γ ⊢ abs(e) ⇒ Anonymous(0..INT_MAX)
 
 Γ ⊢ e1 ⇒ T1 [A]    Γ ⊢ e2 ⇒ T2 [B]    R = clip(A op B) ≠ ∅
 Γ ⊢ e1 op e2 ⇒ the type above [R]
@@ -1071,7 +1111,7 @@ fault L040: arithmetic overflow
    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
-A zero divisor uses the same block with the header `fault L076: division by zero`. An empty `split` separator at run time uses it with the header `fault L046: split on an empty separator`, and the caret covers the `split` call.
+A zero divisor uses the same block with the header `fault L076: division by zero`. An empty `split` separator or an empty `old` of `replace` at run time uses it with the header `fault L046: split on an empty separator, or replace of an empty old`, and the caret covers the call.
 
 Two faults in the native binary come from its own limits. Stack exhaustion is `fault L077: stack overflow`, and the caret covers the header of the function whose call did not fit, `fn` through the return type:
 
@@ -1645,6 +1685,14 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `split` | `(text: Text, separator: Text) -> List<Text>` | `pure` | both parameters are `Text`, so **named**. Empty separator is `L046` (compile-time if the argument is the literal `""`, otherwise at run time). `split(text: "percent:10", separator: ":")` is `["percent", "10"]`. `split(text: "bogof", separator: ":")` is `["bogof"]`. `split(text: "a::b", separator: ":")` is `["a", "", "b"]`. `split(text: "", separator: ":")` is `[""]`. Leading and trailing separators produce empty strings |
 | `join` | `(left: List<T>, right: List<T>) -> List<T>` | `pure` | list concatenation, **not** text join. Same element type. Named arguments |
 | `max` | `(a: Int, b: Int) -> Int` | `pure` | plus the bound rule. Named arguments |
+| `min` | `(a: Int, b: Int) -> Int` | `pure` | the smaller, plus the bound rule. Named arguments |
+| `abs` | `(n: Int) -> Int at least 0` | `pure` | plus the range rule. `abs(INT_MIN)` is `L040` |
+| `contains` | `(text: Text, part: Text) -> Bool` | `pure` | whether `part` occurs in `text`. An empty `part` is `true`. Named arguments |
+| `starts_with` | `(text: Text, prefix: Text) -> Bool` | `pure` | an empty `prefix` is `true`. Named arguments |
+| `ends_with` | `(text: Text, suffix: Text) -> Bool` | `pure` | an empty `suffix` is `true`. Named arguments |
+| `replace` | `(text: Text, old: Text, new: Text) -> Text` | `pure` | every non-overlapping `old`, found left to right, becomes `new`. The result is not searched again. An empty `old` is `L046` (compile-time if the argument is the literal `""`, otherwise at run time). Named arguments |
+| `chars` | `(text: Text) -> List<Text>` | `pure` | one element per Unicode scalar, not per grapheme cluster: `e` and a combining accent are two. `chars("")` is `[]` |
+| `bytes` | `(text: Text) -> List<Int in 0 through 255>` | `pure` | the UTF-8 bytes. `length(bytes(t))` is the byte length. `List` is invariant, so this is not a `List<Int>`; each element still eliminates to `Int` |
 | `length` | `(list: List<T>) -> Int at least 0` | `pure` | function, not a method |
 | `log` | `(message: Text) -> Nothing` | ambient | legal in any effect |
 | `int_in` | special form | `pure` | |
@@ -1702,7 +1750,33 @@ end
 
 **`IoError`.** The payload is the subject: the path as the caller gave it, `"stdin"`, or `"stdout"`. `PathNotFound` is `ENOENT`, `AccessDenied` is `EACCES` or `EPERM`, and every other system error is `IoFailed`. The error number behind an `IoFailed` is not in the value.
 
-**`http_get`.** HTTPS GET only. The URL must start with `https://`; otherwise `Err(NetUnavailable("not https"))`. Status 200 through 299 returns `Ok` of the body. Any other status is `Err(BadStatus(code))`. A transport failure is `Err(NetUnavailable(reason))`. No request body, no method other than GET. At most 3 redirects. A further redirect, or a redirect onto a non-HTTPS URL, is `Err(NetUnavailable("too many redirects"))` or `Err(NetUnavailable("not https"))`. Connect timeout is 5 seconds. Total time, including redirects, is 30 seconds. A timeout is `Err(NetUnavailable("timeout"))`, not a hang and not `L072`. The resolved address must be public. Loopback, link-local (including cloud-metadata addresses such as `169.254.169.254`), private (RFC 1918), and IPv6 unique-local addresses are `Err(NetUnavailable("non-public address"))` unless `lingua.toml` sets `[net] allow_non_public = true`. A body larger than 1 MiB is `L047`. The call runs only under a declared `reads net`. Fuel does not count socket wait. The timeouts do.
+**`http_get`.** HTTPS GET only. No request body, no method other than GET. The call runs only under a declared `reads net`. [http-provider.md](http-provider.md) has the exact rules for URLs, addresses, and responses.
+
+- **Status.** 200 through 299 returns `Ok` of the body. 301, 302, 303, 307, or 308 with exactly one `Location` is a redirect. Any other response is `Err(BadStatus(code))`.
+- **Redirects.** At most 3. Each hop is judged from the start, as the first URL is.
+- **Addresses.** Any address that is not globally reachable unicast is refused; [Addresses](http-provider.md#addresses) lists the ranges, which include loopback, private, link-local, and the cloud-metadata address `169.254.169.254`. The rule applies to every address in the lookup's answer, on every hop, so one refused address refuses the hop. `[net] allow_non_public = true` in `lingua.toml` turns the rule off, and nothing else.
+- **Certificates.** Always verified, against roots compiled into the compiler or, when the environment variable `SSL_CERT_FILE` is set, the certificates in that file instead.
+- **Time.** The name lookup and the TCP connection of one hop share 5 seconds. The whole call, including redirects, has 30 seconds. Passing either is a `Result`, not a hang and not `L072`. Fuel does not count socket wait. These limits do.
+- **Limits.** A body larger than 1 MiB is `L047`. One comptime root makes at most 100 calls, whatever their results, and the next is `L047`.
+- **No sockets.** A compiler built without sockets, such as the wasm playground, reports `L072` for the call.
+
+A failure that is not a status is `Err(NetUnavailable(reason))`. A program can compare the reason, so this is the complete list, and the text is exact:
+
+| Value | When |
+|---|---|
+| `NetUnavailable("not https")` | The URL or a `Location` does not start with `https://` |
+| `NetUnavailable("bad url")` | The URL or a `Location` is malformed, or no certificate can name its host |
+| `NetUnavailable("name not found")` | The name lookup failed or its answer was empty |
+| `NetUnavailable("non-public address")` | An address in the answer is refused |
+| `NetUnavailable("connection failed")` | The connection was refused or the host is unreachable |
+| `NetUnavailable("timeout")` | Either time limit passed, in any phase |
+| `NetUnavailable("bad certificate")` | The certificate is untrusted, expired, or for another name |
+| `NetUnavailable("bad SSL_CERT_FILE")` | `SSL_CERT_FILE` is set and the file is missing or holds no certificate |
+| `NetUnavailable("tls failed")` | Any other TLS failure |
+| `NetUnavailable("connection lost")` | The connection ended inside a response |
+| `NetUnavailable("bad response")` | The response is malformed or unsupported HTTP |
+| `NetUnavailable("body is not UTF-8")` | The body is not UTF-8, whatever its `Content-Type` says |
+| `NetUnavailable("too many redirects")` | A fourth redirect, whatever its `Location` says |
 
 **`fs.read`.** The path is resolved against the source root. After resolving `.` and `..`, and without following a symlink that leaves the root, the path must stay under the source root. Otherwise `Err(EscapesRoot(path))`. A missing file is `Err(NotFound(path))`. The file must be UTF-8 text of at most 1 MiB (`L047` above that). Bad UTF-8 is `Err(BadEncoding(path))`. The call runs only under a declared `reads fs`.
 
@@ -1760,7 +1834,8 @@ L031: match on Discount is missing a variant
 - Code: `L` and three digits. Stable. Reusing a code for a different meaning is a breaking change. New codes in a later lingua1 patch are not breaking if old codes keep their meaning.
 - Summary: one line, no period required, no newline.
 - Span: `path:line:column`, 1-based, column counted in Unicode scalars. The path is relative to the source root (`money.lf`), whatever path was passed on the command line. The caret covers the span on its first line only. Multi-line spans do not draw a multi-line box in lingua1.
-- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
+- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L083`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol, or how to make the layout finite. `L083` help names the two loop idioms. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
+- `L058` has `help:` when a provider operation failed in the same root, because `or fail` discards the reason. It names the last operation that failed and the reason: `http_get: bad certificate: api.example.com: expired 2026-12-01`. Any text after the reason comes from a library or the operating system and is not stable. No Lingua value contains it, and control characters in it are escaped.
 - Sort: file path, span start, code. Cap 100 diagnostics per file; the 100th is `L047` meaning "diagnostic limit."
 - Syntax errors: report `L001`, skip tokens until after the next `end fn`, `end type`, or `end resource`, and resume at the next top-level declaration. Cap still applies. Cascades are possible and are not suppressed.
 - Semantic errors: continue, so one function can report several.
@@ -1800,20 +1875,20 @@ L031: match on Discount is missing a variant
 | `L033` | Unreachable pattern |
 | `L034` | Operator does not apply, or comparison across nominal types |
 | `L035` | `+=` on a non-integer `var` |
-| `L040` | Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
+| `L040` | Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
 | `L041` | Example script exhausted |
 | `L042` | Fuel exceeded (100_000) in an example, const, provider, or macro. Fault header, not an exception. Interpreter only. Still sorted and counted toward the cap. The native binary has no fuel cap |
 | `L043` | Example value mismatch, including `-> Err(...)` versus a different value |
 | `L044` | Example missing a parameter or resource binding |
 | `L045` | Example binds a name that is not a parameter or the effect resource |
-| `L046` | `split` on an empty separator. Compile-time if the separator is the literal `""`, otherwise a fault in an example, a comptime root, or the native binary |
-| `L047` | Implementation limit (file size, depth, heap, list length, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span |
+| `L046` | `split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `""`, otherwise a fault in an example, a comptime root, or the native binary |
+| `L047` | Implementation limit (file size, depth, heap, list length, `http_get` body or calls, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span |
 | `L049` | `primitive` is not the allowlisted `money.percent` signature |
 | `L050` | `lingua.toml` `version` is not `lingua1`, or the file contains a key other than `version`, `[db] url`, and `[net] allow_non_public` |
 | `L055` | Package-example `->` expression is not `Bool` |
 | `L056` | Package-example `Bool` evaluated to `false` |
 | `L057` | Example expected a value and the root raised an exception |
-| `L058` | Exception aborted a const, provider, macro, or other comptime root. The check fails |
+| `L058` | Exception aborted a const, provider, macro, or other comptime root. The check fails. When a provider operation failed in the same root, `help:` names the operation and the reason |
 | `L059` | Example expected an exception but the message differed, a value was returned, or a package example fell off its statements without raising |
 | `L060` | Runtime value used where a comptime value is required |
 | `L061` | Comptime dependency cycle |
@@ -1826,7 +1901,7 @@ L031: match on Discount is missing a variant
 | `L068` | A string that must be a literal without holes is not: `assert` / `fail` / `or fail` message, an example label, or `-> exception` |
 | `L069` | Ambiguous package-level name; help lists the defining files |
 | `L071` | `--offline` and one generated declaration has no entry in `provided/<module>.lf`. One diagnostic per missing name |
-| `L072` | A declared provider effect cannot be performed by the host at all, `lingua build` sees a call of a user resource that has no `--adapter` (`open_orders`), or `lingua run` sees a call of a user resource. The runtime `stdio` and `fs` operations are never this code. `help:` is the flag to add. A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable("timeout"))` or `Err(DbUnavailable("timeout"))`. Neither is this code |
+| `L072` | A declared provider effect cannot be performed by the host at all (`http_get` in a compiler built without sockets), `lingua build` sees a call of a user resource that has no `--adapter` (`open_orders`), or `lingua run` sees a call of a user resource. The runtime `stdio` and `fs` operations are never this code. `help:` is the flag to add. A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable("timeout"))` or `Err(DbUnavailable("timeout"))`. Neither is this code |
 | `L073` | `types_from_openapi` returned a module `Type` where one record or sum is required |
 | `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code |
 | `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing` and not an integer type inside `0 through 255`. Help is `use Nothing or Int in 0 through 255`. The compile program's `main` takes no parameter and returns `Nothing`. Its effect rule, `writes build` alone, stays `L025`. No binary is written. Zero or duplicate `main` stays `L074` |
@@ -1836,6 +1911,7 @@ L031: match on Discount is missing a variant
 | `L079` | A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible |
 | `L080` | A host adapter returned a value that is not of the operation's return type: a bad tag, a value out of range, a null pointer, a negative length, or text that is not UTF-8. Fault header, not an exception, exit 1. Native only. The span is the call |
 | `L081` | A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol, or how to make the layout finite |
+| `L083` | `set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. `help:` names the two loop idioms |
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
@@ -1913,14 +1989,14 @@ L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box
 |---|---|---|
 | Models omit names on `max`, `split`, and `join` because the sketch was positional | Medium | `L021` lists the parameter names. The packer prints real signatures. The normative programs show the named form |
 | Example scripts do not check arguments, so a function can ignore `customer` and still pass | Medium | The expected list is still checked. Argument-keyed stubs are not lingua1; documented so nobody thinks they exist |
-| `while`-assignment does not prove termination | Medium | Fuel 100_000, heap 64 MiB, in-process interpreter only. The emitted binary has no fuel cap: a `while` that assigns can hang at run time, and lingua1 accepts that. `L042` is interpreter-only |
+| `while`-assignment does not prove termination | Medium | A `set` must be able to change the value (`L083`), and fuel is still the backstop. Fuel 100_000, heap 64 MiB, in-process interpreter only. The emitted binary has no fuel cap: a `while` that assigns can hang at run time, and lingua1 accepts that. `L042` is interpreter-only |
 | `max` or arithmetic adoption can rebuild a nominal type after elimination, so `return max(a: 0, b: dollars)` checks as `Cents` | Medium | It is an explicit operation, not a coercion. Different nominals do not compare or flow into each other without that expression. `L023` covers the variable case |
 | `primitive` looks like an FFI hook | High | Allowlist is one pure math function. Any other `primitive` is `L049`. Source cannot load a library |
 | Named closers add tokens and models will mismatch them | Low | That mismatch is the point of the rail (`L002`). A mismatched file does not parse, so the formatter never sees it and cannot rewrite the name |
 | First-parse-error recovery cascades | Low | Cap 100. Semantic passes still report everything after a clean parse |
 | 64-bit overflow fault is not a `Result`, unlike bounds | Low | Stated as an implementation limit, same class as fuel. Samples stay total. A later language version can add checked operators without pretending lingua1 wrapped |
 | Packer header accidentally committed as source | Low | Header is not valid in the sense that `lingua pack` never writes it. A committed header fails parse (`#` is not `//`) |
-| A declared provider effect performs network, filesystem, or database I/O during `lingua check`, `lingua expand`, `lingua pack`, or the check inside `lingua build` | High | The effect is written on the const or the generative type. Function examples still cannot call `http_get`, `fs.read`, or `catalog.columns`. `fs.read` rejects paths outside the source root. `http_get` is HTTPS GET, at most 3 redirects, 5s connect and 30s total, and rejects non-public addresses unless `[net] allow_non_public` is true. A timeout is `Err(NetUnavailable("timeout"))`, not a hang and not `L072`. `--offline` on those four commands refuses to run the effect without a cache entry (`L071`, one diagnostic per declaration) |
+| A declared provider effect performs network, filesystem, or database I/O during `lingua check`, `lingua expand`, `lingua pack`, or the check inside `lingua build` | High | The effect is written on the const or the generative type. Function examples still cannot call `http_get`, `fs.read`, or `catalog.columns`. `fs.read` rejects paths outside the source root. `http_get` is HTTPS GET, at most 3 redirects, 5s to look up and connect and 30s total, at most 100 calls in one root, always verifies certificates, and rejects any address that is not globally reachable unicast unless `[net] allow_non_public` is true. A timeout is `Err(NetUnavailable("timeout"))`, not a hang and not `L072`. `--offline` on those four commands refuses to run the effect without a cache entry (`L071`, one diagnostic per declaration) |
 | `provided/<module>.lf` is edited by hand and diverges from a later `--refresh` | Medium | The cache is the reviewable diff. A check without `--refresh` uses the cache and does not silently re-query. `--refresh` is the explicit update |
 | A comptime value depends on itself and the work queue waits | Medium | Re-entering the evaluation stack is `L061` and lists the stack. It is not a retry and not a hang. Fuel inside one item is still `L042` |
 | Models treat `assert` / `fail` as the way to report a bad quantity or a missing row | Medium | Those stay `Result`. `-> Err(...)` does not match an exception (`L057`). `-> exception "..."` is exact. There is no `catch` |
@@ -3022,7 +3098,7 @@ What every program can do during `lingua check`:
 
 What a program can do only when the effect is written on a file-level `const`, a generative type, or a package `comptime` block:
 
-- `reads net`: `http_get`. HTTPS GET only. The URL must start with `https://`. At most 3 redirects. Connect timeout 5 seconds. Total time, including redirects, 30 seconds. A timeout is `Err(NetUnavailable("timeout"))`, not a hang and not `L072`. Non-public addresses, including loopback, link-local, cloud metadata, RFC 1918, and IPv6 unique-local, are `Err(NetUnavailable("non-public address"))` unless `[net] allow_non_public = true`. Body cap 1 MiB (`L047`).
+- `reads net`: `http_get`. HTTPS GET only, at most 3 redirects. The name lookup and the TCP connection of one hop share 5 seconds, and the whole call has 30 seconds. A timeout is `Err(NetUnavailable("timeout"))`, not a hang and not `L072`. Any address that is not globally reachable unicast ([Addresses](http-provider.md#addresses)) is `Err(NetUnavailable("non-public address"))` unless `[net] allow_non_public = true`. The rule applies to every address in the lookup's answer, on every hop, and the connection goes to an address that was checked, never to a second lookup. Certificates are always verified, against roots compiled into the compiler or the file named by `SSL_CERT_FILE`. No key, flag, or variable turns verification off. Body cap 1 MiB (`L047`). One comptime root makes at most 100 calls (`L047`).
 - `reads fs`: `fs.read` of a UTF-8 file that stays under the source root after `.` and `..` are resolved. Symlinks that leave the root are `EscapesRoot`. No writes.
 - `reads catalog`: `catalog.columns(table)` against `[db] url`. PostgreSQL only (`postgres` or `postgresql`). One table in schema `public`. Metadata only. No row reads. Not `open_orders`. Connect timeout 5 seconds. Query timeout 30 seconds. A timeout is `Err(DbUnavailable("timeout"))`, not `L072`. A missing URL is `Err(NotConfigured)`. Localhost is allowed because the URL is explicit. The `http_get` address ban does not apply to this URL.
 
@@ -3031,7 +3107,7 @@ What it cannot do:
 - Reach those three operations from a function example, a `pure` function, or a const that did not declare the effect (`L025`).
 - Spawn a process, load a shared library, or read the ambient clock during check. `reads clock` on a function pops the example script. `clock.now` in a const is `L025`.
 - Declare a new `primitive`. `L049` rejects anything except the one allowlisted signature.
-- Loop forever inside the interpreter. The while-assignment rule is static and incomplete. The interpreter charges one fuel unit per TIR node, statement, and back-edge, and aborts that root at **100_000** units (`L042`). Fuel does not count socket wait; the timeouts above do. The cap applies to each example, each const, each provider, and each macro. Heap for one root is **64 MiB** (`L047`). Source files are capped at **1 MiB**. A comptime cycle is `L061`, not a hang. The emitted binary has no fuel cap.
+- Loop forever inside the interpreter. The while-assignment rule is static and incomplete. The interpreter charges one fuel unit per TIR node, statement, and back-edge, and aborts that root at **100_000** units (`L042`). Fuel does not count socket wait; the timeouts above do, and the cap of 100 `http_get` calls bounds the network time of one root at 50 minutes. The cap applies to each example, each const, each provider, and each macro. Heap for one root is **64 MiB** (`L047`). Source files are capped at **1 MiB**. A comptime cycle is `L061`, not a hang. The emitted binary has no fuel cap.
 - Turn integer overflow into a wrap-based logic bug silently. Overflow is `L040` and fails that root. It is not an exception. A zero divisor is `L076` the same way.
 - Observe `log` output through any Lingua value. Logs are not a channel back into `Result`.
 - Use `--offline` to skip a provider effect and still invent a type. Each missing declaration is `L071`.
@@ -3045,6 +3121,8 @@ What a program can do when it runs, in a built binary or under `lingua run`:
 
 Defense in depth, not a language rule: lingua1 does not require a specific sandbox technology. It does require that comptime and examples are interpreted in-process from TIR and are not passed to a shell. When the sources declare no provider effect, the process needs no network and no database. When they do, `--offline` on `check`, `expand`, `pack`, or `build` against a reviewed `provided/` cache is the way to avoid repeating the effect. The packer prints signatures and expanded types to stdout and does not print `[db] url`. That URL is a connection string in local config. It is read only by `catalog.columns`.
 
+`lingua.toml` sits beside the source, so an untrusted package can set `[net] allow_non_public = true` itself. The address rule protects against a hostile server, DNS answer, or redirect, and against a hostile `.lf` file added to a trusted package. It does not protect against a hostile package. For that, use `--offline`, which runs no provider effect.
+
 ---
 
 ## Observability
@@ -3057,7 +3135,7 @@ Lingua is a compiler, not a service. Observability means diagnostics a model and
 - Example failure output includes the label and both rendered values (`expected 1000 got 500`). Rendering is defined with `L043`.
 - A check that performs no provider effect is deterministic: the same sources and the same source root produce the same diagnostics in the same order (file path, span start, code). A check, expand, or pack that runs `reads net` or `reads catalog` depends on the remote result. `--offline` against a fixed `provided/` cache is the deterministic run.
 - Exception and fault reports use the two shapes in [Value errors and exceptions](#value-errors-and-exceptions). `L057` and `L058` carry the same message and the span of the `assert` or `fail`. `L040` stays a fault header, not an exception header.
-- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L081`. An unknown code is exit 2.
+- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L081`, and `L083`. An unknown code is exit 2.
 
 A checker bug that accepts an ill-typed program is a defect in a `lingua1` implementation, not a language change. A checker bug that rejects a program this document marks legal is the same kind of defect.
 

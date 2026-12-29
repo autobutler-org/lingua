@@ -1,0 +1,36 @@
+fn show(b: Bool) -> Text
+  pure
+  example "yes"
+    b: true
+    -> "yes"
+  end
+
+  if b
+    return "yes"
+  end
+  return "no"
+end fn show
+
+fn main() -> Nothing
+  pure
+
+  log(show(starts_with(text: "日本語", prefix: "日本")))
+  log(show(starts_with(text: "日本語", prefix: "本")))
+  log(show(starts_with(text: "éa", prefix: "é")))
+  log(show(starts_with(text: "éa", prefix: "è")))
+  log(show(starts_with(text: "ab", prefix: "abc")))
+  log(show(starts_with(text: "abc", prefix: "abc")))
+  log(show(starts_with(text: "abc", prefix: "")))
+  log(show(starts_with(text: "", prefix: "")))
+  log(show(ends_with(text: "日本語", suffix: "本語")))
+  log(show(ends_with(text: "日本語", suffix: "本")))
+  log(show(ends_with(text: "aé", suffix: "é")))
+  log(show(ends_with(text: "aé", suffix: "è")))
+  log(show(ends_with(text: "bc", suffix: "abc")))
+  log(show(ends_with(text: "abc", suffix: "abc")))
+  log(show(ends_with(text: "abc", suffix: "")))
+  log(show(ends_with(text: "", suffix: "")))
+  let last: Text = "x"
+  log(show(ends_with(suffix: last, text: "日x")))
+  return nothing
+end fn main

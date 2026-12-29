@@ -79,7 +79,7 @@ flags for probe:
 flags for run:
   --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
                       like a built binary. `log` writes stderr as it runs, `clock.now` reads
-                      the host clock. The exit code is the integer `main` returns, 0 for
+                      the host clock, and `stdio` acts on this process's stdin and stdout. The exit code is the integer `main` returns, 0 for
                       `Nothing`, and 1 after an exception or fault
   --trace             after the program, print a table to stderr of each function's fuel,
                       calls, tail calls, bytes allocated, and peak live heap, most fuel first
@@ -1024,7 +1024,7 @@ fn run(args: &[&str]) -> ExitCode {
         program_name: path.unwrap_or(".").to_owned(),
         fuel,
         live_clock: true,
-        stream_logs: true,
+        live_stdio: true,
         trace,
     };
     let (tail, exit) = lingua::eval::run(&program, &config);

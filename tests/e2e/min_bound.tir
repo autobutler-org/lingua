@@ -1,0 +1,88 @@
+(program
+  (main "main")
+  (module "min_bound" "min_bound.lf"
+    (types (type "Small" (newtype int (range 1 10))))
+    (functions
+      (fn "capped"
+        (params (param "n" (bound 1 int-max)))
+        (nominal "Small")
+        pure
+        (examples
+          (example "over the cap" function
+            (inputs (input "n" (int 50 : (bound 1 int-max))))
+            (value (int 10 : (nominal "Small")))))
+        (statements
+          (return
+            (call "min"
+              (local "n" : (bound 1 int-max))
+              (int 10 : int)
+              :
+              (nominal "Small")))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (call "capped" (int 3 : (bound 1 int-max)) : (nominal "Small"))
+                (text " " : text)
+                (call "capped" (int 10 : (bound 1 int-max)) : (nominal "Small"))
+                (text " " : text)
+                (call "capped" (int 11 : (bound 1 int-max)) : (nominal "Small"))
+                :
+                text)
+              :
+              nothing))
+          (let "low" (int -5 : int))
+          (let "high" (int 7 : int))
+          (expr
+            (log
+              (concat
+                (call "min" (local "low" : int) (local "high" : int) : int)
+                (text " " : text)
+                (call "min" (local "high" : int) (local "low" : int) : int)
+                (text " " : text)
+                (call "min" (local "low" : int) (local "low" : int) : int)
+                :
+                text)
+              :
+              nothing))
+          (let "top" (int int-max : int))
+          (let "bottom"
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
+          (expr
+            (log
+              (concat
+                (call "min" (local "top" : int) (local "bottom" : int) : int)
+                (text " " : text)
+                (call "min"
+                  (local "top" : int)
+                  (int 0 : int)
+                  :
+                  int
+                  (range int-min 0))
+                (text " " : text)
+                (call "max"
+                  (int 0 : int)
+                  (call "min"
+                    (local "high" : int)
+                    (int 3 : int)
+                    :
+                    int
+                    (range int-min 3))
+                  :
+                  (bound 0 int-max)
+                  (range 0 3))
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

@@ -3,26 +3,26 @@
   (module "fibonacci" "fibonacci.lf"
     (functions
       (fn "fib"
-        (params (param "n#48" int))
+        (params (param "n#68" int))
         int
         pure
         (examples
           (example "zero" function
-            (inputs (input "n#48" (int 0 : int)))
+            (inputs (input "n#68" (int 0 : int)))
             (value (int 0 : int)))
           (example "ten" function
-            (inputs (input "n#48" (int 10 : int)))
+            (inputs (input "n#68" (int 10 : int)))
             (value (int 55 : int))))
         (statements
           (if
-            (cmp lt (local "n#48" : int) (int 2 : int) : bool)
-            (then (return (local "n#48" : int)))
+            (cmp lt (local "n#68" : int) (int 2 : int) : bool)
+            (then (return (local "n#68" : int)))
             (else))
           (return
             (add
               (call "fib"
                 (sub
-                  (local "n#48" : int)
+                  (local "n#68" : int)
                   (int 1 : int)
                   :
                   int
@@ -31,7 +31,7 @@
                 int)
               (call "fib"
                 (sub
-                  (local "n#48" : int)
+                  (local "n#68" : int)
                   (int 2 : int)
                   :
                   int
@@ -41,15 +41,15 @@
               :
               int))))
       (fn "fib_loop"
-        (params (param "n#49" (bound 0 int-max)))
+        (params (param "n#69" (bound 0 int-max)))
         int
         pure
         (examples
           (example "zero" function
-            (inputs (input "n#49" (int 0 : (bound 0 int-max))))
+            (inputs (input "n#69" (int 0 : (bound 0 int-max))))
             (value (int 0 : int)))
           (example "ten" function
-            (inputs (input "n#49" (int 10 : (bound 0 int-max))))
+            (inputs (input "n#69" (int 10 : (bound 0 int-max))))
             (value (int 55 : int))))
         (statements
           (let "prev" (int 0 : int))
@@ -57,7 +57,7 @@
           (for-range "step"
             (range 0 9223372036854775806)
             (int 0 : int)
-            (local "n#49" : (bound 0 int-max))
+            (local "n#69" : (bound 0 int-max))
             (statements
               (let "following"
                 (add (local "prev" : int) (local "curr" : int) : int))

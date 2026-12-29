@@ -1,5 +1,6 @@
 //! Lowering: dumps of small functions, and every shared case run through the LIR evaluator.
 
+use super::Error;
 use super::*;
 use crate::build::Profile;
 use crate::build::lir::dump;
@@ -238,7 +239,10 @@ fn comptime_and_resource_nodes_are_internal_errors() {
         Abi::Stack,
     )
     .unwrap_err();
-    assert!(err.starts_with("internal error: "), "{err}");
+    assert!(
+        matches!(&err, Error::Internal(text) if text.starts_with("internal error: ")),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn only_money_percent_may_be_primitive() {
     p.define(main, 1, vec![], TirBody::Primitive);
     assert_eq!(
         lower(&p.finish(main), Profile::Debug, Abi::Stack).unwrap_err(),
-        "internal error: `m.main` is not an allowed primitive"
+        Error::Internal("internal error: `m.main` is not an allowed primitive".to_owned())
     );
 }
 
@@ -574,5 +578,15 @@ fn an_overflow_check_the_ranges_disprove_is_not_emitted() {
     ] {
         let text = body(op);
         assert_eq!(text.matches(".chk").count(), 1, "{op}\n{text}");
+    }
+    // `abs` compares only if its operand may be negative, and faults only on `INT_MIN`
+    for (op, compares, faults) in [
+        ("abs(a)", false, false),
+        ("abs(a - 5)", true, false),
+        ("abs(n)", true, true),
+    ] {
+        let text = body(op);
+        assert_eq!(text.contains(" = ge "), compares, "{op}\n{text}");
+        assert_eq!(text.contains("L040"), faults, "{op}\n{text}");
     }
 }

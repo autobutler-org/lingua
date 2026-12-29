@@ -1,0 +1,66 @@
+(program
+  (main "main")
+  (module "bytes" "bytes.lf"
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (for-list "text"
+            (list
+              (text "" : text)
+              (text "az" : text)
+              (text "é日🎉" : text)
+              :
+              (list text))
+            (statements
+              (let "shown"
+                (concat
+                  (call "length"
+                    (call "bytes" (local "text" : text) : (list (bound 0 255)))
+                    :
+                    (bound 0 int-max))
+                  :
+                  text))
+              (let "sum" (int 0 : int))
+              (for-list "b"
+                (call "bytes" (local "text" : text) : (list (bound 0 255)))
+                (statements
+                  (set "shown"
+                    (concat
+                      (local "shown" : text)
+                      (text " " : text)
+                      (local "b" : (bound 0 255))
+                      :
+                      text))
+                  (set "sum"
+                    (add (local "sum" : int) (local "b" : (bound 0 255)) : int))))
+              (expr
+                (log
+                  (concat
+                    (local "shown" : text)
+                    (text " = " : text)
+                    (local "sum" : int)
+                    :
+                    text)
+                  :
+                  nothing))))
+          (let "first"
+            (match
+              (index
+                (call "bytes" (text "A" : text) : (list (bound 0 255)))
+                (int 0 : int)
+                true
+                :
+                (result (bound 0 255) (nominal "BoundsError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok"))
+                  (expr (local "ok" : (bound 0 255))))
+                (arm (variant "Err" wild) (statements (fail "no byte"))))
+              :
+              (bound 0 255)))
+          (expr (log (concat (local "first" : (bound 0 255)) : text) : nothing))
+          (return (nothing : nothing)))))))

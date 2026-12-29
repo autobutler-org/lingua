@@ -85,7 +85,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L035", "`+=` on a non-integer `var`"),
     (
         "L040",
-        "Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
+        "Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
     ),
     ("L041", "Example script exhausted"),
     (
@@ -103,7 +103,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L046",
-        "`split` on an empty separator. Compile-time if the separator is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
+        "`split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
     ),
     (
         "L047",
@@ -202,6 +202,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L081",
         "A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol, or how to make the layout finite",
     ),
+    (
+        "L083",
+        "`set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. Help names the two loop idioms",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
@@ -222,6 +226,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Non-exhaustive match")
         );
+        assert!(super::explain("L083").unwrap().starts_with("`set`"));
         assert_eq!(super::explain("L019"), None);
         assert_eq!(super::explain("L999"), None);
     }

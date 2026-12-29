@@ -1,0 +1,18 @@
+fn main() -> Nothing
+  pure
+
+  log("[{replace(text: "a-b-c", old: "-", new: "+")}]")
+  log("[{replace(text: "日本日本", old: "日", new: "月")}]")
+  log("[{replace(text: "naïve café", old: "é", new: "e")}]")
+  log("[{replace(text: "aaa", old: "aa", new: "b")}]")
+  log("[{replace(text: "aa", old: "a", new: "aa")}]")
+  log("[{replace(text: "a--b", old: "-", new: "")}]")
+  log("[{replace(text: "---", old: "-", new: "")}]")
+  log("[{replace(text: "abc", old: "x", new: "y")}]")
+  log("[{replace(text: "ab", old: "abc", new: "y")}]")
+  log("[{replace(text: "", old: "a", new: "b")}]")
+  log("[{replace(text: "é", old: "é", new: "日本語")}]")
+  let dash: Text = "-"
+  log("[{replace(new: "/", old: dash, text: "1-2")}]")
+  return nothing
+end fn main
