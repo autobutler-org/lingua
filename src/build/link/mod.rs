@@ -34,6 +34,14 @@ pub struct Objects {
     pub imports: Vec<String>,
 }
 
+/// The shared library of a host adapter.
+pub struct Library {
+    /// Its file name, which is how an executable finds it.
+    pub name: String,
+    /// The C names of the functions a program calls in it.
+    pub symbols: Vec<String>,
+}
+
 impl Objects {
     /// Drops everything rt0 does not reach through relocations, and keeps the order of the
     /// rest. Read-only data holds no pointers, so only functions refer to symbols.

@@ -2819,7 +2819,7 @@ lingua header [--source-root PATH] [--refresh | --offline] FILE
 | `MODULE.RESOURCE` is given twice | exit 2 |
 | `PATH` does not exist | exit 2 |
 | two different `PATH`s have the same file name | exit 2, because the executable finds an adapter by its file name. One library may implement several resources |
-| `--target wasm32`, or `darwin/arm64` until step 9 of the [plan](runtime-resources.md#implementation-plan) | exit 2 |
+| `--target wasm32` | exit 2 |
 | `PATH` is not a shared library for the target, or does not export both symbols | `L081` at the resource declaration. Help: the missing symbol, and `rebuild the adapter with the header from lingua header` |
 
 `header` runs `check` on `FILE` and prints the C header that an adapter for its resource implements to stdout. A failed check is exit 1 with its diagnostics. A file with no resource is exit 2, and the message says so. The output is a function of the sources alone. The header, the layout, the ownership rules, and the symbol names are specified in [Host ABI](runtime-resources.md#host-abi), and the header printed there for `fulfillment.lf` is the normative output.

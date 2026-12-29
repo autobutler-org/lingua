@@ -94,8 +94,8 @@ flags for build:
                       system calls; the default is a static executable. darwin/arm64 always
                       links libSystem, so this changes nothing there, nor for wasm32
   --adapter MODULE.RESOURCE=PATH
-                      implement the resource with the shared library at PATH, on linux with
-                      `--dynamic`; once per resource. `lingua header` prints the C interface.
+                      implement the resource with the shared library at PATH; once per
+                      resource. On linux it needs `--dynamic`. `lingua header` prints the C interface.
                       Put the library next to the executable, which looks for it there
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.

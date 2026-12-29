@@ -1,10 +1,11 @@
 //! `lingua build --adapter` through the real binary (docs/runtime-resources.md, Linking an adapter
-//! and Host ABI). The tests that run an adapter need linux and a C compiler, `cc`.
+//! and Host ABI). The tests that run an adapter need a host that is a target,
+//! and a C compiler, `cc`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const HOST: &str = if cfg!(target_arch = "aarch64") {
+const LINUX: &str = if cfg!(target_arch = "aarch64") {
     "linux/arm64"
 } else {
     "linux/amd64"
@@ -30,9 +31,15 @@ fn fulfillment() -> String {
 
 // A fresh source root holding `files` as (name, text)
 fn workdir(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("build_adapter")
-        .join(name);
+    fill(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("build_adapter")
+            .join(name),
+        files,
+    )
+}
+
+fn fill(dir: PathBuf, files: &[(&str, &str)]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in files {
@@ -159,7 +166,7 @@ fn usage_errors() {
             "`--stop` does not take `--adapter`",
         ),
         (
-            &["--target", HOST, "--adapter", db, "fulfillment.lf"],
+            &["--target", LINUX, "--adapter", db, "fulfillment.lf"],
             "an adapter is a shared library; add --dynamic",
         ),
         (
@@ -168,19 +175,9 @@ fn usage_errors() {
         ),
         (
             &[
-                "--target",
-                "darwin/arm64",
-                "--adapter",
-                db,
-                "fulfillment.lf",
-            ],
-            "a host adapter does not link for darwin/arm64 yet",
-        ),
-        (
-            &[
                 "--dynamic",
                 "--target",
-                HOST,
+                LINUX,
                 "--adapter",
                 db,
                 "--adapter",
@@ -190,14 +187,14 @@ fn usage_errors() {
             "nothing calls `a.b`; the resources called are `fulfillment.db`",
         ),
         (
-            &["--dynamic", "--target", HOST, "--adapter", db, "plain.lf"],
+            &["--dynamic", "--target", LINUX, "--adapter", db, "plain.lf"],
             "nothing calls `fulfillment.db`, or any other resource",
         ),
         (
             &[
                 "--dynamic",
                 "--target",
-                HOST,
+                LINUX,
                 "--adapter",
                 "fulfillment.db=./none.so",
                 "fulfillment.lf",
@@ -222,7 +219,7 @@ fn a_file_that_is_not_a_library_is_l081() {
         ("text.so", "not a library"),
     ];
     let dir = workdir("not_a_library", &files);
-    for target in ["linux/amd64", "linux/arm64"] {
+    for target in ["linux/amd64", "linux/arm64", "darwin/arm64"] {
         let output = lingua(
             &dir,
             &["build", "--dynamic", "--target", target, "hello.lf"],
@@ -292,41 +289,55 @@ end fn main
     );
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
-mod linux {
+mod native {
     use super::*;
+
+    const DARWIN: bool = cfg!(target_os = "macos");
 
     const PROFILES: [(&str, &str); 2] =
         [("debug", "lingua-out"), ("release", "lingua-out-release")];
 
-    // Compiles `dir`'s `{name}.c`, which includes the header of `module`, to `lib{name}.so`
+    fn file(name: &str) -> String {
+        format!("lib{name}.{}", if DARWIN { "dylib" } else { "so" })
+    }
+
+    // The `--adapter` value
+    fn adapter(resource: &str, name: &str) -> String {
+        format!("{resource}={}", file(name))
+    }
+
+    // Compiles `dir`'s `{name}.c`, which includes the header of `module`, to `file(name)`
     fn library(dir: &Path, module: &str, name: &str) {
+        let shared: &[&str] = if DARWIN {
+            &["-dynamiclib"]
+        } else {
+            &["-shared", "-fPIC", "-pthread"]
+        };
         let header = lingua(dir, &["header", &format!("{module}.lf")]);
         assert_eq!(header.status.code(), Some(0), "{}", stderr(&header));
         std::fs::write(dir.join(format!("{module}.h")), header.stdout).unwrap();
         let output = Command::new("cc")
             .args(["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1"])
-            .args(["-shared", "-fPIC", "-pthread", "-o"])
-            .args([format!("lib{name}.so"), format!("{name}.c")])
+            .args(shared)
+            .args(["-o".to_owned(), file(name), format!("{name}.c")])
             .current_dir(dir)
             .output()
             .expect("a C compiler is needed: install one that runs as `cc`");
         assert!(output.status.success(), "{}", stderr(&output));
     }
 
-    // Builds `file` in both profiles with `adapters`
-    fn build(dir: &Path, file: &str, adapters: &[&str]) {
-        let mut args = vec![
-            "build",
-            "--dynamic",
-            "--profile",
-            "debug",
-            "--profile",
-            "release",
-        ];
+    // Builds `file` in both profiles with `adapters`. Only linux needs `--dynamic`
+    fn build(dir: &Path, file: &str, adapters: &[String]) {
+        let mut args = vec!["build"];
+        args.extend((!DARWIN).then_some("--dynamic"));
+        args.extend(["--profile", "debug", "--profile", "release"]);
         for adapter in adapters {
             args.extend(["--adapter", adapter]);
         }
@@ -354,11 +365,18 @@ mod linux {
 
     #[test]
     fn the_worked_example_runs() {
-        let adapter = block("An adapter, `shop_db.c`.", "c");
-        let files = [("fulfillment.lf", &*fulfillment()), ("shop_db.c", &adapter)];
+        let source_c = block("An adapter, `shop_db.c`.", "c");
+        let files = [
+            ("fulfillment.lf", &*fulfillment()),
+            ("shop_db.c", &source_c),
+        ];
         let dir = workdir("fulfillment", &files);
         library(&dir, "fulfillment", "shop_db");
-        build(&dir, "fulfillment.lf", &["fulfillment.db=./libshop_db.so"]);
+        build(
+            &dir,
+            "fulfillment.lf",
+            &[format!("fulfillment.db=./{}", file("shop_db"))],
+        );
         for (_, exe) in PROFILES {
             assert_eq!(
                 run(&dir, exe, &["c1"], &[("SHOP_DB", "1")]),
@@ -384,20 +402,24 @@ mod linux {
         // The library is named and not its path
         let image = std::fs::read(dir.join("lingua-out")).unwrap();
         let holds = |text: &str| image.windows(text.len()).any(|w| w == text.as_bytes());
-        assert!(holds("\0libshop_db.so\0$ORIGIN\0"));
-        assert!(!holds("./libshop_db.so"));
+        if DARWIN {
+            assert!(holds("@executable_path/libshop_db.dylib\0"));
+        } else {
+            assert!(holds("\0libshop_db.so\0$ORIGIN\0"));
+        }
+        assert!(!holds(&format!("./{}", file("shop_db"))));
     }
 
     #[test]
     fn a_library_without_the_symbols_is_l081() {
-        let adapter = block("An adapter, `shop_db.c`.", "c");
-        let (operation, _) = adapter
+        let source_c = block("An adapter, `shop_db.c`.", "c");
+        let (operation, _) = source_c
             .split_once("void fulfillment_db_open_orders_release(")
             .unwrap();
         let source = fulfillment();
         let files = [
             ("fulfillment.lf", &*source),
-            ("shop_db.c", &adapter),
+            ("shop_db.c", &source_c),
             ("half.c", operation),
         ];
         let dir = workdir("stale", &files);
@@ -410,11 +432,12 @@ mod linux {
                 1,
             )
         };
-        let text = build("fulfillment.db=libhalf.so");
+        let text = build(&adapter("fulfillment.db", "half"));
         assert!(
-            text.starts_with(
-                "L081: `libhalf.so` does not implement `db.open_orders`\n  --> fulfillment.lf:23:1\n"
-            ),
+            text.starts_with(&format!(
+                "L081: `{}` does not implement `db.open_orders`\n  --> fulfillment.lf:23:1\n",
+                file("half")
+            )),
             "{text}"
         );
         assert!(
@@ -427,12 +450,66 @@ mod linux {
         let changed = changed.replace("Order(\"a\")", "Order(CustomerId(\"a\"))");
         let changed = changed.replace("Order(\"b\")", "Order(CustomerId(\"b\"))");
         std::fs::write(dir.join("fulfillment.lf"), changed).unwrap();
-        let text = build("fulfillment.db=libshop_db.so");
+        let text = build(&adapter("fulfillment.db", "shop_db"));
         assert!(
-            text.contains("L081: `libshop_db.so` does not implement `db.open_orders`"),
+            text.contains(&format!(
+                "L081: `{}` does not implement `db.open_orders`",
+                file("shop_db")
+            )),
             "{text}"
         );
         assert!(text.contains("_release`; rebuild"), "{text}");
+    }
+
+    // `dyld` binds from the exports trie, which `strip` keeps, and picks this architecture's slice
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stripped_or_universal_library_links() {
+        let source_c = block("An adapter, `shop_db.c`.", "c");
+        let files = [
+            ("fulfillment.lf", &*fulfillment()),
+            ("shop_db.c", &source_c),
+        ];
+        let dir = workdir("universal", &files);
+        library(&dir, "fulfillment", "shop_db");
+        let tool = |name: &str, args: &[&str]| {
+            let output = Command::new(name).args(args).current_dir(&dir).output();
+            let output = output.unwrap();
+            assert!(output.status.success(), "{name}: {}", stderr(&output));
+        };
+        let dylib = &*file("shop_db");
+        tool("strip", &["-u", "-r", dylib]);
+        let runs = || {
+            build(
+                &dir,
+                "fulfillment.lf",
+                &[adapter("fulfillment.db", "shop_db")],
+            );
+            let ran = run(&dir, "lingua-out", &["c1"], &[("SHOP_DB", "1")]);
+            assert_eq!(ran, (Some(0), "a\nb\n".to_owned(), String::new()));
+        };
+        runs();
+        let arch = |names: &[&str]| {
+            let mut args = vec!["-dynamiclib", "-o", dylib, "shop_db.c"];
+            args.extend(names.iter().flat_map(|name| ["-arch", name]));
+            tool("cc", &args);
+        };
+        arch(&["x86_64", "arm64"]);
+        runs();
+        arch(&["x86_64"]);
+        for name in ["lingua-out", "lingua-out-release"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let shop_db = adapter("fulfillment.db", "shop_db");
+        let args = ["build", "--adapter", &shop_db, "fulfillment.lf"];
+        let text = fails(&dir, &args, 1);
+        assert!(
+            text.starts_with(&format!(
+                "L081: `{dylib}` is not a darwin/arm64 shared library\n"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("`cc -dynamiclib` for darwin/arm64"), "{text}");
     }
 
     const BROKEN: &str = "\
@@ -638,9 +715,8 @@ OP(unwritten) { (void)in; (void)out; }
         let adapters: Vec<String> = BROKEN
             .lines()
             .filter_map(|line| line.strip_prefix("resource "))
-            .map(|name| format!("m.{name}=libbroken.so"))
+            .map(|name| adapter(&format!("m.{name}"), "broken"))
             .collect();
-        let adapters: Vec<&str> = adapters.iter().map(String::as_str).collect();
         build(&dir, "m.lf", &adapters);
         for (operation, returns, valid, bad, log) in [
             ("bound", "Int in 0 through 5", &[0][..], &[1, 2, 3][..], "5"),
@@ -849,7 +925,7 @@ void m_b_balance_release(m_b_balance_out *out) { (void)out; }
         build(
             &dir,
             "m.lf",
-            &["m.a=libecho.so", "m.b=libecho.so", "m.c=libecho.so"],
+            &["m.a", "m.b", "m.c"].map(|resource| adapter(resource, "echo")),
         );
         let log = "( -7 - ( ) ( 1 2 ) )\n( -7 - ( ) ( 1 2 ) )\nhéllo/2 /0 .\nerr ok é2\nhéllo/2 /0 .\n180003000\n";
         for (_, exe) in PROFILES {
@@ -859,12 +935,26 @@ void m_b_balance_release(m_b_balance_out *out) { (void)out; }
                 "{exe}"
             );
         }
+        // darwin does not enforce `ulimit -v`, so there `time` reports the peak
+        let limited = if DARWIN {
+            "exec /usr/bin/time -l ./lingua-out-release"
+        } else {
+            "ulimit -v 150000 && exec ./lingua-out-release"
+        };
         let limited = Command::new("sh")
-            .args(["-c", "ulimit -v 150000 && exec ./lingua-out-release"])
+            .args(["-c", limited])
             .current_dir(&dir)
             .output()
             .unwrap();
-        assert_eq!(stderr(&limited), log);
+        let text = stderr(&limited);
+        let usage = text.strip_prefix(log).unwrap();
+        if DARWIN {
+            let (peak, _) = usage.split_once("  maximum resident set size").unwrap();
+            let peak: u64 = peak.lines().last().unwrap().trim().parse().unwrap();
+            assert!(peak < 150_000 << 10, "{peak} bytes");
+        } else {
+            assert_eq!(usage, "");
+        }
     }
 
     const LIBC: &str = "\
@@ -934,7 +1024,7 @@ void m_c_work_release(m_c_work_out *out) { (void)out; }
     fn an_adapter_has_its_c_library_and_a_mebibyte_of_stack() {
         let dir = workdir("libc", &[("m.lf", LIBC), ("work.c", LIBC_C)]);
         library(&dir, "m", "work");
-        build(&dir, "m.lf", &["m.c=libwork.so"]);
+        build(&dir, "m.lf", &[adapter("m.c", "work")]);
         for (_, exe) in PROFILES {
             assert_eq!(
                 run(&dir, exe, &[], &[]),
@@ -950,9 +1040,14 @@ void m_c_work_release(m_c_work_out *out) { (void)out; }
     // The job crosses the socket with its adapters, and the runner reads the library again
     #[test]
     fn a_standing_runner_links_an_adapter() {
-        let adapter = block("An adapter, `shop_db.c`.", "c");
-        let files = [("fulfillment.lf", &*fulfillment()), ("shop_db.c", &adapter)];
-        let dir = workdir("served", &files);
+        let source_c = block("An adapter, `shop_db.c`.", "c");
+        let files = [
+            ("fulfillment.lf", &*fulfillment()),
+            ("shop_db.c", &source_c),
+        ];
+        // Short, because the path of a socket has a limit
+        let dir = PathBuf::from(format!("/tmp/lingua-serve-{}-adapter", std::process::id()));
+        let dir = fill(dir, &files);
         library(&dir, "fulfillment", "shop_db");
         let mut served = Command::new(env!("CARGO_BIN_EXE_lingua"))
             .args(["build", "--serve"])
@@ -964,13 +1059,14 @@ void m_c_work_release(m_c_work_out *out) { (void)out; }
             assert!(served.try_wait().unwrap().is_none(), "the runner stopped");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        build(&dir, "fulfillment.lf", &["fulfillment.db=libshop_db.so"]);
-        std::fs::write(dir.join("libshop_db.so"), "gone").unwrap();
+        let shop_db = adapter("fulfillment.db", "shop_db");
+        build(&dir, "fulfillment.lf", std::slice::from_ref(&shop_db));
+        std::fs::write(dir.join(file("shop_db")), "gone").unwrap();
         let args = [
             "build",
             "--dynamic",
             "--adapter",
-            "fulfillment.db=libshop_db.so",
+            &shop_db,
             "fulfillment.lf",
         ];
         let second = lingua(&dir, &args);
@@ -979,5 +1075,6 @@ void m_c_work_release(m_c_work_out *out) { (void)out; }
         assert!(served.wait().unwrap().success());
         assert_eq!(second.status.code(), Some(1));
         assert!(stderr(&second).contains("L081: "), "{}", stderr(&second));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

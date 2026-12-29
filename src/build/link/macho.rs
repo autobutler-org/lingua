@@ -8,10 +8,10 @@
 //! `dyld` fills each import slot from the `LC_DYLD_INFO_ONLY` opcodes before it calls the entry,
 //! then makes `__DATA_CONST` read-only. Static data holds no pointers, so there are no rebases.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
-    BSS_WORD, FUNCTION_ALIGN, RODATA_ALIGN, align, define, len, pad, relocate, slot, words,
+    BSS_WORD, FUNCTION_ALIGN, Library, RODATA_ALIGN, align, define, len, pad, relocate, slot, words,
 };
 use crate::build::arch::Encoded;
 use crate::build::lir::RoData;
@@ -23,7 +23,10 @@ const HEADER_SIZE: u64 = 32;
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+const FAT_MAGIC: u32 = 0xcafe_babe;
+const FAT_ARCH_SIZE: usize = 20;
 const MH_EXECUTE: u32 = 2;
+const MH_DYLIB: u32 = 6;
 const MH_FLAGS: u32 = 0x1 | 0x4 | 0x80 | 0x20_0000; // NOUNDEFS, DYLDLINK, TWOLEVEL, PIE
 
 const LC_SYMTAB: u32 = 0x2;
@@ -33,11 +36,15 @@ const LC_LOAD_DYLINKER: u32 = 0xe;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 const LC_BUILD_VERSION: u32 = 0x32;
+const LC_DYLD_INFO: u32 = 0x22;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
 const LC_MAIN: u32 = 0x8000_0028;
 
 const DYLD: &[u8] = b"/usr/lib/dyld\0";
 const LIB_SYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
+/// In front of an adapter's file name: the executable's directory.
+const EXECUTABLE_PATH: &str = "@executable_path/";
 const PLATFORM_MACOS: u32 = 1;
 const MACOS_11: u32 = 11 << 16;
 
@@ -188,7 +195,7 @@ impl Layout {
     }
 
     // The number of load commands and their bytes. The size does not depend on the layout.
-    fn commands(&self) -> (u32, Vec<u8>) {
+    fn commands(&self, libraries: &[Library]) -> (u32, Vec<u8>) {
         let simple = |cmd: u32, fields: &[u32]| {
             let mut out = Vec::new();
             halves(&mut out, fields);
@@ -222,11 +229,15 @@ impl Layout {
             (LC_MAIN, main),
             // timestamp, current and compatibility version: zero accepts any libSystem
             path_command(LC_LOAD_DYLIB, &[0, 0, 0], LIB_SYSTEM),
-            simple(
-                LC_CODE_SIGNATURE,
-                &[half(self.signature.0), half(self.signature.1)],
-            ),
         ]);
+        commands.extend(libraries.iter().map(|library| {
+            let path = format!("{EXECUTABLE_PATH}{}\0", library.name);
+            path_command(LC_LOAD_DYLIB, &[0, 0, 0], path.as_bytes())
+        }));
+        commands.push(simple(
+            LC_CODE_SIGNATURE,
+            &[half(self.signature.0), half(self.signature.1)],
+        ));
         let mut out = Vec::new();
         for (cmd, mut body) in commands.iter().cloned() {
             body.resize(body.len().next_multiple_of(8), 0);
@@ -236,8 +247,8 @@ impl Layout {
         (half(commands.len() as u64), out)
     }
 
-    fn headers(&self) -> Vec<u8> {
-        let (count, commands) = self.commands();
+    fn headers(&self, libraries: &[Library]) -> Vec<u8> {
+        let (count, commands) = self.commands(libraries);
         let mut out = Vec::new();
         halves(
             &mut out,
@@ -257,16 +268,48 @@ impl Layout {
     }
 }
 
+/// A symbol as `dyld` looks it up, and the ordinal of the `LC_LOAD_DYLIB` it is in, from 1.
+type Import = (String, u8);
+
+// Each of `imports` in `libSystem`, unless one of `libraries` has it. Those are named as in C,
+// so they gain the underscore.
+fn find(imports: &[&str], libraries: &[Library]) -> Result<Vec<Import>, String> {
+    let import = |&name: &&str| {
+        let library = libraries
+            .iter()
+            .position(|library| library.symbols.iter().any(|symbol| symbol == name));
+        let Some(library) = library else {
+            return Ok((name.to_owned(), LIB_SYSTEM_ORDINAL));
+        };
+        // MAX_LIBRARY_ORDINAL
+        match u8::try_from(library + 2) {
+            Ok(ordinal @ ..=0xfd) => Ok((format!("_{name}"), ordinal)),
+            _ => Err("a darwin executable can load at most 252 adapters".to_owned()),
+        }
+    };
+    imports.iter().map(import).collect()
+}
+
 // The bind opcodes: every slot in order, from the start of `__DATA_CONST`
-fn binds(imports: &[&str]) -> Vec<u8> {
+fn binds(imports: &[Import]) -> Vec<u8> {
+    let mut last = LIB_SYSTEM_ORDINAL;
     let mut out = vec![
-        0x10 | LIB_SYSTEM_ORDINAL, // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM
-        0x50 | 1,                  // BIND_OPCODE_SET_TYPE_IMM, BIND_TYPE_POINTER
+        0x10 | last, // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM
+        0x50 | 1,    // BIND_OPCODE_SET_TYPE_IMM, BIND_TYPE_POINTER
         // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, offset 0
         0x70 | DATA_CONST_SEGMENT,
         0,
     ];
-    for name in imports {
+    for (name, ordinal) in imports {
+        if *ordinal != last {
+            last = *ordinal;
+            out.push(0x20); // BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB
+            if last < 0x80 {
+                out.push(last);
+            } else {
+                out.extend([last, 1]); // two groups of 7 bits, the first with the high bit set
+            }
+        }
         out.push(0x40); // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
         out.extend(name.as_bytes());
         out.push(0);
@@ -277,13 +320,13 @@ fn binds(imports: &[&str]) -> Vec<u8> {
     out
 }
 
-// The `nlist_64` symbol table and its strings: each import, undefined, from `libSystem`
-fn symbol_table(imports: &[&str]) -> (Vec<u8>, Vec<u8>) {
+// The `nlist_64` symbol table and its strings: each import, undefined
+fn symbol_table(imports: &[Import]) -> (Vec<u8>, Vec<u8>) {
     let (mut symbols, mut strings) = (Vec::new(), b"\0".to_vec());
-    for name in imports {
+    for (name, ordinal) in imports {
         halves(&mut symbols, &[half(len(&strings))]);
         // n_type, n_sect, then n_desc, whose high byte is the library ordinal
-        symbols.extend([N_UNDF_EXT, 0, 0, LIB_SYSTEM_ORDINAL]);
+        symbols.extend([N_UNDF_EXT, 0, 0, *ordinal]);
         words(&mut symbols, &[0]);
         strings.extend(name.as_bytes());
         strings.push(0);
@@ -341,23 +384,25 @@ fn signature(image: &[u8], text_size: u64) -> Vec<u8> {
 
 /// Lays out `functions` (the first is rt0, the `LC_MAIN` entry), `rodata`, and the zeroed
 /// 8-byte `bss` words, resolves every relocation, and returns the signed file image. Each of
-/// `imports` (a `libSystem` function) gets an import slot named by [`slot`].
+/// `imports` (a function of `libSystem`, or a symbol of one of `libraries`) gets an import slot
+/// named by [`slot`].
 ///
 /// # Errors
-/// An internal error for no functions, an undefined or duplicate symbol, a displacement that
-/// does not fit its field, or an image of 4 GiB or more.
+/// More libraries than a symbol can name, or an internal error for no functions, an undefined or
+/// duplicate symbol, a displacement that does not fit its field, or an image of 4 GiB or more.
 pub fn link(
     functions: &[Encoded],
     rodata: &[RoData],
     bss: &[String],
     imports: &[&str],
+    libraries: &[Library],
 ) -> Result<Vec<u8>, String> {
     if functions.is_empty() {
         return Err("internal error: nothing to link; rt0 must come first".to_owned());
     }
     let slots: Vec<String> = imports.iter().map(|name| slot(name)).collect();
     let mut symbols: HashMap<&str, u64> = HashMap::new();
-    let headers = HEADER_SIZE + len(&Layout::default().commands().1);
+    let headers = HEADER_SIZE + len(&Layout::default().commands(libraries).1);
     let text = align(headers, FUNCTION_ALIGN);
     let mut at = text;
     let mut function_offsets = Vec::new();
@@ -392,8 +437,9 @@ pub fn link(
 
     // __LINKEDIT, in the order dyld and codesign expect. Every table but the strings is a
     // multiple of 8 bytes, or of 4 for the indirect symbols, so each is aligned.
-    let binds = binds(imports);
-    let (symbol_table, strings) = symbol_table(imports);
+    let found = find(imports, libraries)?;
+    let binds = binds(&found);
+    let (symbol_table, strings) = symbol_table(&found);
     let mut indirect = Vec::new();
     halves(
         &mut indirect,
@@ -423,7 +469,7 @@ pub fn link(
         return Err("internal error: the executable is 4 GiB or larger".to_owned());
     }
 
-    let mut image = layout.headers();
+    let mut image = layout.headers(libraries);
     for (function, &offset) in functions.iter().zip(&function_offsets) {
         pad(&mut image, offset, 0); // zero is UDF #0
         image.extend(relocate(function, offset, &symbols)?);
@@ -441,4 +487,279 @@ pub fn link(
     let signature = signature(&image, got);
     image.extend(signature);
     Ok(image)
+}
+
+/// Which of `wanted`, as C names, the shared library `library` exports, or `None` when it is not
+/// one that a `darwin/arm64` executable can load. It looks them up as `dyld` does: in the slice for
+/// the architecture if the file is universal, and in the exports trie. `strip` empties the symbol
+/// table of a library, which still loads.
+#[must_use]
+pub fn exports<'a>(library: &[u8], wanted: &'a [String]) -> Option<HashSet<&'a str>> {
+    // A universal file's header is big-endian: the magic, a count, then an entry for each slice:
+    // cputype, cpusubtype, offset, size, align
+    let big = |at: usize| Some(u32::from_be_bytes(*library.get(at..)?.first_chunk()?));
+    let trie = if big(0)? == FAT_MAGIC {
+        let count = usize::try_from(big(4)?).ok()?;
+        let (entries, _) = library.get(8..)?.as_chunks::<FAT_ARCH_SIZE>();
+        entries.iter().take(count).find_map(|entry| {
+            let field = |at: usize| u32::from_be_bytes([0, 1, 2, 3].map(|i| entry[at + i]));
+            exports_trie(slice(library, field(8), field(12))?)
+        })
+    } else {
+        exports_trie(library)
+    }?;
+    let found = |name: &&'a String| exported(trie, &format!("_{name}")) == Some(true);
+    Some(wanted.iter().filter(found).map(String::as_str).collect())
+}
+
+fn slice(bytes: &[u8], at: u32, size: u32) -> Option<&[u8]> {
+    let at = usize::try_from(at).ok()?;
+    bytes.get(at..at.checked_add(usize::try_from(size).ok()?)?)
+}
+
+// The exports trie of an arm64 `MH_DYLIB`, empty when it has none. An arm64e library is one too:
+// an arm64 process can load it.
+fn exports_trie(image: &[u8]) -> Option<&[u8]> {
+    fn word(bytes: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+    }
+    let header = [0, 4, 12].map(|at| word(image, at));
+    if header != [MH_MAGIC_64, CPU_TYPE_ARM64, MH_DYLIB].map(Some) {
+        return None;
+    }
+    let mut commands = image.get(32..)?;
+    for _ in 0..word(image, 16)? {
+        let size = usize::try_from(word(commands, 4)?).ok()?;
+        let command = commands.get(..size).filter(|_| size >= 8)?;
+        commands = &commands[size..];
+        // The trie's offset and size
+        let at = match word(command, 0)? {
+            LC_DYLD_EXPORTS_TRIE => 8,
+            LC_DYLD_INFO | LC_DYLD_INFO_ONLY => 40,
+            _ => continue,
+        };
+        return slice(image, word(command, at)?, word(command, at + 4)?);
+    }
+    Some(&[])
+}
+
+fn uleb(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0;
+    for shift in (0..usize::BITS).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+// Whether `trie` holds `symbol`, or `None` when it is damaged or has no such path. A node is the
+// size of its value, zero when no symbol ends there, the value, a count of children, and for each
+// the text on its edge and the offset of its node. An edge with no text ends the walk, so it takes
+// at most a step for each byte of `symbol`.
+fn exported(trie: &[u8], symbol: &str) -> Option<bool> {
+    let (mut rest, mut at) = (symbol.as_bytes(), 0);
+    while !rest.is_empty() {
+        let value = uleb(trie, &mut at)?;
+        at = at.checked_add(value)?;
+        let children = *trie.get(at)?;
+        at += 1;
+        let mut next = None;
+        for _ in 0..children {
+            let edge = trie.get(at..)?;
+            let edge = &edge[..edge.iter().position(|&byte| byte == 0)?];
+            at += edge.len() + 1;
+            let node = uleb(trie, &mut at)?;
+            if let Some(after) = rest.strip_prefix(edge)
+                && !edge.is_empty()
+            {
+                next = Some((after, node));
+                break;
+            }
+        }
+        (rest, at) = next?;
+    }
+    Some(uleb(trie, &mut at)? != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::arch::Reloc;
+
+    fn commands(image: &[u8]) -> Vec<(u32, &[u8])> {
+        let word = |at: usize| u32::from_le_bytes(*image[at..].first_chunk().unwrap());
+        let mut at = 32;
+        let mut out = Vec::new();
+        for _ in 0..word(16) {
+            let size = word(at + 4) as usize;
+            out.push((word(at), &image[at..at + size]));
+            at += size;
+        }
+        out
+    }
+
+    #[test]
+    fn adapters_follow_lib_system_with_the_next_ordinals() {
+        let library = |name: &str, symbols: &[&str]| Library {
+            name: name.to_owned(),
+            symbols: symbols.iter().map(|&symbol| symbol.to_owned()).collect(),
+        };
+        let imports = ["_write", "b_get", "a_get", "a_get_release"];
+        let rt0 = Encoded {
+            name: "rt0".to_owned(),
+            bytes: vec![0; 4],
+            relocs: vec![Reloc::AdrpPage21 {
+                at: 0,
+                sym: "got.a_get".to_owned(),
+                off: 0,
+            }],
+            line_map: vec![],
+        };
+        let libraries = [
+            library("liba.dylib", &["a_get", "a_get_release"]),
+            library("libb.dylib", &["b_get"]),
+        ];
+        let image = link(&[rt0], &[], &[], &imports, &libraries).unwrap();
+        let paths: Vec<&str> = commands(&image)
+            .into_iter()
+            .filter(|(kind, _)| *kind == LC_LOAD_DYLIB)
+            .map(|(_, command)| std::str::from_utf8(&command[24..]).unwrap())
+            .map(|path| path.trim_end_matches('\0'))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/usr/lib/libSystem.B.dylib",
+                "@executable_path/liba.dylib",
+                "@executable_path/libb.dylib"
+            ]
+        );
+        let found = find(&imports, &libraries).unwrap();
+        let expected = [
+            ("_write", 1),
+            ("_b_get", 3),
+            ("_a_get", 2),
+            ("_a_get_release", 2),
+        ];
+        assert_eq!(found, expected.map(|(name, n)| (name.to_owned(), n)));
+        let opcodes = b"\x11\x51\x72\0\x40_write\0\x90\x20\x03\x40_b_get\0\x90\x20\x02\x40_a_get\0\x90\x40_a_get_release\0\x90\0";
+        assert!(binds(&found).starts_with(opcodes));
+        // `n_desc` holds the ordinal too
+        let (symbols, _) = symbol_table(&found);
+        let ordinals: Vec<u8> = symbols.iter().skip(7).step_by(16).copied().collect();
+        assert_eq!(ordinals, [1, 3, 2, 2]);
+    }
+
+    #[test]
+    fn a_large_ordinal_takes_two_bytes_and_a_larger_one_is_an_error() {
+        let libraries = |count: usize| -> Vec<Library> {
+            (0..count)
+                .map(|i| Library {
+                    name: format!("lib{i}.dylib"),
+                    symbols: vec![format!("get{i}")],
+                })
+                .collect()
+        };
+        let found = find(&["get251"], &libraries(252)).unwrap();
+        assert_eq!(found, [("_get251".to_owned(), 253)]);
+        assert!(binds(&found)[4..].starts_with(b"\x20\xfd\x01\x40_get251\0"));
+        assert!(find(&["get252"], &libraries(253)).is_err());
+    }
+
+    /// `_lf_a` and `_lf_ab`, which share a path, and a node `_lf_` that no symbol ends at.
+    const TRIE: &[u8] = b"\0\x01_lf_\0\x08\0\x01a\0\x0d\x01\0\x01b\0\x13\x01\0\0";
+
+    // A library whose only load commands are an empty one and that of the trie
+    fn library(command: u32) -> Vec<u8> {
+        let fields = if command == LC_DYLD_EXPORTS_TRIE {
+            2
+        } else {
+            10
+        };
+        let size = 8 + 4 * fields;
+        let mut out = Vec::new();
+        let header = [MH_MAGIC_64, CPU_TYPE_ARM64, 0, MH_DYLIB, 2, 8 + size, 0, 0];
+        halves(&mut out, &header);
+        halves(&mut out, &[0x1b, 8, command, size]);
+        halves(&mut out, &vec![0; fields as usize - 2]);
+        halves(&mut out, &[32 + 8 + size, half(len(TRIE))]);
+        out.extend(TRIE);
+        out
+    }
+
+    fn universal(slices: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut at = 8 + 20 * slices.len();
+        let mut put = |value: usize| out.extend(u32::try_from(value).unwrap().to_be_bytes());
+        put(FAT_MAGIC as usize);
+        put(slices.len());
+        for slice in slices {
+            for value in [0, 0, at, slice.len(), 0] {
+                put(value);
+            }
+            at += slice.len();
+        }
+        out.extend(slices.concat());
+        out
+    }
+
+    fn names() -> Vec<String> {
+        ["lf_a", "lf_ab", "lf_", "lf_abc", "lf_b", "a", ""]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    #[test]
+    fn exports_are_the_names_in_the_trie_of_a_library_for_the_architecture() {
+        let names = names();
+        let both = Some(HashSet::from(["lf_a", "lf_ab"]));
+        let image = library(LC_DYLD_EXPORTS_TRIE);
+        for command in [LC_DYLD_EXPORTS_TRIE, LC_DYLD_INFO, LC_DYLD_INFO_ONLY] {
+            assert_eq!(exports(&library(command), &names), both);
+        }
+        assert_eq!(exports(&library(0x1b), &names), Some(HashSet::new()));
+        // Another architecture, and a file that is not a dynamic library
+        let changed = |at: usize, byte: u8| {
+            let mut image = image.clone();
+            image[at] = byte;
+            image
+        };
+        for (at, byte) in [(4, 7), (12, 8)] {
+            assert_eq!(exports(&changed(at, byte), &names), None);
+        }
+        let slices = [changed(4, 7), changed(12, 8), image];
+        assert_eq!(exports(&universal(&slices), &names), both);
+        assert_eq!(exports(&universal(&slices[..2]), &names), None);
+    }
+
+    // Any file can be named on the command line
+    #[test]
+    fn a_damaged_library_is_no_panic() {
+        let names = names();
+        for image in [
+            library(LC_DYLD_EXPORTS_TRIE),
+            universal(&[library(LC_DYLD_INFO_ONLY)]),
+        ] {
+            for end in 0..image.len() {
+                let _ = exports(&image[..end], &names);
+            }
+            for at in 0..image.len() {
+                for byte in [0, 0x7f, 0x80, 0xff] {
+                    let mut image = image.clone();
+                    image[at] = byte;
+                    let _ = exports(&image, &names);
+                }
+            }
+        }
+        // An offset that wraps, and an edge with no text back to its own node
+        assert_eq!(
+            exported(b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", "a"),
+            None
+        );
+        assert_eq!(exported(b"\0\x01\0\0", "a"), None);
+    }
 }
