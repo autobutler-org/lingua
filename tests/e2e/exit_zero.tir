@@ -1,0 +1,12 @@
+(program
+  (main "main")
+  (module "exit_zero" "exit_zero.lf"
+    (functions
+      (fn "main"
+        (params)
+        (bound 0 255)
+        pure
+        (examples)
+        (statements
+          (expr (log (text "zero" : text) : nothing))
+          (return (int 0 : (bound 0 255))))))))

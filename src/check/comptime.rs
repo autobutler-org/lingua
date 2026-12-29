@@ -173,6 +173,7 @@ impl Checker<'_> {
         };
         TirExpr {
             ty: ty.clone(),
+            range: None,
             span,
             kind,
         }
@@ -207,6 +208,7 @@ impl Checker<'_> {
             self.skipped |= before;
             let path = || TirExpr {
                 ty: Type::Text,
+                range: None,
                 span: e.span,
                 kind: TirKind::Text(String::new()),
             };

@@ -22,7 +22,12 @@
             (mul
               (local "n" : int)
               (call "factorial"
-                (sub (local "n" : int) (int 1 : int) : int)
+                (sub
+                  (local "n" : int)
+                  (int 1 : int)
+                  :
+                  int
+                  (range int-min 9223372036854775806))
                 :
                 int)
               :

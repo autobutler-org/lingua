@@ -1,0 +1,24 @@
+(program
+  (main "main")
+  (module "exit_max" "exit_max.lf"
+    (functions
+      (fn "main"
+        (params (param "process" (nominal "Process")))
+        (bound 0 255)
+        pure
+        (examples)
+        (statements
+          (for-list "arg"
+            (field (local "process" : (nominal "Process")) "args" : (list text))
+            (statements
+              (expr
+                (log
+                  (concat
+                    (text "unexpected arg " : text)
+                    (local "arg" : text)
+                    :
+                    text)
+                  :
+                  nothing))
+              (return (int 1 : (bound 0 255)))))
+          (return (int 255 : (bound 0 255))))))))

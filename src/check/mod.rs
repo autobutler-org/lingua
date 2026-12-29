@@ -564,6 +564,7 @@ fn field_symbols(
                 name,
                 kind: crate::tir::SymbolKind::Field { parent, index },
                 ty,
+                range: None,
                 effect: None,
                 mutable: false,
                 span: Span { start, end: start },

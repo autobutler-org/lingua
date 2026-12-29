@@ -5,7 +5,7 @@
 | **Document** | Design of `http_get`: the TLS client, the HTTP/1.1 client, address checks, timeouts, and the offline test harness (issue #148) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Nothing here is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed. Step 1 of the [plan](#implementation-plan) is implemented in `src/http.rs`. The rest is not, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, `src/provider.rs`, `Cargo.toml`, and the release build |
 
 `http_get` typechecks to "not supported yet" because the compiler has no HTTPS client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) already fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
@@ -28,7 +28,7 @@ http_get(url)                                      src/eval    value in, Result 
 ```
 
 - The compiler's own code keeps `unsafe_code = "forbid"`. The dependency brings C and assembly, in `ring`.
-- Linux release binaries move from glibc to musl. A static glibc binary that resolves a name crashes on a stock Fedora host; see [Linux release target](#linux-release-target).
+- Linux release binaries are built on musl, not glibc. A static glibc binary that resolves a name crashes on a stock Fedora host; see [Linux release target](#linux-release-target).
 - Certificate verification has no off switch.
 - Tests start a TLS server in the test process, on loopback. No test uses the internet.
 
@@ -120,7 +120,7 @@ On a Unix host this adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, 
 
 ### Linux release target
 
-`.cargo/config.toml` builds Linux binaries with static glibc, and its comment already predicts trouble with name lookup. A static glibc program still loads the host's NSS modules at runtime when `/etc/nsswitch.conf` lists any beyond `files` and `dns`. The arm64 prototype, built on Debian 12, gave:
+Linux binaries were first built with static glibc, which has trouble with name lookup. A static glibc program still loads the host's NSS modules at runtime when `/etc/nsswitch.conf` lists any beyond `files` and `dns`. The arm64 prototype, built on Debian 12, gave:
 
 | Host | Static glibc | musl |
 |---|---|---|
@@ -128,6 +128,8 @@ On a Unix host this adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, 
 | `fedora:latest` (glibc 2.44, stock `nsswitch.conf`) | crashes with a segmentation fault | resolves |
 
 So Linux release binaries are built for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. Since Rust 1.93 those targets ship musl 1.2.5, whose resolver handles large answers over TCP. musl reads `/etc/hosts` and `/etc/resolv.conf` and no NSS modules, so a host name that only an NSS module knows (mDNS, LDAP) does not resolve, which is acceptable for public URLs. `ring` needs a C compiler that targets musl, which is `musl-tools` on Debian.
+
+musl's allocator is slower. Checking every file in `euler/`, as `make euler` does, takes a median of 10.7 ms with musl and 8.8 ms with static glibc (arm64, Docker, 514 rounds each).
 
 Tests may keep running on the host's default target. They pass address literals or use an injected resolver, and neither loads an NSS module.
 
@@ -144,7 +146,7 @@ One parser serves the argument and every `Location`. It accepts less than a brow
 
 Hosts such as `127.1`, `2130706433`, and `0x7f000001` need no rule. The resolver turns each into `127.0.0.1` and the address filter refuses it. The parser must not try to classify numeric hosts itself, because parsers disagree about them.
 
-A `Location` may be relative and is resolved against the current URL by RFC 3986.
+A `Location` may be relative and is resolved against the current URL by RFC 3986, which also removes `.` and `..` segments from an absolute one. A `:` before the first `/`, `?`, or `#` always ends a scheme, so `host:443/x` is `"not https"`.
 
 ### Addresses
 
@@ -239,7 +241,7 @@ Connection: close
 
 `Host` includes the port when it is not 443. Nothing about the user, the host machine, or the source is sent.
 
-**Head.** The status line and headers, including any `1xx` responses before the final one, are at most 64 KiB together. Lines end in CRLF. A folded header, a space before the colon, a bare CR, an unknown HTTP version, or a status outside 100 through 599 is `"bad response"`.
+**Head.** The status line and headers, including any `1xx` responses before the final one, are at most 64 KiB together, and more is `"bad response"`. Lines end in CRLF. A folded header, a space before the colon, a bare CR or LF, a NUL, an unknown HTTP version, or a status outside 100 through 599 is `"bad response"`.
 
 **Status.**
 
@@ -247,14 +249,14 @@ Connection: close
 |---|---|
 | 200 through 299 | Read the body. `Ok` |
 | 301, 302, 303, 307, 308 with one `Location` | Next hop. The body is not read |
-| the same without `Location` | `BadStatus(code)` |
+| the same without `Location`, or with more than one | `BadStatus(code)` |
 | anything else | `BadStatus(code)`. The body is not read |
 
 **Redirects.** The first three are followed. A fourth is `"too many redirects"`, whatever its `Location` says. Each hop starts again from the scheme check and opens a new connection.
 
 **Body.** The framing follows RFC 9112:
 
-- `Transfer-Encoding: chunked` alone is decoded. Extensions and trailers are discarded, and trailers count toward the 64 KiB.
+- `Transfer-Encoding: chunked` alone is decoded. Extensions and trailers are discarded, and trailers count toward the 64 KiB. Each chunk size line, with its extensions, has a 64 KiB limit of its own, since a body may be many small chunks. In an HTTP/1.0 response the header is `"bad response"`.
 - `Content-Length` alone is that many bytes. A connection that ends early is `"connection lost"`.
 - Neither means the body ends with the connection. It must end with a TLS `close_notify`; without one the body may have been cut short by an attacker, and the result is `"connection lost"`. `rustls` reports this as `UnexpectedEof`.
 - Both headers, a repeated `Content-Length`, or another transfer coding is `"bad response"`.

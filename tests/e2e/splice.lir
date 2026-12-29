@@ -7,10 +7,10 @@ b0:
   branch v3, b1, b2
 b1:
   v4 = const 1
-  v5 = sub.chk v1, v4 @site.2
+  v5 = sub v1, v4
   v6 = const 1
-  v7 = sub.chk v1, v6 @site.3
-  v8 = add.chk v5, v7 @site.4
+  v7 = sub v1, v6
+  v8 = add v5, v7
   v9 = move v8
   v10 = call rt.int_to_text(v9)
   v11 = const 16
@@ -31,7 +31,7 @@ b3:
   branch v19, b4, b5
 b4:
   v20 = move v18
-  v21 = sub.chk v1, v20 @site.5
+  v21 = sub v1, v20
   v22 = call rt.int_to_text(v21)
   v23 = const 16
   v24 = call rt.alloc(v23)
@@ -45,7 +45,7 @@ b4:
   jump b3
 b5:
   v29 = const 0
-  v30 = sub.chk v9, v1 @site.6
+  v30 = sub v9, v1
   v31 = move v30
   v32 = move v29
   jump b6
@@ -54,8 +54,8 @@ b6:
   branch v33, b7, b8
 b7:
   v34 = move v32
-  v35 = sub.chk v9, v1 @site.7
-  v36 = sub.chk v35, v34 @site.8
+  v35 = sub v9, v1
+  v36 = sub v35, v34
   v37 = call rt.int_to_text(v36)
   v38 = const 16
   v39 = call rt.alloc(v38)
@@ -69,7 +69,7 @@ b7:
   jump b6
 b8:
   v44 = const 7
-  v45 = sub.chk v9, v44 @site.9
+  v45 = sub v9, v44
   v46 = const 0
   v47 = gt v45, v46
   branch v47, b9, b10
@@ -79,16 +79,8 @@ b9:
   v50 = const 0
   ret v50
 b10:
-  raise site.10
+  raise site.2
 
 site.0 fault L077 splice.lf:43:1
 site.1 exception splice.lf:47:3
-site.2 fault L040 splice.lf:48:26
-site.3 fault L040 splice.lf:48:26
-site.4 fault L040 splice.lf:48:11
-site.5 fault L040 splice.lf:50:3
-site.6 fault L040 splice.lf:51:23
-site.7 fault L040 splice.lf:51:23
-site.8 fault L040 splice.lf:51:3
-site.9 fault L040 splice.lf:52:28
-site.10 exception splice.lf:52:3
+site.2 exception splice.lf:52:3

@@ -353,7 +353,6 @@ TEXT int_at_least.main(SB)
   MOVQ  -24(BP), AX
   MOVQ  -32(BP), CX
   SUBQ  CX, AX
-  JOS   L25
   MOVQ  AX, -40(BP)
   MOVQ  -40(BP), AX
   MOVQ  AX, -48(BP)
@@ -573,13 +572,13 @@ LABEL L6
   MOVQ  AX, -240(BP)
   JMP   L4
 LABEL L7
-  LEAQ  site.9(SB), AX
+  LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)
 LABEL L8
   MOVQ  -264(BP), AX
   MOVQ  8(AX), AX
   MOVQ  AX, -336(BP)
-  LEAQ  site.8(SB), AX
+  LEAQ  site.7(SB), AX
   JMP   rt.fault(SB)
 LABEL L9
   MOVQ  -408(BP), AX
@@ -662,7 +661,7 @@ LABEL L11
   MOVQ  AX, -408(BP)
   JMP   L9
 LABEL L12
-  LEAQ  site.10(SB), AX
+  LEAQ  site.9(SB), AX
   JMP   rt.fault(SB)
 LABEL L13
   MOVQ  -432(BP), AX
@@ -764,13 +763,13 @@ LABEL L16
   MOVQ  AX, -584(BP)
   JMP   L14
 LABEL L17
-  LEAQ  site.12(SB), AX
+  LEAQ  site.11(SB), AX
   JMP   rt.fault(SB)
 LABEL L18
   MOVQ  -600(BP), AX
   MOVQ  8(AX), AX
   MOVQ  AX, -672(BP)
-  LEAQ  site.11(SB), AX
+  LEAQ  site.10(SB), AX
   JMP   rt.fault(SB)
 LABEL L19
   MOVQ  -744(BP), AX
@@ -838,7 +837,7 @@ LABEL L21
   MOVQ  AX, -744(BP)
   JMP   L19
 LABEL L22
-  LEAQ  site.13(SB), AX
+  LEAQ  site.12(SB), AX
   JMP   rt.fault(SB)
 LABEL L23
   MOVQ  -760(BP), AX
@@ -856,7 +855,4 @@ LABEL L23
   JMP   L19
 LABEL L24
   LEAQ  site.6(SB), AX
-  JMP   rt.fault(SB)
-LABEL L25
-  LEAQ  site.7(SB), AX
   JMP   rt.fault(SB)

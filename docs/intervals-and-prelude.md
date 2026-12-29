@@ -5,10 +5,10 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Only step 1 of the [plan](#implementation-plan) is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed, except steps 1 to 3 of the [Implementation Plan](#implementation-plan): `euler/` has no dummy loop sums, and ranges are computed, drop overflow checks, and decide acceptance. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
-The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
+The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
 
 ---
 
@@ -28,7 +28,7 @@ fn mean_score(a: Int in 1 through 10, b: Int in 1 through 10) -> Int in 1 throug
 end fn mean_score
 ```
 
-This is `L023` today. Under this design `total` has range `2 through 20`, `total / 2` has range `1 through 10`, and the `return` adopts.
+Without exact ranges this is `L023`. Under this design `total` has range `2 through 20`, `total / 2` has range `1 through 10`, and the `return` adopts.
 
 - Every integer expression has a type, as today, and an exact **range** inside that type. The range decides what is accepted. It never changes a type.
 - Because types do not change, no program that checks today is rejected by the range rules themselves.
@@ -126,7 +126,7 @@ So the type an expression synthesizes stays exactly what lingua1 says, and a ran
 Two rules read `R` instead of `range(T)`:
 
 - **Elimination** to `Int` or to an anonymous bound `Anonymous(B)` succeeds when `R(e)` is contained in `B`. The expression may be a name.
-- **Adoption** of a nominal type or a bound succeeds when `e` is an adoption form and `R(e)` is contained in the target. The adoption forms gain binary `-`, unary `-` of any operand, `min`, and `abs`. A name is still not an adoption form, so `let c = a + b` followed by `return c` as `Cents` is still `L023`. `int_in` and `int_at_least` still need equal ranges.
+- **Adoption** of a nominal type or a bound succeeds when `e` is an adoption form and `R(e)` is contained in the target. The adoption forms gain binary `-` and unary `-` of any operand, and `min` and `abs` once step 7 adds those names. A name is still not an adoption form, so `let c = a + b` followed by `return c` as `Cents` is still `L023`. `int_in` and `int_at_least` still need equal ranges.
 
 These rules produce a type, so they keep reading `T` as lingua1 defines it: the type of an unannotated `var` or `let`, the element type of a list literal, match-arm join, the type arguments of `join` and the other list functions, and whether indexing a list literal gives `T`, a `Result`, or `L024`.
 
@@ -299,7 +299,7 @@ L082: `percent > 100` is always false, so this block never runs
    = help: `percent` is 1 through 100; remove the block, or widen the type if the check is needed
 ```
 
-Without the dead block the function checks: `100 - percent` is `0 through 99`. Today that `return` is `L023`.
+Without the dead block the function checks: `100 - percent` is `0 through 99`. Without exact ranges that `return` is `L023`.
 
 ### The `while` rail
 
@@ -499,7 +499,7 @@ Matching bytes is correct for `contains`, `replace`, `starts_with`, and `ends_wi
 
 ### Stage dumps
 
-The range must be visible, as every pass result is. `.tir` prints the range of an integer expression or a `let` symbol where it is narrower than the range of its type. `.lir` shows a dropped check as `bin` in place of `chk`. `.ast` does not change.
+The range must be visible, as every pass result is. `.tir` prints `(range lo hi)` after the type of an integer expression, and after the name of a `let` or a `for` binder, where the range is narrower than that of the type. An integer literal is its own range, which is not printed again. `.lir` shows a dropped check as `bin` in place of `chk`. `.ast` does not change.
 
 ### Diagnostics
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-None is applied by this document. Each lands with its step in the [Implementation Plan](#implementation-plan).
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3, except for `min` and `abs`, which wait for step 7.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -623,7 +623,7 @@ None is applied by this document. Each lands with its step in the [Implementatio
 9. **Risks.** The `while`-assignment row: a `set` must change the value, and fuel is still the backstop.
 10. **Rollout Plan.** Say which version these belong to.
 
-[type-system.md](type-system.md) says that `-` always gives `Int` and that `+` gives `Int at least 0`. It needs a sentence on ranges. [build.md](build.md#runtime) needs the new routines and the capacity word.
+[type-system.md](type-system.md) says that `-` always gives `Int` and that `+` gives `Int at least 0`. It got a sentence on ranges with step 3. [build.md](build.md#runtime) needs the new routines and the capacity word.
 
 ---
 
@@ -642,8 +642,8 @@ None is applied by this document. Each lands with its step in the [Implementatio
 Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and can start now. The rest are `lingua1` too, by the decision in [Compatibility](#compatibility).
 
 1. **Loop idioms in `euler/`.** Rewrite the `Loop` loops with the two [idioms](#loop-idioms) and delete `type Loop`. The existing examples and `tests/euler.rs` are the tests.
-2. **Range arithmetic, no language change.** The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering.
-3. **Ranges decide acceptance.** Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
+2. **Range arithmetic, no language change.** Done in #193. The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering. The range functions of `min` and `abs` come with step 7, which adds the names.
+3. **Ranges decide acceptance.** Done in #194. Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
 4. **Guaranteed faults.** Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
 5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.
 6. **`L083`.** After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.

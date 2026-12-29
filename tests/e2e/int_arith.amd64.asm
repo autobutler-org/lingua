@@ -286,7 +286,6 @@ TEXT int_arith.main(SB)
   MOVQ  -480(BP), AX
   MOVQ  -488(BP), CX
   IMULQ CX, AX
-  JOS   L12
   MOVQ  AX, -496(BP)
   MOVQ  $4, AX
   MOVQ  AX, -504(BP)
@@ -295,12 +294,10 @@ TEXT int_arith.main(SB)
   MOVQ  -504(BP), AX
   MOVQ  -512(BP), CX
   IMULQ CX, AX
-  JOS   L13
   MOVQ  AX, -520(BP)
   MOVQ  -496(BP), AX
   MOVQ  -520(BP), CX
   ADDQ  CX, AX
-  JOS   L14
   MOVQ  AX, -528(BP)
   MOVQ  -528(BP), AX
   MOVQ  AX, 0(SP)
@@ -334,12 +331,12 @@ TEXT int_arith.main(SB)
   MOVQ  AX, -576(BP)
   MOVQ  -16(BP), AX
   NEGQ  AX
-  JOS   L15
+  JOS   L12
   MOVQ  AX, -584(BP)
   MOVQ  -584(BP), AX
   MOVQ  -32(BP), CX
   ADDQ  CX, AX
-  JOS   L16
+  JOS   L13
   MOVQ  AX, -592(BP)
   MOVQ  -592(BP), AX
   MOVQ  AX, 0(SP)
@@ -374,11 +371,11 @@ TEXT int_arith.main(SB)
   MOVQ  -16(BP), AX
   MOVQ  -32(BP), CX
   ADDQ  CX, AX
-  JOS   L17
+  JOS   L14
   MOVQ  AX, -648(BP)
   MOVQ  -648(BP), AX
   NEGQ  AX
-  JOS   L18
+  JOS   L15
   MOVQ  AX, -656(BP)
   MOVQ  -656(BP), AX
   MOVQ  AX, 0(SP)
@@ -412,12 +409,12 @@ TEXT int_arith.main(SB)
   MOVQ  AX, -704(BP)
   MOVQ  -32(BP), AX
   NEGQ  AX
-  JOS   L19
+  JOS   L16
   MOVQ  AX, -712(BP)
   MOVQ  -16(BP), AX
   MOVQ  -712(BP), CX
   IMULQ CX, AX
-  JOS   L20
+  JOS   L17
   MOVQ  AX, -720(BP)
   MOVQ  -720(BP), AX
   MOVQ  AX, 0(SP)
@@ -506,13 +503,4 @@ LABEL L16
   JMP   rt.fault(SB)
 LABEL L17
   LEAQ  site.16(SB), AX
-  JMP   rt.fault(SB)
-LABEL L18
-  LEAQ  site.17(SB), AX
-  JMP   rt.fault(SB)
-LABEL L19
-  LEAQ  site.18(SB), AX
-  JMP   rt.fault(SB)
-LABEL L20
-  LEAQ  site.19(SB), AX
   JMP   rt.fault(SB)

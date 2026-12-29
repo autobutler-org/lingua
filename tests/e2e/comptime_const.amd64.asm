@@ -606,7 +606,6 @@ LABEL L4
   MOVQ  -680(BP), AX
   MOVQ  -688(BP), CX
   ADDQ  CX, AX
-  JOS   L10
   MOVQ  AX, -696(BP)
   MOVQ  -696(BP), AX
   MOVQ  AX, -704(BP)
@@ -770,7 +769,4 @@ LABEL L8
   JMP   L4
 LABEL L9
   LEAQ  site.5(SB), AX
-  JMP   rt.fault(SB)
-LABEL L10
-  LEAQ  site.7(SB), AX
   JMP   rt.fault(SB)

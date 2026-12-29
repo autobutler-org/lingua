@@ -1,0 +1,31 @@
+type ExitCode = Int in 0 through 255
+
+type Outcome
+  Done
+  Refused(Text)
+end type Outcome
+
+fn exit_code(outcome: Outcome) -> ExitCode
+  pure
+  example "done"
+    outcome: Done
+    -> 0
+  end
+  example "refused"
+    outcome: Refused("no")
+    -> 7
+  end
+
+  match outcome
+    Done -> return 0
+    Refused(why) ->
+      log("refused: {why}")
+      return 7
+  end
+end fn exit_code
+
+fn main() -> ExitCode
+  pure
+
+  return exit_code(Refused("closed"))
+end fn main

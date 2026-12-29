@@ -12,7 +12,6 @@ TEXT overflow_sub.main(SB)
   MOVQ  -8(BP), AX
   MOVQ  -16(BP), CX
   SUBQ  CX, AX
-  JOS   L2
   MOVQ  AX, -24(BP)
   MOVQ  -24(BP), AX
   MOVQ  AX, -32(BP)
@@ -25,12 +24,12 @@ TEXT overflow_sub.main(SB)
   MOVQ  -32(BP), AX
   MOVQ  -48(BP), CX
   ADDQ  CX, AX
-  JOS   L3
+  JOS   L2
   MOVQ  AX, -64(BP)
   MOVQ  -64(BP), AX
   MOVQ  -48(BP), CX
   SUBQ  CX, AX
-  JOS   L4
+  JOS   L3
   MOVQ  AX, -72(BP)
   MOVQ  -72(BP), AX
   MOVQ  AX, 0(SP)
@@ -68,7 +67,7 @@ TEXT overflow_sub.main(SB)
   MOVQ  -32(BP), AX
   MOVQ  -48(BP), CX
   SUBQ  CX, AX
-  JOS   L5
+  JOS   L4
   MOVQ  AX, -128(BP)
   MOVQ  -128(BP), AX
   MOVQ  AX, -136(BP)
@@ -125,7 +124,4 @@ LABEL L3
   JMP   rt.fault(SB)
 LABEL L4
   LEAQ  site.3(SB), AX
-  JMP   rt.fault(SB)
-LABEL L5
-  LEAQ  site.4(SB), AX
   JMP   rt.fault(SB)

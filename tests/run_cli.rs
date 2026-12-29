@@ -272,6 +272,10 @@ fn run_matches_the_e2e_fixtures() {
         "overflow_add",
         "div_zero",
         "split_empty_separator",
+        "exit_zero",
+        "exit_seven",
+        "exit_max",
+        "exit_exception",
     ] {
         assert!(
             cases.iter().any(|c| c.file_stem().unwrap() == code),

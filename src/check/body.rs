@@ -61,7 +61,12 @@ impl FnCx {
 }
 
 pub(super) fn tx(ty: Type, span: Span, kind: TirKind) -> TirExpr {
-    TirExpr { ty, span, kind }
+    TirExpr {
+        ty,
+        range: None,
+        span,
+        kind,
+    }
 }
 
 #[allow(clippy::unnecessary_box_returns)]
@@ -213,12 +218,17 @@ impl Checker<'_> {
         types::range(&self.symbols, ty)
     }
 
-    // The range an operand contributes: a literal's singleton, else its type's
+    // The range an operand contributes to the type of a result: a literal's singleton, else its
+    // type's. Not its exact range, which never changes a type
     fn expr_range(&self, e: &TirExpr) -> Option<Range> {
         match e.kind {
             TirKind::Int(v) => Some(Range { lo: v, hi: v }),
             _ => self.int_range(&e.ty),
         }
+    }
+
+    fn exact_range(&self, e: &TirExpr) -> Option<Range> {
+        types::exact_range(&self.symbols, e)
     }
 
     fn local(cx: &FnCx, name: &str) -> Option<SymbolId> {
@@ -559,13 +569,13 @@ impl Checker<'_> {
             Stmt::Let {
                 span,
                 name,
-                ty,
+                ty: annotation,
                 init,
             }
             | Stmt::Var {
                 span,
                 name,
-                ty,
+                ty: annotation,
                 init,
             } => {
                 let mutable = matches!(stmt, Stmt::Var { .. });
@@ -579,7 +589,7 @@ impl Checker<'_> {
                         "bind it with `const`".into(),
                     );
                 }
-                let value = match ty {
+                let value = match annotation {
                     Some(ty) => self
                         .resolve_type(m, ty)
                         .filter(|t| cx.comptime || self.runtime_type(m, t, ty.span()))
@@ -606,6 +616,10 @@ impl Checker<'_> {
                     return (None, false);
                 }
                 if let Some((e, _)) = value {
+                    // An annotation or a `var` resets the range to the type's
+                    if annotation.is_none() && !mutable {
+                        self.symbols[id as usize].range = self.exact_range(&e);
+                    }
                     (Some(TirStmt::Let(id, e)), false)
                 } else {
                     self.poisoned.insert(id);
@@ -774,9 +788,13 @@ impl Checker<'_> {
                     }),
                     _ => Type::Int,
                 };
+                let ranges = [&lo, &hi].map(|e| e.as_ref().and_then(|e| self.exact_range(e)));
                 cx.scopes.push(Vec::new());
                 let name_span = find_word(self.source(m), *span, name);
                 let id = self.bind_local(cx, name, name_span, ty, false);
+                if let [Some(low), Some(high)] = ranges {
+                    self.symbols[id as usize].range = types::binder(low, high);
+                }
                 let (body, _) = self.block(cx, body);
                 cx.scopes.pop();
                 let out = lo
@@ -864,7 +882,15 @@ impl Checker<'_> {
             self.expr_range(&left)?,
             self.expr_range(&right)?,
         );
-        let sum = tx(result, value.span(), TirKind::Add(bx(left), bx(right)));
+        let range = types::exact(
+            BinOp::Add,
+            self.exact_range(&left)?,
+            self.exact_range(&right)?,
+        );
+        let sum = TirExpr {
+            range,
+            ..tx(result, value.span(), TirKind::Add(bx(left), bx(right)))
+        };
         self.coerce(cx, sum, ty, value.span(), Some(false))
     }
 
@@ -1278,9 +1304,8 @@ impl Checker<'_> {
             _ => {
                 let s = self.synth(cx, e)?;
                 let adoption = match e {
-                    Expr::Binary(_, BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem, ..) => {
-                        Some(false)
-                    }
+                    Expr::Binary(_, op, ..) if is_arithmetic(*op) => Some(false),
+                    Expr::UnaryNeg(..) => Some(false),
                     Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if n == "max" && self.lookup(cx.m, "max") == Some(Binding::PreludeFn(prelude::MAX))) => {
                         Some(false)
                     }
@@ -1298,7 +1323,8 @@ impl Checker<'_> {
     }
 
     /// A synthesized `s` against expected `t`: identity, elimination, then adoption for the
-    /// forms that allow it (`Some(equal_ranges)`), else `L023` or `L020`.
+    /// forms that allow it (`Some(equal_ranges)`), else `L023` or `L020`. The exact range of `s`
+    /// decides, not the range of its type.
     fn coerce(
         &mut self,
         cx: &FnCx,
@@ -1310,20 +1336,29 @@ impl Checker<'_> {
         if types::subtype(&self.symbols, &s.ty, t) {
             return Some(s);
         }
-        let (rs, rt) = (self.int_range(&s.ty), self.int_range(t));
-        if let (Some(equal), Some(rs), Some(rt)) = (adoption, rs, rt)
-            && (if equal { rs == rt } else { contains(rt, rs) })
-        {
-            s.ty = t.clone();
-            return Some(s);
-        }
-        if rs.is_some() && rt.is_some() && *t != Type::Int {
+        if let (Some(own), Some(rs), Some(rt)) = (
+            self.int_range(&s.ty),
+            self.exact_range(&s),
+            self.int_range(t),
+        ) {
+            if matches!(t, Type::Bound { .. }) && contains(rt, rs) {
+                return Some(s);
+            }
+            if adoption.is_some_and(|equal| if equal { rs == rt } else { contains(rt, rs) }) {
+                s.ty = t.clone();
+                return Some(s);
+            }
+            let exact = if rs == own {
+                String::new()
+            } else {
+                format!(" ({} through {})", rs.lo, rs.hi)
+            };
             let summary = format!(
-                "implicit narrowing from `{}` to `{}`",
+                "implicit narrowing from `{}`{exact} to `{}`",
                 self.show(&s.ty),
                 self.show(t)
             );
-            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, unary `-` of a literal, `int_at_least` / `int_in`, or `max` / `+` / `*` / `/` / `%` whose static range already fits".into());
+            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
             return None;
         }
         self.mismatch(cx, span, t, &s.ty);
@@ -1429,7 +1464,13 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                Some(tx(Type::Int, *span, TirKind::Neg(bx(a))))
+                let range = self
+                    .exact_range(&a)
+                    .and_then(|r| types::clip(types::negated(r), types::FULL));
+                Some(TirExpr {
+                    range,
+                    ..tx(Type::Int, *span, TirKind::Neg(bx(a)))
+                })
             }
             Expr::Text(span, parts) => self.text(cx, *span, parts, Type::Text),
             Expr::BoolLit(span, b) => Some(tx(Type::Bool, *span, TirKind::Bool(*b))),
@@ -1591,7 +1632,10 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                Some(tx(self.sym_ty(id), span, TirKind::Local(id)))
+                Some(TirExpr {
+                    range: self.symbols[id as usize].range,
+                    ..tx(self.sym_ty(id), span, TirKind::Local(id))
+                })
             }
             Some(Binding::Const(id)) => {
                 if !self.ensure(id) {
@@ -1930,13 +1974,19 @@ impl Checker<'_> {
         for i in moved {
             let (ty, span) = (args[i].ty.clone(), args[i].span);
             let id = self.fresh(cx, "arg", ty.clone(), span);
-            binds.push((
-                id,
-                std::mem::replace(&mut args[i], tx(ty, span, TirKind::Local(id))),
-            ));
+            let range = args[i].range;
+            self.symbols[id as usize].range = range;
+            let temporary = TirExpr {
+                range,
+                ..tx(ty, span, TirKind::Local(id))
+            };
+            binds.push((id, std::mem::replace(&mut args[i], temporary)));
         }
         let call = make(args);
-        tx(call.ty.clone(), call.span, TirKind::Let(binds, bx(call)))
+        TirExpr {
+            range: call.range,
+            ..tx(call.ty.clone(), call.span, TirKind::Let(binds, bx(call)))
+        }
     }
 
     pub(super) fn effect_check(
@@ -2252,13 +2302,14 @@ impl Checker<'_> {
                 let matched = self.match_args(cx, span, name, &params, args)?;
                 let args = self.checked_args(cx, &matched, &params)?;
                 let (a, b) = (self.expr_range(&args[0])?, self.expr_range(&args[1])?);
-                let r = Range {
-                    lo: a.lo.max(b.lo),
-                    hi: a.hi.max(b.hi),
-                };
-                Some(self.in_source_order(cx, &matched.order, args, |args| {
-                    tx(types::of_range(r), span, TirKind::Call(id, args))
-                }))
+                let ty = types::of_range(types::max(a, b));
+                let (a, b) = (self.exact_range(&args[0])?, self.exact_range(&args[1])?);
+                Some(
+                    self.in_source_order(cx, &matched.order, args, |args| TirExpr {
+                        range: Some(types::max(a, b)),
+                        ..tx(ty, span, TirKind::Call(id, args))
+                    }),
+                )
             }
             prelude::JOIN => {
                 let params = [
@@ -2504,11 +2555,8 @@ impl Checker<'_> {
             self.report(m, "L076", b.span(), "division by zero".into());
             return None;
         }
-        let ty = if op == BinOp::Sub {
-            Type::Int
-        } else {
-            types::arith(op, rx, ry)
-        };
+        let ty = types::arith(op, rx, ry);
+        let range = types::exact(op, self.exact_range(&x)?, self.exact_range(&y)?);
         let kind = match op {
             BinOp::Add => TirKind::Add(bx(x), bx(y)),
             BinOp::Sub => TirKind::Sub(bx(x), bx(y)),
@@ -2516,7 +2564,10 @@ impl Checker<'_> {
             BinOp::Div => TirKind::Div(bx(x), bx(y)),
             _ => TirKind::Rem(bx(x), bx(y)),
         };
-        Some(tx(ty, span, kind))
+        Some(TirExpr {
+            range,
+            ..tx(ty, span, kind)
+        })
     }
 
     #[allow(clippy::many_single_char_names)]

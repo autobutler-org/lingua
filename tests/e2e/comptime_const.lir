@@ -209,7 +209,7 @@ b4:
   v83 = call rt.log(v82)
   v84 = const 8
   v85 = const 1
-  v86 = add.chk v84, v85 @site.7
+  v86 = add v84, v85
   v87 = move v86
   v88 = addr str.9
   v89 = call rt.int_to_text(v87)
@@ -271,4 +271,3 @@ site.3 fault L077 comptime_const.lf:32:1
 site.4 fault L040 comptime_const.lf:41:39
 site.5 fault L077 comptime_const.lf:58:1
 site.6 internal comptime_const.lf:67:3
-site.7 fault L040 comptime_const.lf:73:16

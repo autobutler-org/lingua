@@ -30,7 +30,12 @@
                 (else
                   (set "state"
                     (variant "Tick"
-                      (sub (local "remaining" : int) (int 1 : int) : int)
+                      (sub
+                        (local "remaining" : int)
+                        (int 1 : int)
+                        :
+                        int
+                        (range int-min 9223372036854775806))
                       :
                       (nominal "Countdown")))))))
           (expr (log (text "liftoff" : text) : nothing))

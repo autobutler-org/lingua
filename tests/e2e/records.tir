@@ -20,7 +20,13 @@
         (statements
           (if
             (cmp lt (local "n" : int) (int 0 : int) : bool)
-            (then (return (neg (local "n" : int) : int)))
+            (then
+              (return
+                (neg
+                  (local "n" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))))
             (else))
           (return (local "n" : int))))
       (fn "manhattan"

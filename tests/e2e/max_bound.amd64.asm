@@ -45,7 +45,6 @@ TEXT max_bound.discounted(SB)
   MOVQ  16(BP), AX
   MOVQ  24(BP), CX
   SUBQ  CX, AX
-  JOS   L5
   MOVQ  AX, -8(BP)
   MOVQ  $0, AX
   MOVQ  AX, -16(BP)
@@ -75,9 +74,6 @@ LABEL L3
   RET
 LABEL L4
   LEAQ  site.1(SB), AX
-  JMP   rt.fault(SB)
-LABEL L5
-  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
 
 TEXT max_bound.main(SB)
@@ -390,7 +386,6 @@ LABEL L6
   MOVQ  -504(BP), AX
   MOVQ  -512(BP), CX
   SUBQ  CX, AX
-  JOS   L14
   MOVQ  AX, -520(BP)
   MOVQ  -520(BP), AX
   MOVQ  AX, -528(BP)
@@ -512,8 +507,5 @@ LABEL L12
   POPQ  BP
   RET
 LABEL L13
-  LEAQ  site.3(SB), AX
-  JMP   rt.fault(SB)
-LABEL L14
-  LEAQ  site.4(SB), AX
+  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
