@@ -701,6 +701,7 @@ impl<'a> Machine<'a> {
         match read {
             Err(error) => return self.io_error(span, &error, "stdin"),
             Ok(0) if line => {
+                self.stdin = Box::new(std::io::empty());
                 let end = self.variant(span, prelude::END_OF_INPUT, None)?;
                 return self.variant(span, prelude::OK, Some(end));
             }
@@ -709,6 +710,9 @@ impl<'a> Machine<'a> {
         }
         if line && bytes.last() == Some(&b'\n') {
             bytes.pop();
+        } else {
+            // It has ended, even if a terminal would give more
+            self.stdin = Box::new(std::io::empty());
         }
         let Ok(text) = String::from_utf8(bytes) else {
             return self.io_err(span, prelude::NOT_UTF8, "stdin");

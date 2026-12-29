@@ -426,7 +426,7 @@ TIR gains one node, `HostCall(HostOp, List<TirExpr>)`, where `HostOp` is `StdioR
 | `HostCall(FsWriteText, [p, t])` | `Call rt.fs_write(p, t)` |
 | `ResourceCall(op, args)` | `Call host.<module>.<resource>.<op>(args, report)` |
 
-New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io_error(errno, subject) -> Err`, and a 64 KiB stdin buffer allocated on first use. `rt.entry` exits with `main`'s result word when `main` returns an integer.
+New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io_error(errno, subject) -> Err`, `rt.host_init()`, and a 64 KiB stdin buffer allocated on first use. `rt.entry` exits with `main`'s result word when `main` returns an integer.
 
 | Shim | Raw Linux | amd64 / arm64 number | C |
 |---|---|---|---|
@@ -438,8 +438,8 @@ New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io
 
 - `O_WRONLY` is `1` on both systems. `O_CREAT`, `O_TRUNC`, and `O_CLOEXEC` are `0x40`, `0x200`, and `0x80000` on Linux, and `0x200`, `0x400`, and `0x1000000` on darwin.
 - C `open` is variadic. On `darwin/arm64` a variadic argument goes on the stack, so that shim stores `mode` at `0(SP)` and not in `X2`.
-- These shims return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. `read` and `write` retry `EINTR`.
-- A program that uses `stdio`, `fs`, or an adapter runs two more steps in rt0. It ignores `SIGPIPE`. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened, and `write_stdout` would write into that file. The Rust runtime does the same for `lingua run`.
+- `rt.sys_read` and `rt.sys_open` return a negative error number on failure on every target, and so does `rt.sys_write` in a program that uses any of this. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. `read` and `write` retry `EINTR`.
+- A program that uses `stdio`, `fs`, or an adapter runs two more steps before `main`. They are one LIR routine, `rt.host_init`, which `rt.entry` calls first, so rt0 itself does not change. It ignores `SIGPIPE`. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened, and `write_stdout` would write into that file. The Rust runtime does the same for `lingua run`.
 - `rt.host_call` passes a second pointer that `release` does not take. Both C ABIs ignore an extra integer register.
 - The stub is nosplit after a check for its frame plus 1 MiB.
 

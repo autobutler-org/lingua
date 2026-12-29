@@ -1,0 +1,218 @@
+(program
+  (main "main")
+  (module "stdio_sum" "stdio_sum.lf"
+    (types
+      (type "SumError" sum)
+      (variant "BadNumber" "SumError" 0 text)
+      (variant "InputFailed" "SumError" 1 nil))
+    (functions
+      (fn "add_line"
+        (params (param "total#71" int) (param "line#72" text))
+        (result int (nominal "SumError"))
+        pure
+        (examples
+          (example "adds a number" function
+            (inputs
+              (input "total#71" (int 3 : int))
+              (input "line#72" (text " 4" : text)))
+            (value
+              (variant "Ok" (int 7 : int) : (result int (nominal "SumError")))))
+          (example "names a line that is not a number" function
+            (inputs
+              (input "total#71" (int 3 : int))
+              (input "line#72" (text "four" : text)))
+            (value
+              (variant "Err"
+                (variant "BadNumber"
+                  (text "four" : text)
+                  :
+                  (nominal "SumError"))
+                :
+                (result int (nominal "SumError"))))))
+        (statements
+          (let "text" (call "trim" (local "line#72" : text) : text))
+          (let "n"
+            (match
+              (int-in
+                (local "text" : text)
+                -1000000
+                1000000
+                :
+                (result (bound -1000000 1000000) (nominal "BoundsError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok#74"))
+                  (expr (local "ok#74" : (bound -1000000 1000000))))
+                (arm
+                  (variant "Err" wild)
+                  (statements
+                    (return
+                      (variant "Err"
+                        (variant "BadNumber"
+                          (local "text" : text)
+                          :
+                          (nominal "SumError"))
+                        :
+                        (result int (nominal "SumError")))))))
+              :
+              (bound -1000000 1000000)))
+          (return
+            (variant "Ok"
+              (add
+                (local "total#71" : int)
+                (local "n" : (bound -1000000 1000000))
+                :
+                int)
+              :
+              (result int (nominal "SumError"))))))
+      (fn "sum_stdin"
+        (params)
+        (result int (nominal "SumError"))
+        (reads "stdio")
+        (examples
+          (example "the last line needs no newline" function
+            (inputs)
+            (script (reads "stdio") (text "3\n4" : text))
+            (value
+              (variant "Ok" (int 7 : int) : (result int (nominal "SumError")))))
+          (example "no input" function
+            (inputs)
+            (script (reads "stdio") (text "" : text))
+            (value
+              (variant "Ok" (int 0 : int) : (result int (nominal "SumError"))))))
+        (statements
+          (let "total#76" (int 0 : int))
+          (let "next"
+            (match
+              (host-call stdio-read-line :
+                (result (nominal "StdinLine") (nominal "IoError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok#77"))
+                  (expr (local "ok#77" : (nominal "StdinLine"))))
+                (arm
+                  (variant "Err" wild)
+                  (statements
+                    (return
+                      (variant "Err"
+                        (variant "InputFailed" : (nominal "SumError"))
+                        :
+                        (result int (nominal "SumError")))))))
+              :
+              (nominal "StdinLine")))
+          (while-is "next" "NextLine" "line#79"
+            (statements
+              (set "total#76"
+                (match
+                  (call "add_line"
+                    (local "total#76" : int)
+                    (local "line#79" : text)
+                    :
+                    (result int (nominal "SumError")))
+                  (arms
+                    (arm
+                      (variant "Ok" (bind "ok#81"))
+                      (expr (local "ok#81" : int)))
+                    (arm
+                      (variant "Err" (bind "err"))
+                      (statements
+                        (return
+                          (variant "Err"
+                            (local "err" : (nominal "SumError"))
+                            :
+                            (result int (nominal "SumError")))))))
+                  :
+                  int))
+              (set "next"
+                (match
+                  (host-call stdio-read-line :
+                    (result (nominal "StdinLine") (nominal "IoError")))
+                  (arms
+                    (arm
+                      (variant "Ok" (bind "ok#82"))
+                      (expr (local "ok#82" : (nominal "StdinLine"))))
+                    (arm
+                      (variant "Err" wild)
+                      (statements
+                        (return
+                          (variant "Err"
+                            (variant "InputFailed" : (nominal "SumError"))
+                            :
+                            (result int (nominal "SumError")))))))
+                  :
+                  (nominal "StdinLine")))))
+          (return
+            (variant "Ok"
+              (local "total#76" : int)
+              :
+              (result int (nominal "SumError"))))))
+      (fn "main"
+        (params)
+        (bound 0 255)
+        (writes "stdio")
+        (examples
+          (example "prints the sum" function
+            (inputs)
+            (script
+              (writes "stdio")
+              (record "StdioScript"
+                (text "3\n4\n" : text)
+                (text "7\n" : text)
+                :
+                (nominal "StdioScript")))
+            (value (int 0 : (bound 0 255))))
+          (example "a bad line prints nothing" function
+            (inputs)
+            (script
+              (writes "stdio")
+              (record "StdioScript"
+                (text "3\nfour\n" : text)
+                (text "" : text)
+                :
+                (nominal "StdioScript")))
+            (value (int 2 : (bound 0 255)))))
+        (statements
+          (match
+            (call "sum_stdin" : (result int (nominal "SumError")))
+            (arms
+              (arm
+                (variant "Ok" (bind "total#83"))
+                (statements
+                  (expr
+                    (match
+                      (host-call stdio-write-stdout
+                        (concat
+                          (local "total#83" : int)
+                          (text "\n" : text)
+                          :
+                          text)
+                        :
+                        (result nothing (nominal "IoError")))
+                      (arms
+                        (arm
+                          (variant "Ok" (bind "ok#84"))
+                          (expr (local "ok#84" : nothing)))
+                        (arm
+                          (variant "Err" wild)
+                          (statements (return (int 1 : (bound 0 255))))))
+                      :
+                      nothing))
+                  (return (int 0 : (bound 0 255)))))
+              (arm
+                (variant "Err" (variant "BadNumber" (bind "line#85")))
+                (statements
+                  (expr
+                    (log
+                      (concat
+                        (text "not a number: " : text)
+                        (local "line#85" : text)
+                        :
+                        text)
+                      :
+                      nothing))
+                  (return (int 2 : (bound 0 255)))))
+              (arm
+                (variant "Err" (variant "InputFailed"))
+                (statements
+                  (expr (log (text "cannot read stdin" : text) : nothing))
+                  (return (int 1 : (bound 0 255))))))))))))

@@ -1,0 +1,30 @@
+fn show(line: Result<StdinLine, IoError>) -> Text
+  pure
+  example "a line"
+    line: Ok(NextLine("a"))
+    -> "<a>"
+  end
+
+  match line
+    Ok(NextLine(text)) -> return "<{text}>"
+    Ok(EndOfInput) -> return "end"
+    Err(NotUtf8(what)) -> return "not utf8: {what}"
+    Err(IoFailed(what)) -> return "failed: {what}"
+    Err(PathNotFound(_)) -> return "not found"
+    Err(AccessDenied(_)) -> return "denied"
+  end
+end fn show
+
+fn main() -> Int in 0 through 255
+  writes stdio
+
+  let a = show(stdio.read_line())
+  let b = show(stdio.read_line())
+  let rest = match stdio.read_all()
+    Ok(text) -> "[{text}]"
+    Err(_) -> "bad rest"
+  end
+  let c = show(stdio.read_line())
+  stdio.write_stdout("{a} {b} {rest} {c}") or return 3
+  return 0
+end fn main

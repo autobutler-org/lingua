@@ -221,7 +221,7 @@ fn run_help_documents_the_subcommand() {
     assert!(text.contains("--fuel N"), "{text}");
 }
 
-// Every e2e fixture the interpreter can reproduce matches the native binary's stderr and exit
+// Every e2e fixture the interpreter can reproduce matches the native binary's stdout, stderr, and exit
 // code byte for byte: exceptions (`assert`, `fail`) and faults (`L040`, `L076`, `L046`).
 #[test]
 fn run_matches_the_e2e_fixtures() {
@@ -248,14 +248,17 @@ fn run_matches_the_e2e_fixtures() {
         if SKIP.contains(&name) {
             continue;
         }
-        let output = lingua(&dir, &["run", case.to_str().unwrap()]);
-        let want = std::fs::read(case.with_extension("stderr")).unwrap_or_default();
-        if output.stderr != want {
-            problems.push(format!(
-                "{name}: stderr\nwant {:?}\ngot  {:?}",
-                String::from_utf8_lossy(&want),
-                stderr(&output)
-            ));
+        let stdin = std::fs::read(case.with_extension("stdin")).unwrap_or_default();
+        let output = piped(&dir, &["run", case.to_str().unwrap()], &stdin);
+        for (stream, got) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+            let want = std::fs::read(case.with_extension(stream)).unwrap_or_default();
+            if *got != want {
+                problems.push(format!(
+                    "{name}: {stream}\nwant {:?}\ngot  {:?}",
+                    String::from_utf8_lossy(&want),
+                    String::from_utf8_lossy(got)
+                ));
+            }
         }
         let exit = std::fs::read_to_string(case.with_extension("exit"))
             .map_or(0, |text| text.trim().parse().unwrap());
@@ -429,7 +432,8 @@ fn piped(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // A program that reads nothing may be gone already
+    let _ = child.stdin.take().unwrap().write_all(stdin);
     child.wait_with_output().unwrap()
 }
 
@@ -456,13 +460,6 @@ fn run_sum_filters_stdin_to_stdout() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{stdin:?}");
         assert_eq!(stderr(&output), log, "{stdin:?}");
     }
-    // The native backend has no `stdio` yet, and says so
-    let output = lingua(&dir, &["build", "sum.lf"]);
-    assert_eq!(output.status.code(), Some(1));
-    let text = stderr(&output);
-    assert!(text.contains("not supported"), "{text}");
-    assert!(text.contains("lingua run"), "{text}");
-    assert!(!text.contains("bug in lingua"), "{text}");
 }
 
 // Prints what each read returns: two lines, the rest, then a line

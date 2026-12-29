@@ -615,7 +615,8 @@ fn the_interpreter_matches_the_e2e_fixtures() {
     let mut problems = Vec::new();
     for case in &cases {
         let name = case.file_stem().unwrap().to_str().unwrap();
-        if NATIVE_ONLY.contains(&name) {
+        // `run_main` has an empty stdin; tests/run_cli.rs runs the cases that read one
+        if NATIVE_ONLY.contains(&name) || case.with_extension("stdin").exists() {
             continue;
         }
         let program = match link(std::slice::from_ref(case), &Options::default()) {

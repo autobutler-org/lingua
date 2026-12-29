@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use crate::ast::Span;
+
 use super::prog::{Loc, SymName};
 
 /// A virtual register; `v0 .. v(params-1)` are the parameters.
@@ -46,6 +48,9 @@ pub struct LirProgram {
     pub sites: Vec<Site>,
     /// The types of heap blocks, for `opt::rc`. `Release` only.
     pub shapes: Vec<Shape>,
+    /// The module index and span of the first `stdio` operation. `None` for a program that has
+    /// none, which links nothing of [`runtime::host`](super::runtime::host).
+    pub host: Option<(u32, Span)>,
 }
 
 /// What a heap block of one type points to.
