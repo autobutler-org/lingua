@@ -44,7 +44,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 - Nominal types, including unbounded `type CustomerId = Text`, so same-representation values do not interchange.
 - Expected failures as `Result<T, E>`. Unrecoverable bugs as `assert` / `fail`, with no `catch`. No null. No implicit truthiness.
 - An interpreter inside the compiler for comptime values, const initializers, generative types, macro splices, and examples. `lingua build` then emits the runtime residue as one executable, static by default where the OS allows it.
-- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. Exceptions use one span-and-message shape in the interpreter and in the native binary.
+- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. Exceptions use one span-and-message shape in the interpreter and in the native binary.
 - A formatter, a context packer, and `lingua expand` (`lingua fmt`, `lingua pack`, `lingua expand`) with the CLI in [API](#api--interface).
 
 ### Non-Goals (lingua1)
@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -639,7 +639,7 @@ For `%`, drop `0` from `B`, and let `m` and `M` be the least and the greatest ma
 | every value in `A` has magnitude below `m` | `A` |
 | otherwise | from `max(La, -(M - 1))` if `La < 0`, else `0`; through `min(Ua, M - 1)` if `Ua > 0`, else `0` |
 
-Only the two rules above that accept or reject, elimination to a bound and adoption, read `R(e)`. A rule that produces a type reads types: an unannotated `let` or `var`, the element type of a list literal, match-arm join, the type arguments of `join`, and the index of a list literal. So `var x = 1 + 1` has type `Int at least 0`, and `set x += 1` checks.
+Only the rules that accept or reject read `R(e)`: elimination to a bound and adoption above, and [dead branches](#dead-branches). A rule that produces a type reads types: an unannotated `let` or `var`, the element type of a list literal, match-arm join, the type arguments of `join`, and the index of a list literal. So `var x = 1 + 1` has type `Int at least 0`, and `set x += 1` checks.
 
 There is no narrowing by control flow: after `if n >= 1`, `n` keeps its range. No relation between names is known: `x - x` is not known to be `0`.
 
@@ -785,6 +785,60 @@ The normative shape `for index in 0 until n` therefore gives `index` the type `I
 **Definite assignment.** On entry to the body, `name` is marked "not yet assigned on this path." `set name = ...` marks the path assigned. `return`, `or return`, `fail`, and `or fail` mark the path as exiting the function. `assert` does not: the condition may be true and the path continues. `if` requires every fall-through path to be assigned; an `if` without `else` that assigns only inside the `if` leaves the fall-through path unassigned. At `end`, every path that reaches `end` must be assigned. Otherwise `L030`, pointing at the `while` and naming the variable. Nested loops have independent marks. The assignment must be of that variable, not merely a call that might assign it.
 
 `for` has no assignment requirement. A `while` that assigns `next = next` typechecks and is stopped by fuel if it never leaves the variant.
+
+#### Dead branches
+
+A comparison of integers is **decided** when the [exact ranges](#exact-ranges) `[La, Ua]` and `[Lb, Ub]` of its operands give it one answer:
+
+| Condition | Always true | Always false |
+|---|---|---|
+| `a < b` | `Ua < Lb` | `La >= Ub` |
+| `a <= b` | `Ua <= Lb` | `La > Ub` |
+| `a == b` | both are the same singleton | the ranges are disjoint |
+| `a > b`, `a >= b` | as `b < a`, `b <= a` | as `b < a`, `b <= a` |
+| `a != b` | `a == b` is always false | `a == b` is always true |
+
+`L082` is reported, at the condition, when a decided `if` leaves written statements that cannot run:
+
+- the condition is always false (the `then` block is dead);
+- the condition is always true and there is an `else`;
+- the condition is always true, the `then` block diverges, and statements follow the `if` in its block.
+
+It is also reported at the range of a `for i in low until high` whose body never runs, because the upper end of `R(high)` is not above the lower end of `R(low)`.
+
+It is not reported:
+
+- when the condition or range mentions at least one `const` and no runtime name. That is configuration, such as `if debug_level > 1`. A call of a user function or of a resource operation, outside `comptime`, counts as a runtime name;
+- inside a macro's splice, where the same quoted `if` serves calls with different ranges, or when the whole condition is a splice;
+- for `assert`, which has no branch;
+- for `Bool` values. Only integer comparisons are decided.
+
+An always-true `if` with no `else` and nothing dead after it is redundant, not dead, and is legal. The dead block is still checked, so its other errors are reported too. [Return paths](#return-paths) do not read ranges: a function whose last statement is an always-true `if` that returns is still `L012`.
+
+```lingua
+fn discount(percent: Int in 1 through 100) -> Int in 0 through 99
+  pure
+  example "ten off"
+    percent: 10
+    -> 90
+  end
+
+  if percent > 100
+    return 0
+  end
+  return 100 - percent
+end fn discount
+```
+
+```text
+L082: `percent > 100` is always false, so this block never runs
+  --> discount.lf:8:6
+   |
+ 8 |   if percent > 100
+   |      ^^^^^^^^^^^^^
+   |
+   = help: `percent` is 1 through 100; remove the block, or widen the type if the check is needed
+```
 
 #### Return paths
 
@@ -1760,7 +1814,7 @@ L031: match on Discount is missing a variant
 - Code: `L` and three digits. Stable. Reusing a code for a different meaning is a breaking change. New codes in a later lingua1 patch are not breaking if old codes keep their meaning.
 - Summary: one line, no period required, no newline.
 - Span: `path:line:column`, 1-based, column counted in Unicode scalars. The path is relative to the source root (`money.lf`), whatever path was passed on the command line. The caret covers the span on its first line only. Multi-line spans do not draw a multi-line box in lingua1.
-- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, and `L081`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
+- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
 - Sort: file path, span start, code. Cap 100 diagnostics per file; the 100th is `L047` meaning "diagnostic limit."
 - Syntax errors: report `L001`, skip tokens until after the next `end fn`, `end type`, or `end resource`, and resume at the next top-level declaration. Cap still applies. Cascades are possible and are not suppressed.
 - Semantic errors: continue, so one function can report several.
@@ -1836,6 +1890,7 @@ L031: match on Discount is missing a variant
 | `L079` | A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible |
 | `L080` | A host adapter returned a value that is not of the operation's return type: a bad tag, a value out of range, a null pointer, a negative length, or text that is not UTF-8. Fault header, not an exception, exit 1. Native only. The span is the call |
 | `L081` | A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol |
+| `L082` | Statements that can never run, because integer ranges decide an `if` condition or empty a `for` range ([Dead branches](#dead-branches)). The span is the condition or the range. `help:` is the range that decided it |
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
@@ -2618,7 +2673,7 @@ lingua header [--source-root PATH] FILE
 
 `lsp` serves one editor over stdin and stdout with the Language Server Protocol 3.17 (`Content-Length` frames, JSON-RPC 2.0, full document sync, UTF-16 positions). Server logs go to stderr. It checks the open `.lf` files of each source root with their import closures, as `check` does, but reads every open buffer in place of its file, so diagnostics and example failures follow unsaved text. It publishes diagnostics for every file in the closure and answers `textDocument/hover`, `textDocument/definition`, `textDocument/codeAction` (the `edits` of `--format json`), and `textDocument/formatting`. Its cache policy differs from `check`: a declaration absent from `provided/` is evaluated only when its effect is `pure`, one with a provider effect is `L071`, and nothing is written. `--live` uses the default policy instead, so an effect may run on each edit and `provided/` is written. `--stdio` is accepted and changes nothing. Exit is 0 for `exit` after `shutdown`, and 1 for `exit` or a closed stdin without it.
 
-`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call, and so does each splice inside it. When a splice names a declaration of the macro's module that the printed module does not import, `expand` adds the import. If the printed module already uses that spelling for something else, or the name cannot be imported, the call prints as written. A fresh binder prints as its name and a number, such as `t_2`, with more `_` when that spelling is taken. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type`, `TypeExpr`, or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a user resource operation (`open_orders`) with no adapter is `L072` and produces no binary. `build` does not re-run examples as native code.
+`expand` runs the same fixed point as `check`, including that cache policy, and does not require examples to succeed. It then prints each requested module after the fixed point to stdout as Lingua source, a blank line between modules: the runtime residue `build` compiles. Each generative type and each package `comptime` block stands as the types it expanded to, in the cache's text. Each macro splice stands in place of its call, and so does each splice inside it. When a splice names a declaration of the macro's module that the printed module does not import, `expand` adds the import. If the printed module already uses that spelling for something else, or the name cannot be imported, the call prints as written. A fresh binder prints as its name and a number, such as `t_2`, with more `_` when that spelling is taken. Each comptime root that folded is its value as a literal: a `const` initializer, a `comptime` expression outside an example, and a bound beyond literal arithmetic; an untyped `const` gets the folded value's type, so `const parsed = int_in("42", 1 through 100)` prints as `const parsed: Result<Int in 1 through 100, BoundsError> = Ok(42)`. A record prints with named fields. A `Type`, `TypeExpr`, or `Expr` value has no literal and prints as written. Everything else is kept as written, including functions that comptime code called, macros, and examples. The output parses again, checks, and expands to itself, with one exception: a spliced `if` or `for`, or a folded `comptime` operand, is ordinary source there, so ranges that decide it are `L082`. `build` runs `check` and emits a binary only when `check` exits 0. The Lingua runtime is linked in, and the result never needs a shared Lingua library. On Linux the default is a static executable with no dynamic linker. `--dynamic` makes a Linux binary that loads `libc.so.6` through the system dynamic linker and calls it instead of making raw system calls. darwin binaries always load `libSystem`, so `--dynamic` there changes nothing. The output path of the default job is `./lingua-out`. Omitting `--profile` is `--profile debug`, and that job writes `./lingua-out`. `--profile release` writes `./lingua-out-release`. Passing both submits both jobs; the two images match until a later change makes release differ. `check` does not read the profile. In a source root with `build.lf`, `lingua build` with no path or with the root runs the [compile program](#compile-program), which chooses the jobs. Another path or `--profile` beside it is exit 2. `lingua build FILE.lf` builds that file alone, as without `build.lf`. `lingua build --serve` listens on a unix socket at `{source root}/.lingua/runner.sock` until `lingua build --stop`. A later `lingua build` in that source root submits its jobs to the runner when one is listening, and otherwise runs them in this process. A failed job does not stop the runner. `--stop` removes the socket. A runner that exits without `--stop` leaves the file; the next `--serve` replaces it. Static versus dynamic is a flag, not syntax. A runtime residue that calls a user resource operation (`open_orders`) with no adapter is `L072` and produces no binary. `build` does not re-run examples as native code.
 
 `build --adapter MODULE.RESOURCE=PATH` names the shared library that implements a user resource. It may be repeated, once per resource, and applies to every job of a compile program. A job links an adapter only when its link set calls that resource.
 
@@ -3057,7 +3112,7 @@ Lingua is a compiler, not a service. Observability means diagnostics a model and
 - Example failure output includes the label and both rendered values (`expected 1000 got 500`). Rendering is defined with `L043`.
 - A check that performs no provider effect is deterministic: the same sources and the same source root produce the same diagnostics in the same order (file path, span start, code). A check, expand, or pack that runs `reads net` or `reads catalog` depends on the remote result. `--offline` against a fixed `provided/` cache is the deterministic run.
 - Exception and fault reports use the two shapes in [Value errors and exceptions](#value-errors-and-exceptions). `L057` and `L058` carry the same message and the span of the `assert` or `fail`. `L040` stays a fault header, not an exception header.
-- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L081`. An unknown code is exit 2.
+- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L082`. An unknown code is exit 2.
 
 A checker bug that accepts an ill-typed program is a defect in a `lingua1` implementation, not a language change. A checker bug that rejects a program this document marks legal is the same kind of defect.
 

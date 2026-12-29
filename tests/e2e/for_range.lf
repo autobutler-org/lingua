@@ -4,7 +4,8 @@ fn main() -> Nothing
   for i in 0 until 3
     log("i={i}")
   end
-  for j in 5 until 5
+  const five = 5
+  for j in five until 5
     log("never {j}")
   end
   let lo: Int = -2

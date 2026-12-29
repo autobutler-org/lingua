@@ -5,7 +5,8 @@
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::query::Refers;
 use super::types::{self, comptime_only, contains};
-use crate::ast::print::op_text;
+use crate::ast::print::{self, op_text};
+use crate::ast::quote::{self, VisitMut};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
     Pattern, Span, Stmt, TextPart, TypeExpr,
@@ -17,6 +18,7 @@ use crate::tir::{
 };
 
 /// The enclosing function, and the local scopes from outermost to innermost.
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct FnCx {
     pub m: usize,
     pub effect: Effect,
@@ -30,6 +32,8 @@ pub(super) struct FnCx {
     /// The body of a function that returns a comptime-only type, whose parameters are the
     /// call's comptime values. Not an inner `const` there, which folds at check time.
     pub macro_body: bool,
+    /// Inside a macro's spliced statement, which serves calls with different ranges: no `L082`.
+    pub spliced: bool,
 }
 
 impl FnCx {
@@ -43,6 +47,7 @@ impl FnCx {
             example: false,
             comptime: true,
             macro_body: false,
+            spliced: false,
         }
     }
 
@@ -56,6 +61,7 @@ impl FnCx {
             example: self.example,
             comptime: true,
             macro_body: false,
+            spliced: self.spliced,
         }
     }
 }
@@ -202,6 +208,9 @@ fn reaches_end(stmts: &[Stmt], var: &str, assigned: bool) -> Option<bool> {
     Some(assigned)
 }
 
+/// What a decided `if` never runs, and what to remove.
+type Dead = (&'static str, &'static str);
+
 /// Arguments in parameter order, by the positional-call rule.
 pub(super) struct Matched<'e> {
     pub args: Vec<Option<&'e Expr>>,
@@ -346,6 +355,7 @@ impl Checker<'_> {
             example: false,
             comptime: comptime_body,
             macro_body: comptime_body,
+            spliced: false,
         };
         let body = match body {
             FnBody::Primitive => TirBody::Primitive,
@@ -387,6 +397,7 @@ impl Checker<'_> {
             example: true,
             comptime: false,
             macro_body: false,
+            spliced: false,
         };
         let resource = match &sig.effect {
             Effect::Reads(r) | Effect::Writes(r) => Some(r.clone()),
@@ -509,7 +520,7 @@ impl Checker<'_> {
         let mut out = Vec::new();
         let mut dead = false;
         let mut reported = false;
-        for stmt in stmts {
+        for (i, stmt) in stmts.iter().enumerate() {
             if dead && !reported {
                 self.report(
                     cx.m,
@@ -519,7 +530,7 @@ impl Checker<'_> {
                 );
                 reported = true;
             }
-            let (lowered, diverges) = self.stmt(cx, stmt);
+            let (lowered, diverges) = self.stmt(cx, stmt, i + 1 < stmts.len());
             out.extend(lowered);
             dead |= diverges;
         }
@@ -562,8 +573,121 @@ impl Checker<'_> {
         }
     }
 
+    // `L082` if the exact ranges decide `cond` and leave written statements that cannot run
+    fn dead_branch(&mut self, cx: &FnCx, cond: &Expr, tir: &TirExpr, dead: [Option<Dead>; 2]) {
+        // Only a comparison written here: a spliced one serves calls with different ranges
+        let (Expr::Binary(span, _, left, right), TirKind::Cmp(op, a, b)) = (cond, &tir.kind) else {
+            return;
+        };
+        let (Some(ra), Some(rb)) = (self.exact_range(a), self.exact_range(b)) else {
+            return;
+        };
+        let Some(always) = types::decided(*op, ra, rb) else {
+            return;
+        };
+        let Some((dead, remove)) = dead[usize::from(always)] else {
+            return;
+        };
+        let shown = print::expr(cond);
+        let summary = format!("`{shown}` is always {always}, so {dead}");
+        self.never_runs(
+            cx,
+            *span,
+            summary,
+            [(left, ra), (right, rb)],
+            [remove, "the check"],
+        );
+    }
+
+    // Reports `L082` with the range of each operand, unless constants alone decided it
+    fn never_runs(
+        &mut self,
+        cx: &FnCx,
+        span: Span,
+        summary: String,
+        operands: [(&Expr, Range); 2],
+        [remove, needed]: [&str; 2],
+    ) {
+        if cx.spliced || self.configuration(cx, operands.map(|(e, _)| e)) {
+            return;
+        }
+        let ranges: Vec<String> = operands
+            .iter()
+            .filter(|(e, _)| literal_int(e).is_none())
+            .map(|(e, r)| format!("`{}` is {}", print::expr(e), types::range_text(*r)))
+            .collect();
+        let help = if ranges.is_empty() {
+            format!("remove {remove}")
+        } else {
+            let ranges = ranges.join(" and ");
+            format!("{ranges}; remove {remove}, or widen the type if {needed} is needed")
+        };
+        self.report_help(cx.m, "L082", span, summary, help);
+    }
+
+    // Whether `exprs` mention a `const` and nothing known only at run time
+    fn configuration(&self, cx: &FnCx, exprs: [&Expr; 2]) -> bool {
+        struct Names<'c, 'a> {
+            checker: &'c Checker<'a>,
+            cx: &'c FnCx,
+            comptime: bool,
+            constant: bool,
+            runtime: bool,
+        }
+        impl VisitMut for Names<'_, '_> {
+            fn expr(&mut self, e: &mut Expr) -> bool {
+                match e {
+                    Expr::Comptime(_, inner) => {
+                        let outer = std::mem::replace(&mut self.comptime, true);
+                        quote::expr_mut(self, inner);
+                        self.comptime = outer;
+                        true
+                    }
+                    Expr::ClockNow(_) => {
+                        self.runtime = true;
+                        false
+                    }
+                    _ => false,
+                }
+            }
+
+            fn name(&mut self, name: &mut String, _: Span) {
+                match self.checker.resolve_name(self.cx, name) {
+                    Some(Binding::Const(_)) => self.constant = true,
+                    Some(Binding::Local(id)) if self.checker.consts.contains_key(&id) => {
+                        self.constant = true;
+                    }
+                    Some(Binding::Local(_)) => self.runtime = true,
+                    // A call, which folds only under `comptime`
+                    Some(Binding::Function(_) | Binding::Resource(_)) => {
+                        self.runtime |= !self.comptime;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut names = Names {
+            checker: self,
+            cx,
+            comptime: false,
+            constant: false,
+            runtime: false,
+        };
+        for e in exprs {
+            quote::expr_mut(&mut names, &mut e.clone());
+        }
+        names.constant && !names.runtime
+    }
+
+    /// Checks one statement; `follows` is whether another comes after it in its block. The
+    /// flag returned is whether it diverges.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn stmt(&mut self, cx: &mut FnCx, stmt: &Stmt) -> (Option<TirStmt>, bool) {
+    pub(super) fn stmt(
+        &mut self,
+        cx: &mut FnCx,
+        stmt: &Stmt,
+        follows: bool,
+    ) -> (Option<TirStmt>, bool) {
         let m = cx.m;
         match stmt {
             Stmt::Let {
@@ -709,13 +833,26 @@ impl Checker<'_> {
                 otherwise,
             } => {
                 let c = self.bool_cond(cx, cond, "L027", "`if`");
-                let (then, a) = self.block(cx, then);
-                let (otherwise, b) = match otherwise {
+                let (then_tir, a) = self.block(cx, then);
+                let (else_tir, b) = match otherwise {
                     Some(stmts) => self.block(cx, stmts),
                     None => (Vec::new(), false),
                 };
+                if let Some(c) = &c {
+                    let if_false =
+                        (!then.is_empty()).then_some(("this block never runs", "the block"));
+                    let if_true = if otherwise.as_ref().is_some_and(|o| !o.is_empty()) {
+                        Some(("its `else` never runs", "the `else`"))
+                    } else {
+                        (a && follows).then_some((
+                            "the statements after this `if` never run",
+                            "those statements",
+                        ))
+                    };
+                    self.dead_branch(cx, cond, c, [if_false, if_true]);
+                }
                 let span = word_at(*span, "if".len());
-                (c.map(|c| TirStmt::If(c, then, otherwise, span)), a && b)
+                (c.map(|c| TirStmt::If(c, then_tir, else_tir, span)), a && b)
             }
             Stmt::ForList {
                 span,
@@ -794,6 +931,17 @@ impl Checker<'_> {
                 let id = self.bind_local(cx, name, name_span, ty, false);
                 if let [Some(low), Some(high)] = ranges {
                     self.symbols[id as usize].range = types::binder(low, high);
+                }
+                if let ([Some(l), Some(h)], false) = (ranges, body.is_empty())
+                    && types::binder(l, h).is_none()
+                {
+                    let shown = format!("{} until {}", print::expr(low), print::expr(high));
+                    let summary = format!("`{shown}` is always empty, so this block never runs");
+                    let range = Span {
+                        start: low.span().start,
+                        end: high.span().end,
+                    };
+                    self.never_runs(cx, range, summary, [(low, l), (high, h)], ["the loop"; 2]);
                 }
                 let (body, _) = self.block(cx, body);
                 cx.scopes.pop();

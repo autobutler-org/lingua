@@ -240,7 +240,9 @@ impl Checker<'_> {
         let site = e.span();
         self.splice(cx, e, id, call, |c, cx, body| match body {
             QuoteBody::QuotedStmt(s) => {
-                let (out, diverges) = c.stmt(cx, &s);
+                let outer = std::mem::replace(&mut cx.spliced, true);
+                let (out, diverges) = c.stmt(cx, &s, false);
+                cx.spliced = outer;
                 // An exception report points at the whole call site
                 let out = out.map(|stmt| match stmt {
                     TirStmt::Assert { cond, message, .. } => TirStmt::Assert {

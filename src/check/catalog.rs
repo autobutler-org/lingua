@@ -195,6 +195,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L079",
         "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
     ),
+    (
+        "L082",
+        "Statements that can never run, because integer ranges decide an `if` condition or empty a `for` range. The span is the condition or the range. Not reported when the condition or range is made only of constants and at least one is a `const`, or inside a macro's splice. Help is the range that decided it",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.

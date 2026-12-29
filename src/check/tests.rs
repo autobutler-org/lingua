@@ -2678,10 +2678,10 @@ fn a_for_binder_carries_its_exact_range() {
         binder(bounded, "for i in -n until 3"),
         "(let \"x\" (range -50 2) (local \"i\" : int (range -50 2)))"
     );
-    // A body that never runs keeps the type's range
+    // A body that never runs, legal only for constants, keeps the type's range
     assert_eq!(
-        binder(bounded, "for i in 50 until n"),
-        "(let \"x\" (local \"i\" : (bound 50 int-max)))"
+        binder(bounded, "const top = 3\n  for i in 5 until top"),
+        "(let \"x\" (local \"i\" : (bound 5 int-max)))"
     );
 }
 
@@ -2824,4 +2824,161 @@ fn l023_prints_a_range_narrower_than_the_type() {
             "{text}"
         );
     }
+}
+
+// ---- `L082`: statements that never run
+
+#[test]
+fn l082_follows_each_row_of_the_decided_condition_table() {
+    // `b` is 1 through 10, `d` is -4 through 4, and `five` is 5. An always-false condition, an
+    // always-true one, and neighbors that depend on the values
+    for (never, always, open) in [
+        ("b < 1", "b < 11", ["b < 2", "b < 10"]),
+        ("b <= 0", "b <= 10", ["b <= 1", "b <= 9"]),
+        ("b > 10", "b > 0", ["b > 9", "b > 1"]),
+        ("b >= 11", "b >= 1", ["b >= 10", "b >= 2"]),
+        ("d == 5", "five == 5", ["d == 4", "b == five"]),
+        ("five != 5", "d != 5", ["d != 4", "b != five"]),
+        // A literal on the left, two names, and arithmetic
+        ("10 < b", "0 < b", ["9 < b", "1 < b"]),
+        ("d >= five", "d < five", ["d >= n", "d < b"]),
+        ("a + b == 21", "a + b >= 2", ["a + b == 20", "a + b > 2"]),
+    ] {
+        let ifs = |cond: &str| {
+            let then = format!("  let five = 5\n  if {cond}\n    log(\"then\")\n");
+            [
+                ranged(&format!("{then}  end")),
+                ranged(&format!("{then}  else\n    log(\"else\")\n  end")),
+            ]
+        };
+        for source in ifs(never) {
+            rejects(&source, "L082");
+        }
+        // Without an `else`, an `if` that always runs is redundant, not dead
+        let [alone, with_else] = ifs(always);
+        accepts(&alone);
+        rejects(&with_else, "L082");
+        for source in open.into_iter().flat_map(ifs) {
+            accepts(&source);
+        }
+    }
+}
+
+#[test]
+fn l082_reports_each_kind_of_dead_statement() {
+    for (body, want) in [
+        (
+            "  if b > 10\n    return 1\n  end",
+            "L082: `b > 10` is always false, so this block never runs\n  --> m.lf:27:6\n   |\n27 |   if b > 10\n   |      ^^^^^^\n   |\n   = help: `b` is 1 through 10; remove the block, or widen the type if the check is needed\n",
+        ),
+        (
+            "  if c >= 0\n    log(\"then\")\n  else\n    log(\"else\")\n  end",
+            "L082: `c >= 0` is always true, so its `else` never runs\n  --> m.lf:27:6\n   |\n27 |   if c >= 0\n   |      ^^^^^^\n   |\n   = help: `c` is at least 0; remove the `else`, or widen the type if the check is needed\n",
+        ),
+        (
+            "  if a + 10 > b\n    fail \"always\"\n  end",
+            "L082: `a + 10 > b` is always true, so the statements after this `if` never run\n  --> m.lf:27:6\n   |\n27 |   if a + 10 > b\n   |      ^^^^^^^^^^\n   |\n   = help: `a + 10` is 11 through 20 and `b` is 1 through 10; remove those statements, or widen the type if the check is needed\n",
+        ),
+        (
+            "  for i in a until d - 3\n    log(\"{i}\")\n  end",
+            "L082: `a until d - 3` is always empty, so this block never runs\n  --> m.lf:27:12\n   |\n27 |   for i in a until d - 3\n   |            ^^^^^^^^^^^^^\n   |\n   = help: `a` is 1 through 10 and `d - 3` is -7 through 1; remove the loop, or widen the type if the loop is needed\n",
+        ),
+        (
+            "  if 1 > 2\n    log(\"never\")\n  end",
+            "L082: `1 > 2` is always false, so this block never runs\n  --> m.lf:27:6\n   |\n27 |   if 1 > 2\n   |      ^^^^^\n   |\n   = help: remove the block\n",
+        ),
+    ] {
+        let root = package(&[("m.lf", &ranged(body))]);
+        let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+        let text: String = d.iter().map(ToString::to_string).collect();
+        assert_eq!(text, want, "{body}");
+    }
+}
+
+#[test]
+fn l082_needs_statements_that_are_dead() {
+    for body in [
+        // Nothing follows the `if` in its block, and the path around the block is live
+        "  if n > 1\n    if b > 0\n      return 1\n    end\n  end",
+        "  for i in 0 until n\n    if i >= 0\n      return 0\n    end\n  end",
+        // The `if` always runs and falls through
+        "  if b > 0\n    if n > 1\n      return 1\n    end\n  end",
+        // Nothing is written in the block
+        "  if b > 10\n  end",
+        "  for i in 5 until 5\n  end",
+        // One value is left
+        "  for i in 9 until a\n    log(\"{i}\")\n  end",
+    ] {
+        accepts(&ranged(body));
+    }
+    // A dead block is still checked, and is dead at any depth
+    let nested = "  for i in 0 until n\n    if b > 10\n      let x: Int = \"text\"\n    end\n  end";
+    assert_eq!(codes(&ranged(nested)), ["L082", "L020"]);
+}
+
+#[test]
+fn l082_exempts_constants_macros_asserts_and_bools() {
+    let twice = "fn cap(n: Int) -> Int\n  pure\n  example \"one\"\n    n: 1\n    -> 1\n  end\n\n  return n\nend fn cap\n\n";
+    let body = |body: &str| format!("{twice}{}", ranged(body));
+    for exempt in [
+        // At least one `const` and no runtime name
+        "  if limit > 60\n    log(\"big\")\n  end",
+        "  if limit * 2 == max(a: limit, b: 3)\n    log(\"same\")\n  end",
+        "  const level = 0\n  if level > 1\n    log(\"debug\")\n  end",
+        "  if limit > 1\n    log(\"on\")\n  else\n    log(\"off\")\n  end",
+        "  if limit > 1\n    return 0\n  end",
+        "  if comptime cap(limit) > 60\n    log(\"big\")\n  end",
+        "  for i in limit until 50\n    log(\"{i}\")\n  end",
+        // `assert` has no branch, and a `Bool` has no range
+        "  if n > 1\n    assert b > 0, \"positive\"\n    assert b > 10, \"big\"\n  end",
+        "  let on = b > 10\n  if on\n    log(\"on\")\n  end",
+        "  if (b > 10) == true\n    log(\"on\")\n  end",
+        // An annotation and a `var` reset the range, and an `if` narrows nothing
+        "  let x: Int = a\n  if x > 10\n    log(\"big\")\n  end",
+        "  var x = 1\n  if x > 10\n    log(\"big\")\n  end",
+    ] {
+        accepts(&body(exempt));
+    }
+    for reported in [
+        // A runtime name beside the `const`, or no `const` at all
+        "  if b > limit\n    log(\"big\")\n  end",
+        "  for i in limit until a\n    log(\"{i}\")\n  end",
+        "  for i in 5 until 5\n    log(\"{i}\")\n  end",
+        // A call is not a constant
+        "  if cap(1) - cap(1) > 9223372036854775807 - limit + limit\n    log(\"big\")\n  end",
+        "  if comptime cap(3) > 60\n    log(\"big\")\n  end",
+    ] {
+        rejects(&body(reported), "L082");
+    }
+
+    // The same quoted `if` serves calls with different ranges, whatever is nested in it
+    let check_low = "fn check_low(value: Expr) -> Expr\n  pure\n  example \"low\"\n    value: quote(1)\n    -> quote(\n      if 1 > 10\n        for i in 1 until 1\n          log(\"{i}\")\n        end\n      end\n    )\n  end\n\n  return quote(\n    if unquote(value) > 10\n      for i in 1 until 1\n        log(\"{i}\")\n      end\n    end\n  )\nend fn check_low\n\n";
+    let is_low = "fn is_low(value: Expr) -> Expr\n  pure\n  example \"low\"\n    value: quote(1)\n    -> quote(1 < 11)\n  end\n\n  return quote(unquote(value) < 11)\nend fn is_low\n\n";
+    accepts(&format!(
+        "{check_low}{is_low}{}",
+        ranged(
+            "  comptime check_low(b)\n  if comptime is_low(b)\n    log(\"low\")\n  else\n    log(\"high\")\n  end"
+        )
+    ));
+    // The caller's own statements after a splice are not in it
+    rejects(
+        &format!(
+            "{check_low}{}",
+            ranged("  comptime check_low(b)\n  if b > 10\n    log(\"high\")\n  end")
+        ),
+        "L082",
+    );
+}
+
+#[test]
+fn l082_in_a_comptime_body_counts_the_statements_after_each_one() {
+    let check = |cond: &str| {
+        format!(
+            "example \"small\"\n  if {cond}\n    fail \"stop\"\n  end\n  assert true, \"after\"\n  -> true\nend\n\n{}",
+            main("")
+        )
+    };
+    let limit = |cond| format!("const limit = 0\n\n{}", check(cond));
+    accepts(&limit("limit > 1"));
+    rejects(&check("1 > 2"), "L082");
 }
