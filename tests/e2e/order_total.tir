@@ -33,39 +33,39 @@
             (value (int 2 : (nominal "Cents")))))
         primitive)
       (fn "next_pow2"
-        (params (param "n#70" (bound 1 int-max)))
+        (params (param "n#78" (bound 1 int-max)))
         (bound 1 int-max)
         pure
         (examples
           (example "one stays one" function
-            (inputs (input "n#70" (int 1 : (bound 1 int-max))))
+            (inputs (input "n#78" (int 1 : (bound 1 int-max))))
             (value (int 1 : (bound 1 int-max))))
           (example "three rounds to four" function
-            (inputs (input "n#70" (int 3 : (bound 1 int-max))))
+            (inputs (input "n#78" (int 3 : (bound 1 int-max))))
             (value (int 4 : (bound 1 int-max))))
           (example "four stays four" function
-            (inputs (input "n#70" (int 4 : (bound 1 int-max))))
+            (inputs (input "n#78" (int 4 : (bound 1 int-max))))
             (value (int 4 : (bound 1 int-max))))
           (example "one hundred rounds to one twenty eight" function
-            (inputs (input "n#70" (int 100 : (bound 1 int-max))))
+            (inputs (input "n#78" (int 100 : (bound 1 int-max))))
             (value (int 128 : (bound 1 int-max)))))
         (statements
           (let "state" (variant "Go" (int 1 : int) : (nominal "PowStep")))
-          (while-is "state" "Go" "p#72"
+          (while-is "state" "Go" "p#80"
             (statements
               (if
                 (cmp ge
-                  (local "p#72" : int)
-                  (local "n#70" : (bound 1 int-max))
+                  (local "p#80" : int)
+                  (local "n#78" : (bound 1 int-max))
                   :
                   bool)
                 (then
                   (set "state"
-                    (variant "Stop" (local "p#72" : int) : (nominal "PowStep"))))
+                    (variant "Stop" (local "p#80" : int) : (nominal "PowStep"))))
                 (else
                   (set "state"
                     (variant "Go"
-                      (add (local "p#72" : int) (local "p#72" : int) : int)
+                      (add (local "p#80" : int) (local "p#80" : int) : int)
                       :
                       (nominal "PowStep")))))))
           (return
@@ -73,11 +73,11 @@
               (local "state" : (nominal "PowStep"))
               (arms
                 (arm
-                  (variant "Stop" (bind "p#73"))
+                  (variant "Stop" (bind "p#81"))
                   (expr
                     (call "max"
                       (int 1 : int)
-                      (local "p#73" : int)
+                      (local "p#81" : int)
                       :
                       (bound 1 int-max))))
                 (arm (variant "Go" wild) (expr (int 1 : (bound 1 int-max)))))
@@ -109,13 +109,13 @@
             bool))))
     (functions
       (fn "line_subtotal"
-        (params (param "line#86" (nominal "Line")))
+        (params (param "line#94" (nominal "Line")))
         (nominal "Cents")
         pure
         (examples
           (example "two cups" function
             (inputs
-              (input "line#86"
+              (input "line#94"
                 (record "Line"
                   (text "cup" : text)
                   (int 500 : (nominal "Cents"))
@@ -127,12 +127,12 @@
           (return
             (mul
               (field
-                (local "line#86" : (nominal "Line"))
+                (local "line#94" : (nominal "Line"))
                 "price"
                 :
                 (nominal "Cents"))
               (field
-                (local "line#86" : (nominal "Line"))
+                (local "line#94" : (nominal "Line"))
                 "quantity"
                 :
                 (bound 1 int-max))
@@ -140,20 +140,20 @@
               (nominal "Cents")))))
       (fn "order_total"
         (params
-          (param "lines#87" (list (nominal "Line")))
-          (param "discount#88" (nominal "Discount")))
+          (param "lines#95" (list (nominal "Line")))
+          (param "discount#96" (nominal "Discount")))
         (nominal "Cents")
         pure
         (examples
           (example "empty cart" function
             (inputs
-              (input "lines#87" (list : (list (nominal "Line"))))
-              (input "discount#88"
+              (input "lines#95" (list : (list (nominal "Line"))))
+              (input "discount#96"
                 (variant "NoDiscount" : (nominal "Discount"))))
             (value (int 0 : (nominal "Cents"))))
           (example "percent applies to the sum" function
             (inputs
-              (input "lines#87"
+              (input "lines#95"
                 (list
                   (record "Line"
                     (text "pen" : text)
@@ -169,7 +169,7 @@
                     (nominal "Line"))
                   :
                   (list (nominal "Line"))))
-              (input "discount#88"
+              (input "discount#96"
                 (variant "Percent"
                   (int 10 : (bound 1 100))
                   :
@@ -177,7 +177,7 @@
             (value (int 1080 : (nominal "Cents"))))
           (example "cents off cannot go negative" function
             (inputs
-              (input "lines#87"
+              (input "lines#95"
                 (list
                   (record "Line"
                     (text "pen" : text)
@@ -187,7 +187,7 @@
                     (nominal "Line"))
                   :
                   (list (nominal "Line"))))
-              (input "discount#88"
+              (input "discount#96"
                 (variant "CentsOff"
                   (int 500 : (nominal "Cents"))
                   :
@@ -195,35 +195,35 @@
             (value (int 0 : (nominal "Cents")))))
         (statements
           (let "sum" (int 0 : (nominal "Cents")))
-          (for-list "line#95"
-            (local "lines#87" : (list (nominal "Line")))
+          (for-list "line#103"
+            (local "lines#95" : (list (nominal "Line")))
             (statements
               (set "sum"
                 (add
                   (local "sum" : (nominal "Cents"))
                   (call "line_subtotal"
-                    (local "line#95" : (nominal "Line"))
+                    (local "line#103" : (nominal "Line"))
                     :
                     (nominal "Cents"))
                   :
                   (nominal "Cents")))))
           (let "off"
             (match
-              (local "discount#88" : (nominal "Discount"))
+              (local "discount#96" : (nominal "Discount"))
               (arms
                 (arm (variant "NoDiscount") (expr (int 0 : (nominal "Cents"))))
                 (arm
-                  (variant "Percent" (bind "p#96"))
+                  (variant "Percent" (bind "p#104"))
                   (expr
                     (call "percent"
-                      (local "p#96" : (bound 1 100))
+                      (local "p#104" : (bound 1 100))
                       (local "sum" : (nominal "Cents"))
                       (variant "half_up" : (nominal "Rounding"))
                       :
                       (nominal "Cents"))))
                 (arm
-                  (variant "CentsOff" (bind "c#97"))
-                  (expr (local "c#97" : (nominal "Cents")))))
+                  (variant "CentsOff" (bind "c#105"))
+                  (expr (local "c#105" : (nominal "Cents")))))
               :
               (nominal "Cents")))
           (return
@@ -293,20 +293,20 @@
                       :
                       (result (nominal "Discount") (nominal "ParseError"))))))
               (arm
-                (list (lit-text "percent") (bind "n#100"))
+                (list (lit-text "percent") (bind "n#108"))
                 (statements
-                  (let "p#102"
+                  (let "p#110"
                     (match
                       (int-in
-                        (local "n#100" : text)
+                        (local "n#108" : text)
                         1
                         100
                         :
                         (result (bound 1 100) (nominal "BoundsError")))
                       (arms
                         (arm
-                          (variant "Ok" (bind "ok#101"))
-                          (expr (local "ok#101" : (bound 1 100))))
+                          (variant "Ok" (bind "ok#109"))
+                          (expr (local "ok#109" : (bound 1 100))))
                         (arm
                           (variant "Err" wild)
                           (statements
@@ -322,25 +322,25 @@
                   (return
                     (variant "Ok"
                       (variant "Percent"
-                        (local "p#102" : (bound 1 100))
+                        (local "p#110" : (bound 1 100))
                         :
                         (nominal "Discount"))
                       :
                       (result (nominal "Discount") (nominal "ParseError"))))))
               (arm
-                (list (lit-text "off") (bind "n#103"))
+                (list (lit-text "off") (bind "n#111"))
                 (statements
-                  (let "c#105"
+                  (let "c#113"
                     (match
                       (int-at-least
-                        (local "n#103" : text)
+                        (local "n#111" : text)
                         0
                         :
                         (result (bound 0 int-max) (nominal "BoundsError")))
                       (arms
                         (arm
-                          (variant "Ok" (bind "ok#104"))
-                          (expr (local "ok#104" : (bound 0 int-max))))
+                          (variant "Ok" (bind "ok#112"))
+                          (expr (local "ok#112" : (bound 0 int-max))))
                         (arm
                           (variant "Err" wild)
                           (statements
@@ -356,7 +356,7 @@
                   (return
                     (variant "Ok"
                       (variant "CentsOff"
-                        (local "c#105" : (nominal "Cents"))
+                        (local "c#113" : (nominal "Cents"))
                         :
                         (nominal "Discount"))
                       :
@@ -375,14 +375,14 @@
     (functions
       (fn "apply_code"
         (params
-          (param "lines#92" (list (nominal "Line")))
-          (param "code#93" text))
+          (param "lines#100" (list (nominal "Line")))
+          (param "code#101" text))
         text
         pure
         (examples
           (example "no discount" function
             (inputs
-              (input "lines#92"
+              (input "lines#100"
                 (list
                   (record "Line"
                     (text "pen" : text)
@@ -392,26 +392,26 @@
                     (nominal "Line"))
                   :
                   (list (nominal "Line"))))
-              (input "code#93" (text "none" : text)))
+              (input "code#101" (text "none" : text)))
             (value (text "[none] -> 200" : text))))
         (statements
           (return
             (match
               (call "parse_discount"
-                (local "code#93" : text)
+                (local "code#101" : text)
                 :
                 (result (nominal "Discount") (nominal "ParseError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "discount#106"))
+                  (variant "Ok" (bind "discount#114"))
                   (expr
                     (concat
                       (text "[" : text)
-                      (local "code#93" : text)
+                      (local "code#101" : text)
                       (text "] -> " : text)
                       (call "order_total"
-                        (local "lines#92" : (list (nominal "Line")))
-                        (local "discount#106" : (nominal "Discount"))
+                        (local "lines#100" : (list (nominal "Line")))
+                        (local "discount#114" : (nominal "Discount"))
                         :
                         (nominal "Cents"))
                       :
@@ -421,7 +421,7 @@
                   (expr
                     (concat
                       (text "[" : text)
-                      (local "code#93" : text)
+                      (local "code#101" : text)
                       (text "] -> rejected" : text)
                       :
                       text))))
@@ -626,14 +626,14 @@
               (text "" : text)
               :
               (list text)))
-          (for-list "code#109"
+          (for-list "code#117"
             (local "codes" : (list text))
             (statements
               (expr
                 (log
                   (call "apply_code"
                     (local "cart" : (list (nominal "Line")))
-                    (local "code#109" : text)
+                    (local "code#117" : text)
                     :
                     text)
                   :

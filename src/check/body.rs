@@ -1333,7 +1333,7 @@ impl Checker<'_> {
                 let adoption = match e {
                     Expr::Binary(_, op, ..) if is_arithmetic(*op) => Some(false),
                     Expr::UnaryNeg(..) => Some(false),
-                    Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if n == "max" && self.lookup(cx.m, "max") == Some(Binding::PreludeFn(prelude::MAX))) => {
+                    Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if matches!(self.lookup(cx.m, n), Some(Binding::PreludeFn(prelude::MAX | prelude::MIN | prelude::ABS)))) => {
                         Some(false)
                     }
                     Expr::IntIn(..) | Expr::IntAtLeast(..) => Some(true),
@@ -1385,7 +1385,7 @@ impl Checker<'_> {
                 self.show(&s.ty),
                 self.show(t)
             );
-            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
+            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `min` / `abs` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
             return None;
         }
         self.mismatch(cx, span, t, &s.ty);
@@ -2327,28 +2327,44 @@ impl Checker<'_> {
         let text = || ("text".to_owned(), Type::Text);
         let any_list = Type::List(Box::new(Type::Nothing));
         match id {
-            prelude::TRIM | prelude::LOWER => {
-                let params = [text()];
+            prelude::TRIM
+            | prelude::LOWER
+            | prelude::SPLIT
+            | prelude::CONTAINS
+            | prelude::STARTS_WITH
+            | prelude::ENDS_WITH
+            | prelude::REPLACE
+            | prelude::CHARS
+            | prelude::BYTES => {
+                let list = |elem| Type::List(Box::new(elem));
+                // The other `Text` parameters, and the result
+                let (rest, ty): (&[&str], Type) = match id {
+                    prelude::SPLIT => (&["separator"], list(Type::Text)),
+                    prelude::CONTAINS => (&["part"], Type::Bool),
+                    prelude::STARTS_WITH => (&["prefix"], Type::Bool),
+                    prelude::ENDS_WITH => (&["suffix"], Type::Bool),
+                    prelude::REPLACE => (&["old", "new"], Type::Text),
+                    prelude::CHARS => (&[], list(Type::Text)),
+                    prelude::BYTES => (&[], list(Type::Bound { lo: 0, hi: 255 })),
+                    _ => (&[], Type::Text),
+                };
+                let params: Vec<(String, Type)> = std::iter::once(text())
+                    .chain(rest.iter().map(|n| ((*n).to_owned(), Type::Text)))
+                    .collect();
                 let matched = self.match_args(cx, span, name, &params, args)?;
-                let args = self.checked_args(cx, &matched, &params)?;
-                Some(tx(Type::Text, span, TirKind::Call(id, args)))
-            }
-            prelude::SPLIT => {
-                let params = [text(), ("separator".to_owned(), Type::Text)];
-                let matched = self.match_args(cx, span, name, &params, args)?;
-                if let Some(sep) = matched.args[1]
-                    && hole_free(sep).is_some_and(|s| s.is_empty())
+                let empty = match id {
+                    prelude::SPLIT => Some("`split` on an empty separator"),
+                    prelude::REPLACE => Some("`replace` of an empty `old`"),
+                    _ => None,
+                };
+                if let Some(summary) = empty
+                    && let Some(needle) = matched.args[1]
+                    && hole_free(needle).is_some_and(|s| s.is_empty())
                 {
-                    self.report(
-                        m,
-                        "L046",
-                        sep.span(),
-                        "`split` on an empty separator".into(),
-                    );
+                    self.report(m, "L046", needle.span(), summary.into());
                     return None;
                 }
                 let args = self.checked_args(cx, &matched, &params)?;
-                let ty = Type::List(Box::new(Type::Text));
                 Some(self.in_source_order(cx, &matched.order, args, |args| {
                     tx(ty, span, TirKind::Call(id, args))
                 }))
@@ -2376,16 +2392,43 @@ impl Checker<'_> {
                     TirKind::Call(id, vec![list]),
                 ))
             }
-            prelude::MAX => {
+            prelude::ABS => {
+                let params = [("n".to_owned(), Type::Int)];
+                let matched = self.match_args(cx, span, name, &params, args)?;
+                let args = self.checked_args(cx, &matched, &params)?;
+                let magnitude = types::magnitude(self.exact_range(&args[0])?);
+                let Some(range) = types::clip(magnitude, types::FULL) else {
+                    self.report(m, "L040", span, "arithmetic overflow".into());
+                    return None;
+                };
+                let ty = Type::Bound {
+                    lo: 0,
+                    hi: i64::MAX,
+                };
+                Some(TirExpr {
+                    range: Some(range),
+                    ..tx(ty, span, TirKind::Call(id, args))
+                })
+            }
+            prelude::MAX | prelude::MIN => {
+                let range = if id == prelude::MAX {
+                    types::max
+                } else {
+                    types::min
+                };
                 let params = [("a".to_owned(), Type::Int), ("b".to_owned(), Type::Int)];
                 let matched = self.match_args(cx, span, name, &params, args)?;
                 let args = self.checked_args(cx, &matched, &params)?;
                 let (a, b) = (self.expr_range(&args[0])?, self.expr_range(&args[1])?);
-                let ty = types::of_range(types::max(a, b));
+                let ty = match range(a, b) {
+                    // Source cannot spell a bound that starts at `INT_MIN`
+                    Range { lo: i64::MIN, .. } => Type::Int,
+                    bound => types::of_range(bound),
+                };
                 let (a, b) = (self.exact_range(&args[0])?, self.exact_range(&args[1])?);
                 Some(
                     self.in_source_order(cx, &matched.order, args, |args| TirExpr {
-                        range: Some(types::max(a, b)),
+                        range: Some(range(a, b)),
                         ..tx(ty, span, TirKind::Call(id, args))
                     }),
                 )

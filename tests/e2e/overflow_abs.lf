@@ -1,0 +1,8 @@
+fn main() -> Nothing
+  pure
+
+  let bottom: Int = -9223372036854775807 - 1
+  log("{abs(bottom + 1)}")
+  log("{abs(bottom)}")
+  return nothing
+end fn main

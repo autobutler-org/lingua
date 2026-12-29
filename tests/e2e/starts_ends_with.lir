@@ -1,0 +1,105 @@
+fn starts_ends_with.show params=1 vregs=3 stack=site.0
+b0:
+  branch v0, b1, b2
+b1:
+  v1 = addr str.0
+  ret v1
+b2:
+  jump b3
+b3:
+  v2 = addr str.1
+  ret v2
+
+fn starts_ends_with.main params=0 vregs=87 stack=site.1
+b0:
+  v0 = addr str.2
+  v1 = addr str.3
+  v2 = call rt.starts_with(v0, v1)
+  v3 = call starts_ends_with.show(v2)
+  v4 = call rt.log(v3)
+  v5 = addr str.2
+  v6 = addr str.4
+  v7 = call rt.starts_with(v5, v6)
+  v8 = call starts_ends_with.show(v7)
+  v9 = call rt.log(v8)
+  v10 = addr str.5
+  v11 = addr str.6
+  v12 = call rt.starts_with(v10, v11)
+  v13 = call starts_ends_with.show(v12)
+  v14 = call rt.log(v13)
+  v15 = addr str.5
+  v16 = addr str.7
+  v17 = call rt.starts_with(v15, v16)
+  v18 = call starts_ends_with.show(v17)
+  v19 = call rt.log(v18)
+  v20 = addr str.8
+  v21 = addr str.9
+  v22 = call rt.starts_with(v20, v21)
+  v23 = call starts_ends_with.show(v22)
+  v24 = call rt.log(v23)
+  v25 = addr str.9
+  v26 = addr str.9
+  v27 = call rt.starts_with(v25, v26)
+  v28 = call starts_ends_with.show(v27)
+  v29 = call rt.log(v28)
+  v30 = addr str.9
+  v31 = addr str.10
+  v32 = call rt.starts_with(v30, v31)
+  v33 = call starts_ends_with.show(v32)
+  v34 = call rt.log(v33)
+  v35 = addr str.10
+  v36 = addr str.10
+  v37 = call rt.starts_with(v35, v36)
+  v38 = call starts_ends_with.show(v37)
+  v39 = call rt.log(v38)
+  v40 = addr str.2
+  v41 = addr str.11
+  v42 = call rt.ends_with(v40, v41)
+  v43 = call starts_ends_with.show(v42)
+  v44 = call rt.log(v43)
+  v45 = addr str.2
+  v46 = addr str.4
+  v47 = call rt.ends_with(v45, v46)
+  v48 = call starts_ends_with.show(v47)
+  v49 = call rt.log(v48)
+  v50 = addr str.12
+  v51 = addr str.6
+  v52 = call rt.ends_with(v50, v51)
+  v53 = call starts_ends_with.show(v52)
+  v54 = call rt.log(v53)
+  v55 = addr str.12
+  v56 = addr str.7
+  v57 = call rt.ends_with(v55, v56)
+  v58 = call starts_ends_with.show(v57)
+  v59 = call rt.log(v58)
+  v60 = addr str.13
+  v61 = addr str.9
+  v62 = call rt.ends_with(v60, v61)
+  v63 = call starts_ends_with.show(v62)
+  v64 = call rt.log(v63)
+  v65 = addr str.9
+  v66 = addr str.9
+  v67 = call rt.ends_with(v65, v66)
+  v68 = call starts_ends_with.show(v67)
+  v69 = call rt.log(v68)
+  v70 = addr str.9
+  v71 = addr str.10
+  v72 = call rt.ends_with(v70, v71)
+  v73 = call starts_ends_with.show(v72)
+  v74 = call rt.log(v73)
+  v75 = addr str.10
+  v76 = addr str.10
+  v77 = call rt.ends_with(v75, v76)
+  v78 = call starts_ends_with.show(v77)
+  v79 = call rt.log(v78)
+  v80 = addr str.14
+  v81 = move v80
+  v82 = addr str.15
+  v83 = call rt.ends_with(v82, v81)
+  v84 = call starts_ends_with.show(v83)
+  v85 = call rt.log(v84)
+  v86 = const 0
+  ret v86
+
+site.0 fault L077 starts_ends_with.lf:1:1
+site.1 fault L077 starts_ends_with.lf:14:1

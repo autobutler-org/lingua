@@ -292,7 +292,8 @@ pub enum TirKind {
     Record(SymbolId, Vec<TirExpr>),
     Variant(SymbolId, Option<Box<TirExpr>>),
     /// A user function or a prelude function (`trim`, `lower`, `split`, `join`, `length`,
-    /// `max`), arguments in parameter order.
+    /// `max`, `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`,
+    /// `bytes`), arguments in parameter order.
     Call(SymbolId, Vec<TirExpr>),
     /// Field index in declaration order.
     Field(Box<TirExpr>, u32),
@@ -421,19 +422,27 @@ pub mod prelude {
     pub const DB_META_ERROR: SymbolId = 42;
     pub const NOT_CONFIGURED: SymbolId = 43;
     pub const DB_UNAVAILABLE: SymbolId = 44;
-    pub const STDIO: SymbolId = 45;
-    pub const STDIN_LINE: SymbolId = 46;
-    pub const NEXT_LINE: SymbolId = 47;
-    pub const END_OF_INPUT: SymbolId = 48;
-    pub const IO_ERROR: SymbolId = 49;
-    pub const PATH_NOT_FOUND: SymbolId = 50;
-    pub const ACCESS_DENIED: SymbolId = 51;
-    pub const NOT_UTF8: SymbolId = 52;
-    pub const IO_FAILED: SymbolId = 53;
+    pub const MIN: SymbolId = 45;
+    pub const ABS: SymbolId = 46;
+    pub const CONTAINS: SymbolId = 47;
+    pub const STARTS_WITH: SymbolId = 48;
+    pub const ENDS_WITH: SymbolId = 49;
+    pub const REPLACE: SymbolId = 50;
+    pub const CHARS: SymbolId = 51;
+    pub const BYTES: SymbolId = 52;
+    pub const STDIO: SymbolId = 53;
+    pub const STDIN_LINE: SymbolId = 54;
+    pub const NEXT_LINE: SymbolId = 55;
+    pub const END_OF_INPUT: SymbolId = 56;
+    pub const IO_ERROR: SymbolId = 57;
+    pub const PATH_NOT_FOUND: SymbolId = 58;
+    pub const ACCESS_DENIED: SymbolId = 59;
+    pub const NOT_UTF8: SymbolId = 60;
+    pub const IO_FAILED: SymbolId = 61;
     /// For examples. Its fields, `stdin` and `stdout`, follow it.
-    pub const STDIO_SCRIPT: SymbolId = 54;
+    pub const STDIO_SCRIPT: SymbolId = 62;
     /// The first id after the prelude.
-    pub const END: SymbolId = 57;
+    pub const END: SymbolId = 65;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -599,6 +608,17 @@ pub mod prelude {
             variant("DbUnavailable", DB_META_ERROR, 1, Some(Type::Text)),
         ]);
         symbols.extend([
+            function("min"),
+            Symbol {
+                ty: at_least(0),
+                ..function("abs")
+            },
+            function("contains"),
+            function("starts_with"),
+            function("ends_with"),
+            function("replace"),
+            function("chars"),
+            function("bytes"),
             symbol("stdio", SymbolKind::Resource, Type::Nothing),
             symbol(
                 "StdinLine",
@@ -639,6 +659,29 @@ pub mod prelude {
             assert_eq!(
                 [OK, ERR, OUT_OF_RANGE, NOT_AN_INTEGER, SPLIT, LENGTH].map(name),
                 ["Ok", "Err", "OutOfRange", "NotAnInteger", "split", "length"]
+            );
+            assert_eq!(
+                [
+                    MIN,
+                    ABS,
+                    CONTAINS,
+                    STARTS_WITH,
+                    ENDS_WITH,
+                    REPLACE,
+                    CHARS,
+                    BYTES
+                ]
+                .map(name),
+                [
+                    "min",
+                    "abs",
+                    "contains",
+                    "starts_with",
+                    "ends_with",
+                    "replace",
+                    "chars",
+                    "bytes"
+                ]
             );
             assert_eq!(name(PROCESS_FIELD + 6), "parallelism");
             assert_eq!([THREAD_FIELD, THREAD_FIELD + 1].map(name), ["id", "name"]);

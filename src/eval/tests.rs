@@ -256,6 +256,18 @@ fn faults_render_through_the_shared_report() {
             "L046",
             (9, 17, 49),
         ),
+        (
+            "0",
+            "  let old: Text = \"\"\n  return length(chars(replace(text: \"a\", old: old, new: \"b\"))) + n",
+            "L046",
+            (9, 23, 61),
+        ),
+        (
+            "-9223372036854775807 - 1",
+            "  return abs(n)",
+            "L040",
+            (8, 10, 16),
+        ),
     ];
     for (input, body, code, (line, start, end)) in cases {
         let source = faulting(input, body);
