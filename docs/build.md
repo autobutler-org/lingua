@@ -866,7 +866,7 @@ The executable stays `ET_EXEC` at the fixed base, so the only relocations are th
 | `execSegBase`, `execSegLimit` | file offset and size of `__TEXT` |
 | `execSegFlags` | `CS_EXECSEG_MAIN_BINARY` (`0x1`) |
 
-Code slot `i` is the SHA-256 of file bytes `[4096 i, min(4096 (i+1), codeLimit))`. All multi-byte fields of the blob are big-endian, unlike the rest of the Mach-O file. SHA-256 is implemented in the crate, about a hundred lines, tested against the FIPS 180-4 examples. The crate has no dependencies today and does not take one for a single hash.
+Code slot `i` is the SHA-256 of file bytes `[4096 i, min(4096 (i+1), codeLimit))`. All multi-byte fields of the blob are big-endian, unlike the rest of the Mach-O file. SHA-256 is implemented in the crate, about a hundred lines, tested against the FIPS 180-4 examples. The crate's only dependencies are for TLS in `http_get`, and it does not take one for a single hash.
 
 ### wasm32
 
@@ -1009,7 +1009,7 @@ src/sha256.rs             SHA-256
 
 ## Alternatives Considered
 
-**LLVM or Cranelift.** `lingua1.md` rejects LLVM. Cranelift would produce better code, but its object output still needs a system linker for ELF and Mach-O, which this design avoids, and it adds a large dependency to a crate that has none. The hand-written assembler is the decision already made.
+**LLVM or Cranelift.** `lingua1.md` rejects LLVM. Cranelift would produce better code, but its object output still needs a system linker for ELF and Mach-O, which this design avoids, and it adds a large dependency to a crate whose only ones are for TLS. The hand-written assembler is the decision already made.
 
 **Emit assembly text and run the system assembler and linker.** Simple to start. It makes `lingua build` depend on a C toolchain on the host, removes cross-compilation, and contradicts "no system assembler on the core path".
 

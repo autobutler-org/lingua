@@ -5,7 +5,7 @@
 | **Document** | Design of `http_get`: the TLS client, the HTTP/1.1 client, address checks, timeouts, and the offline test harness (issue #148) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Step 1 of the [plan](#implementation-plan) is implemented in `src/http.rs`. The rest is not, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed. Steps 1 through 3 of the [plan](#implementation-plan) are implemented, in `src/http.rs`, `src/http/client.rs`, and `src/tls.rs`. The rest is not, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, `src/provider.rs`, `Cargo.toml`, and the release build |
 
 `http_get` typechecks to "not supported yet" because the compiler has no HTTPS client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) already fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
@@ -18,7 +18,7 @@
 
 ```text
 http_get(url)                                      src/eval    value in, Result out
-  for each hop, at most 1 + 3 redirects            src/http.rs
+  for each hop, at most 1 + 3 redirects            src/http/client.rs
     parse the URL, require https://                  no DNS yet
     resolve the host once                            std getaddrinfo, on a worker thread
     refuse unless every address is public            or [net] allow_non_public = true
@@ -59,7 +59,7 @@ http_get(url)                                      src/eval    value in, Result 
 
 **TLS: `rustls`, behind one file.** The comparison is in [TLS options](#tls-options). The in-crate client is ruled out by the cost of being wrong: its output would be cryptographic code and an X.509 verifier that nobody else has reviewed, in a tool that runs on untrusted source. The `curl` bridge is ruled out by lingua1's rule that checking never spawns a process, and by the scratch image, which has no `curl`. Zero dependencies was a means to a single auditable binary, and this keeps the single binary.
 
-**Crypto provider: `ring`.** `rustls` needs a provider for its primitives. `ring` and `aws-lc-rs` are the two first-party ones, and both contain C and assembly. In a prototype `ring` added 1.4 MB and `aws-lc-rs` 2.8 MB, to a compiler that is 2.0 MB today. `aws-lc-rs` is the `rustls` default, has post-quantum key exchange, and has the more active release history; `ring` last published 0.17.14 in March 2025, though its repository is active. The size decides it, because the provider is one line of `src/tls.rs` and can change without touching anything else. Switch when `ring` has an unfixed advisory. Rejected: `rustls-rustcrypto`, the pure-Rust provider, whose README says "DO NOT USE THIS IN PRODUCTION".
+**Crypto provider: `ring`.** `rustls` needs a provider for its primitives. `ring` and `aws-lc-rs` are the two first-party ones, and both contain C and assembly. In a prototype `ring` added 1.4 MB and `aws-lc-rs` 2.8 MB, to a compiler that is 2.0 MB today. `aws-lc-rs` is the `rustls` default, has post-quantum key exchange, and has the more active release history; `ring` last published 0.17.14 in March 2025, though its repository is active. The size decides it, because the provider is one line of `src/tls.rs` and can change without touching anything else. Since 0.23.48 `rustls` marks its `ring` provider deprecated, with the note "no support for post-quantum algorithms". That is the cost accepted under [Open Questions](#open-questions), so `src/tls.rs` expects the warning. Switch when `ring` has an unfixed advisory, or when `rustls` removes the provider. Rejected: `rustls-rustcrypto`, the pure-Rust provider, whose README says "DO NOT USE THIS IN PRODUCTION".
 
 **Trust: Mozilla's roots, compiled in, with `SSL_CERT_FILE` as the override.** `webpki-roots` makes verification the same on every host and works in the scratch image. When the environment variable `SSL_CERT_FILE` is set, its PEM certificates replace the compiled-in roots, as they do for OpenSSL. That is how a private CA works, and `allow_non_public` is of little use without one. The variable belongs to the person running the compiler, so untrusted source cannot set it. The `rustls` project recommends `rustls-platform-verifier` for client applications, because the OS updates its roots and can check revocation. It is rejected here: it calls OS frameworks on macOS and Windows, needs a CA bundle on Linux, and makes the same source pass on one machine and fail on another. The cost is that an old compiler has old roots, and that revocation is not checked.
 
@@ -114,9 +114,9 @@ webpki-roots = "1.0.12"
 On a Unix host this adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, `webpki-roots`, `untrusted`, `subtle`, `zeroize`, `once_cell`, `cfg-if`, `getrandom`, and `libc`, plus `cc`, `find-msvc-tools`, and `shlex` at build time. The wasm build gets none of them and keeps needing no C compiler.
 
 - **Versions.** 0.23.46 or newer is required: it fixes four advisories from October 2026. `rustls` 0.24 moves each provider to its own crate, so that upgrade edits `src/tls.rs` and this table.
-- **Advisories.** `rustls` and `rustls-webpki` had ten between them in 2026. Renovate proposes the updates, and a CI job fails when one applies to `Cargo.lock` (`cargo deny check`).
-- **Licenses.** The crates are under Apache-2.0, ISC, MIT, BSD-3-Clause, and CDLA-Permissive-2.0 terms. All are compatible with shipping a CC0 compiler, and most require their notice to be included. Releases and the Docker image carry a `THIRD_PARTY_LICENSES` file.
-- **`src/tls.rs` is the only file that names `rustls`, `ring`, or `webpki_roots`.** It exposes a client configuration and one function that turns a connected stream and a host name into a `Read + Write` stream.
+- **Advisories.** `rustls` and `rustls-webpki` had ten between them in 2026. Renovate proposes the updates, and a CI job fails when one applies to `Cargo.lock` (`cargo deny check`, configured by `deny.toml`).
+- **Licenses.** The crates are under Apache-2.0, ISC, MIT, BSD-3-Clause, and CDLA-Permissive-2.0 terms. All are compatible with shipping a CC0 compiler, and most require their notice to be included. Releases and the Docker image carry a `THIRD_PARTY_LICENSES` file, which `make licenses` writes and CI compares.
+- **`src/tls.rs` is the only file of the compiler that names `rustls`, `ring`, or `webpki_roots`.** It exposes a client configuration and one function that turns a connected stream and a host name into a `Read + Write` stream.
 
 ### Linux release target
 
@@ -222,9 +222,9 @@ A worker that times out is abandoned and ends when the OS resolver gives up. `po
 
 ### TLS
 
-- The host from the URL is the name sent in SNI and the name verified in the certificate. A numeric host is verified against the certificate's IP addresses, and no SNI is sent.
+- The host from the URL is the name sent in SNI and the name verified in the certificate. An IP address is verified against the certificate's IP addresses, and no SNI is sent. A host that no certificate can name, such as `127.1` or `a..b`, is `"bad url"` here, which is reached only when it resolved to an allowed address.
 - The ALPN protocol is `http/1.1`.
-- The roots are `webpki_roots::TLS_SERVER_ROOTS`, or the certificates in `SSL_CERT_FILE`. If that file is missing or holds no certificate, the result is `"bad SSL_CERT_FILE"`. Falling back to the compiled-in roots would hide the mistake.
+- The roots are `webpki_roots::TLS_SERVER_ROOTS`, or the certificates in `SSL_CERT_FILE`. If that file is missing or holds no certificate, the result is `"bad SSL_CERT_FILE"`, after the URL is judged and before any lookup. Falling back to the compiled-in roots would hide the mistake.
 - The configuration names its provider with `builder_with_provider`. `ClientConfig::builder`, which uses a process-wide default, is deprecated in 0.23.49.
 - There is no way to accept an unverified certificate: no key in `lingua.toml`, no flag, no environment variable. `rustls` calls its override "dangerous", and no code here uses it.
 
@@ -274,19 +274,19 @@ Connection: close
 | `Ok(body)` | 200 through 299, whole body, UTF-8, at most 1 MiB |
 | `Err(BadStatus(code))` | see the status table |
 | `Err(NetUnavailable("not https"))` | the URL or a `Location` is not `https://` |
-| `Err(NetUnavailable("bad url"))` | rules 2 through 5 of [URLs](#urls) |
+| `Err(NetUnavailable("bad url"))` | rules 2 through 5 of [URLs](#urls), or a host that no certificate can name |
 | `Err(NetUnavailable("name not found"))` | lookup failed or was empty |
 | `Err(NetUnavailable("non-public address"))` | the address filter refused |
 | `Err(NetUnavailable("connection failed"))` | refused or unreachable |
 | `Err(NetUnavailable("timeout"))` | either deadline passed, in any phase |
 | `Err(NetUnavailable("bad certificate"))` | untrusted, expired, or for another name |
 | `Err(NetUnavailable("bad SSL_CERT_FILE"))` | the variable is set and the file is unusable |
-| `Err(NetUnavailable("tls failed"))` | any other TLS failure |
+| `Err(NetUnavailable("tls failed"))` | any other TLS failure, including a connection that ends in the handshake |
 | `Err(NetUnavailable("connection lost"))` | the connection ended inside a response |
 | `Err(NetUnavailable("bad response"))` | malformed or unsupported HTTP |
 | `Err(NetUnavailable("body is not UTF-8"))` | the body does not decode |
 | `Err(NetUnavailable("too many redirects"))` | a fourth redirect |
-| `L047` | body over 1 MiB |
+| `L047` | body over 1 MiB, or more than 100 calls in one comptime root |
 | `L072` | the compiler was built without sockets (wasm) |
 
 `std` reports an expired socket timeout as `WouldBlock` on Unix and `TimedOut` on Windows. Both are `"timeout"`.
@@ -308,25 +308,37 @@ The text after the reason comes from the library or the OS and is not stable. No
 ### Module boundary
 
 ```rust
-// src/http.rs
+// src/http.rs, with everything that needs a socket in src/http/client.rs
+pub const CALL_LIMIT: u32 = 100;
+
 pub struct Net<'a> {
     pub resolve: &'a dyn Fn(&str, u16, Duration) -> io::Result<Vec<SocketAddr>>,
     pub allow: &'a dyn Fn(IpAddr) -> bool,
     pub connect: Duration,
     pub total: Duration,
     pub tls: tls::Client,
+    pub calls: Cell<u32>,
+}
+
+impl Net<'_> {
+    pub fn system(allow_non_public: bool, ca_file: Option<&OsStr>) -> Net<'static>;
 }
 
 pub enum HttpFail {
     Unavailable { reason: &'static str, detail: String },
     Status(u16),
     TooBig,
+    TooManyCalls,
 }
 
 pub fn get(url: &str, net: &Net) -> Result<String, HttpFail>;
 ```
 
-The fields of `Net` exist for the tests. The compiler makes one `Net`, with `is_public` or an accept-all filter, 5 seconds, and 30 seconds.
+The fields of `Net` exist for the tests. The compiler makes one with `Net::system` for each comptime root, which gives it `is_public` or an accept-all filter, 5 seconds, and 30 seconds. `ca_file` is the value of `SSL_CERT_FILE`.
+
+`calls` counts the calls made with a `Net`, whatever their result. After 100, `get` returns `TooManyCalls` and does nothing else. Fuel charges one step per call, so without this a hostile loop could make thousands of 30 second calls before `L042`. The cap bounds a root at 50 minutes.
+
+`src/tls.rs` and `src/http/client.rs` are not compiled for wasm.
 
 `Loaded` in `src/check/package.rs` gets `http_get` beside `fs_read`. It calls `set_live`, so the check result is not kept in the build cache, and reads `[net] allow_non_public` from the `lingua.toml` text that `check_toml` has already validated. The interpreter turns the outcome into a prelude value as it does for `fs.read`. `http_get` is an ordinary prelude call in the `.tir` dump, so no stage dump gets a new form.
 
@@ -334,10 +346,10 @@ The provider cache does not change. A generated type is fetched once and then re
 
 ### Test harness
 
-`tests/support` gets a TLS server on `rustls`, which is already a dependency. It binds `127.0.0.1:0`, runs on a thread, and plays a script: for each connection, the bytes to send and how to end.
+`tests/support/server.rs` is a TLS server on `rustls`, which is already a dependency. It binds `127.0.0.1:0`, runs on a thread, and plays a script: for each connection, the bytes to send and how to end.
 
 - **Certificates are committed.** `tests/net/` holds a test CA, a certificate for `localhost` and `127.0.0.1`, an expired one, one for another name, their key, and the `openssl` script that made them. They are valid for 100 years, apart from the expired one. Rejected: generating them with `rcgen`, which adds a dependency tree to avoid four small files.
-- **Unit-level tests call `http::get` with their own `Net`.** The resolver is a table and panics on an unlisted name, so a test cannot reach real DNS by accident. The filter is `|ip| ip == LOCALHOST || is_public(ip)`. That lets the first hop reach the test server while every other private address is still refused, so a redirect to `169.254.169.254` is tested with the production filter. Timeouts are 200 ms.
+- **Unit-level tests call `http::get` with their own `Net`.** The resolver is a table and panics on an unlisted name, so a test cannot reach real DNS by accident. The filter is `|ip| ip == LOCALHOST || is_public(ip)`. That lets the first hop reach the test server while every other private address is still refused, so a redirect to `169.254.169.254` is tested with the production filter. A test that waits for a timeout sets it to 200 ms. The others have 20 seconds, so a slow host does not fail them.
 - **End-to-end tests run the `lingua` binary** on a package with `allow_non_public = true` and `SSL_CERT_FILE` set to the test CA, against `https://127.0.0.1:PORT/`. They cover the wiring from `lingua.toml` through the cache file.
 - **CI contacts no outside host** for these tests. A manual check against the public internet belongs in the pull request that adds the client, and is not automated.
 
@@ -373,6 +385,7 @@ Not in force until `lingua1.md` is edited.
 3. **Security & Privacy.** Certificates are always verified, against roots compiled into the compiler or the file named by `SSL_CERT_FILE`. Add the `lingua.toml` caveat from [Security notes](#security-notes).
 4. **Diagnostics, `L058`.** When a provider operation failed in the same root, `help:` names the operation and the reason.
 5. **Diagnostics, `L072`.** A compiler built without sockets reports `L072` for `http_get`, as the `catalog.columns` paragraph already says for a missing database client.
+6. **Prelude, `http_get`.** One comptime root makes at most 100 calls. The next is `L047`.
 
 ---
 
@@ -381,8 +394,6 @@ Not in force until `lingua1.md` is edited.
 **A second switch for `allow_non_public`.** Requiring a command-line flag as well as the `lingua.toml` key would close the gap for hostile packages. It would also make every check of an internal package need the flag. The lean is to leave it as it is and document `--offline`.
 
 **Proxies.** A company network may allow HTTPS only through `HTTPS_PROXY`. The proxy looks up the name, so the address filter would no longer see the address that is used. The lean is to ignore the variable and say so in the help when a connection fails and it is set.
-
-**Limit on calls per root.** Fuel charges one step per call, so a hostile loop could make thousands of 30 second calls before `L042`. A cap of 100 calls per root, reported as `L047`, would bound it at 50 minutes. The lean is to add it with the client.
 
 **Post-quantum key exchange.** `ring` has none. The documents fetched here are schemas, sent without credentials, so recording them for later decryption gains little. It becomes a reason to move to `aws-lc-rs` if servers start to require it.
 
@@ -395,7 +406,7 @@ Each step is one child issue and one PR, test first. Steps 1 and 2 can be done i
 1. **Pure HTTP pieces, no sockets.** `src/http.rs` with the URL parser, `Location` resolution, `is_public`, and the response reader over any `Read`. Tests first: each URL rule accepting and rejecting, the first and last address of each refused range and the neighbors outside it, and each framing rule, including both length headers, a truncated chunk, and a body of exactly 1 MiB and one byte more. Still no dependency.
 2. **musl release build.** The `Makefile`, `Dockerfile`, and CI build Linux binaries for the musl targets, and `.cargo/config.toml` loses its glibc flag and comment. The existing static-executable and Docker checks must pass. Compare the time of `make euler` before and after, since musl's allocator is slower.
 3. **TLS and the client.** `rustls` and `webpki-roots` in `Cargo.toml`, `src/tls.rs`, `http::get`, `THIRD_PARTY_LICENSES`, and the `cargo deny` job. The harness and certificates come first, with failing tests for: a good fetch by name and by address, unknown root, expired, wrong name, each redirect rule, a redirect to `169.254.169.254` with no connection attempted, an answer that mixes public and private addresses, a resolver whose second answer would be private and that is called once per hop, a stalled lookup, a stalled handshake, a slow body, and an end without `close_notify`. The wasm job must still build without a C compiler.
-4. **Spec.** Apply the [amendments](#proposed-amendments-to-lingua1md), including the call cap if it is accepted.
+4. **Spec.** Apply the [amendments](#proposed-amendments-to-lingua1md), including the call cap.
 5. **`http_get` in the checker and interpreter.** Prelude symbols for `http_get`, `NetError`, `NetUnavailable`, and `BadStatus`; `Loaded::http_get`; the values, `L047`, `L072`, and the `L058` help. Remove the "not supported yet" branch and the two tests that expect it. End-to-end tests: the `Customer` fixture from [Type providers](lingua1.md#type-providers) served by the harness and compared as exact expanded text, a second check that uses the cache with the server stopped, `--refresh`, `--offline` with `L071`, and `allow_non_public` absent with `"non-public address"`.
 
 ---

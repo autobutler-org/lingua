@@ -7,7 +7,10 @@ license = "CC0-1.0"
 [workspace]
 members = ["wasm"]
 
-[dependencies]
+# For `http_get` only, and only src/tls.rs names them (docs/http-provider.md)
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.12"
 
 [lints.rust]
 unsafe_code = "forbid"

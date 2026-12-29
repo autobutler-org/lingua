@@ -1,8 +1,13 @@
-//! The parts of the HTTP/1.1 client that need no socket: URLs, the address filter, and the
-//! response reader. The rules are in docs/http-provider.md.
+//! The HTTP/1.1 client of `http_get`. This file has the parts that need no socket: URLs, the
+//! address filter, and the response reader. The rules are in docs/http-provider.md.
 
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[cfg(not(target_family = "wasm"))]
+mod client;
+#[cfg(not(target_family = "wasm"))]
+pub use client::{CALL_LIMIT, Net, Resolve, get};
 
 /// Largest decoded body, in bytes
 pub const BODY_LIMIT: usize = 1 << 20;
@@ -21,9 +26,11 @@ pub enum HttpFail {
     Status(u16),
     /// The body is over [`BODY_LIMIT`]
     TooBig,
+    /// The comptime root has made all the calls it may
+    TooManyCalls,
 }
 
-fn unavailable(reason: &'static str, detail: impl Into<String>) -> HttpFail {
+pub(crate) fn unavailable(reason: &'static str, detail: impl Into<String>) -> HttpFail {
     HttpFail::Unavailable {
         reason,
         detail: detail.into(),
@@ -223,12 +230,13 @@ pub enum Response {
 /// Read one response, after any `1xx` ones, and no byte past it when its length is known.
 ///
 /// A stream that can tell a truncated end from a real one reports the first as
-/// `UnexpectedEof`, and an expired deadline as `WouldBlock` or `TimedOut`.
+/// `UnexpectedEof`, a TLS failure as `InvalidData`, and an expired deadline as `WouldBlock` or
+/// `TimedOut`.
 ///
 /// # Errors
 ///
-/// `"bad response"`, `"connection lost"`, `"timeout"`, `"body is not UTF-8"`, the status when it
-/// is neither a success nor a redirect, or [`HttpFail::TooBig`].
+/// `"bad response"`, `"connection lost"`, `"timeout"`, `"tls failed"`, `"body is not UTF-8"`, the
+/// status when it is neither a success nor a redirect, or [`HttpFail::TooBig`].
 pub fn read_response(stream: impl Read) -> Result<Response, HttpFail> {
     let mut stream = BufReader::new(stream);
     let mut budget = HEAD_LIMIT;
@@ -269,9 +277,16 @@ impl Head {
     }
 }
 
+/// An expired socket timeout is the first on Unix and the second on Windows
+pub(crate) fn is_timeout(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
 fn read_failed(error: &io::Error) -> HttpFail {
     let reason = match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => "timeout",
+        _ if is_timeout(error) => "timeout",
+        // How the TLS library reports an alert or a forged record
+        ErrorKind::InvalidData => "tls failed",
         _ => "connection lost",
     };
     unavailable(reason, error.to_string())
@@ -1105,6 +1120,7 @@ mod tests {
             (ErrorKind::ConnectionReset, "connection lost"),
             (ErrorKind::WouldBlock, "timeout"),
             (ErrorKind::TimedOut, "timeout"),
+            (ErrorKind::InvalidData, "tls failed"),
         ] {
             assert_eq!(reason(read_until(text, Some(kind))), want);
         }

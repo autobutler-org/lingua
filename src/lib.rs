@@ -22,3 +22,5 @@ pub mod provider;
 pub mod report;
 pub mod sha256;
 pub mod tir;
+#[cfg(not(target_family = "wasm"))]
+pub mod tls;
