@@ -322,11 +322,13 @@ impl Registers {
     }
 }
 
-// Whether a function takes over its argument `i`: every user function does, and `runtime`
-// says which of its routines do
+// Whether a function takes over its argument `i`: every user function does, a host stub does not,
+// and `runtime` says which of its routines do
 fn takes(name: &str, i: usize) -> bool {
     let routine = name.strip_suffix(".heap").unwrap_or(name);
-    !name.starts_with("rt.")
+    // `host.<module>.<resource>.<operation>`; a module may be named `host` too
+    let stub = name.starts_with("host.") && name.matches('.').count() == 3;
+    !name.starts_with("rt.") && !stub
         || matches!(
             (routine, i),
             ("rt.join" | "rt.append" | "rt.own", 0) | ("rt.swap", 2)

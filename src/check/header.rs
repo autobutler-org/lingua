@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use super::package::{Loaded, Options, parse_module};
+use super::package::{Loaded, Options, Source, parse_module};
 use super::{Checked, Diagnostic, Error, Package, finish, pack};
 use crate::ast::{Decl, Span, print};
 use crate::tir::{SymbolId, SymbolKind, Type, TypeKind, prelude};
@@ -60,23 +60,7 @@ pub fn header(paths: &[PathBuf], options: &Options) -> Result<String, Error> {
     let source = &loaded.sources[m];
     let infinite: Vec<Diagnostic> = ops
         .iter()
-        .filter_map(|op| {
-            let id = op
-                .reached
-                .iter()
-                .find(|id| contains_itself(&checked, **id))?;
-            let name = &checked.symbols[*id as usize].name;
-            let summary = format!(
-                "`{}.{}` has no finite layout: `{name}` contains itself",
-                op.resource, op.name
-            );
-            let help = format!("hold the inner `{name}` in a `List` or in a variant of a sum");
-            Some(
-                Diagnostic::new("L081", summary, &source.path)
-                    .at(&source.text, op.span)
-                    .help(help),
-            )
-        })
+        .filter_map(|op| op.infinite(&checked, source))
         .collect();
     if !infinite.is_empty() {
         return Err(Error::Diagnostics(finish(infinite)));
@@ -85,21 +69,49 @@ pub fn header(paths: &[PathBuf], options: &Options) -> Result<String, Error> {
 }
 
 // One resource operation
-struct Op<'a> {
-    span: Span,
-    resource: &'a str,
+pub(super) struct Op<'a> {
+    pub id: SymbolId,
+    pub span: Span,
+    pub resource: &'a str,
     name: &'a str,
     /// `fn open_orders(customer: CustomerId) -> Page`, its bounds folded.
     signature: String,
-    params: &'a [(String, Type)],
+    pub params: &'a [(String, Type)],
     ret: &'a Type,
     /// The nominal types the signature reaches, breadth first.
     reached: Vec<SymbolId>,
-    fingerprint: String,
+    /// The C function an adapter exports for it.
+    pub symbol: String,
+}
+
+impl Op<'_> {
+    /// `L081` when the signature has no finite layout.
+    pub fn infinite(&self, checked: &Checked, source: &Source) -> Option<Diagnostic> {
+        let mut reached = self.reached.iter();
+        let id = reached.find(|id| contains_itself(checked, **id))?;
+        let name = &checked.symbols[*id as usize].name;
+        let summary = format!(
+            "`{}.{}` has no finite layout: `{name}` contains itself",
+            self.resource, self.name
+        );
+        let help = format!("hold the inner `{name}` in a `List` or in a variant of a sum");
+        Some(
+            Diagnostic::new("L081", summary, &source.path)
+                .at(&source.text, self.span)
+                .help(help),
+        )
+    }
+
+    /// The return type as the signature spells it.
+    pub fn returns(&self) -> &str {
+        self.signature
+            .rsplit_once(" -> ")
+            .map_or("", |(_, ret)| ret)
+    }
 }
 
 // The operations of module `m`'s resources, in source order
-fn ops<'a>(checked: &'a Checked, loaded: &'a Loaded, m: usize) -> Vec<Op<'a>> {
+pub(super) fn ops<'a>(checked: &'a Checked, loaded: &'a Loaded, m: usize) -> Vec<Op<'a>> {
     let source = &loaded.sources[m];
     let Some(module) = source.module.as_deref() else {
         return Vec::new();
@@ -127,11 +139,13 @@ fn ops<'a>(checked: &'a Checked, loaded: &'a Loaded, m: usize) -> Vec<Op<'a>> {
             let signature = text.lines().nth(1)?.trim_start().to_owned();
             let reached = reached(checked, params, ret);
             let path = format!("{}.{name}.{}", source.key, op.name);
+            let fingerprint = fingerprint(checked, loaded, &path, &signature, &reached);
             Some(Op {
+                id: *id,
                 span: *span,
                 resource: name,
                 name: &op.name,
-                fingerprint: fingerprint(checked, loaded, &path, &signature, &reached),
+                symbol: format!("lingua_{}_{name}_{}_{fingerprint}", source.key, op.name),
                 signature,
                 params,
                 ret,
@@ -562,10 +576,7 @@ impl<'a> Names<'a> {
 
     fn operation(&mut self, op: &Op, i: usize) -> String {
         let name = self.ops[i].clone();
-        let symbol = format!(
-            "lingua_{}_{}_{}_{}",
-            self.module, op.resource, op.name, op.fingerprint
-        );
+        let symbol = &op.symbol;
         let mut out = format!("/* resource {}: {} */\n", op.resource, op.signature);
         let input = if op.params.is_empty() {
             "void".to_owned()

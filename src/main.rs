@@ -91,6 +91,10 @@ flags for build:
   --dynamic           on linux, link the system C library (libc.so.6) instead of making raw
                       system calls; the default is a static executable. darwin/arm64 always
                       links libSystem, so this changes nothing there, nor for wasm32
+  --adapter MODULE.RESOURCE=PATH
+                      implement the resource with the shared library at PATH, on linux with
+                      `--dynamic`; once per resource. `lingua header` prints the C interface.
+                      Put the library next to the executable, which looks for it there
   --profile debug|release
                       debug writes ./lingua-out; release writes ./lingua-out-release.
                       Name each once. Omit the flag for one debug job at ./lingua-out.
@@ -99,7 +103,7 @@ flags for build:
 
 In a source root with `build.lf`, `lingua build` (no path, or the root) checks and runs its
 `main` and builds each job it passes to `build.submit`; it takes no other path and no
-`--profile`. `--dynamic` applies to every job, and `--target` to each job whose target is
+`--profile`. `--dynamic` and `--adapter` apply to every job, and `--target` to each job whose target is
 `Default`. `lingua build FILE.lf` still builds that file alone.
 
 A build in a source root where `--serve` is listening submits its jobs there. With no
@@ -314,10 +318,30 @@ struct BuildFlags {
     profiles: Vec<build::Profile>,
     link: build::Link,
     target: Option<Target>,
+    adapters: Vec<build::Adapter>,
+}
+
+// The value of one more `--adapter`
+fn adapter_flag(
+    earlier: &[build::Adapter],
+    value: Option<&&str>,
+) -> Result<build::Adapter, ExitCode> {
+    let form =
+        "`--adapter` needs MODULE.RESOURCE=PATH, e.g. `--adapter fulfillment.db=./libshop_db.so`";
+    let Some(adapter) = value.and_then(|value| build::Adapter::parse(value)) else {
+        return Err(usage_error(form));
+    };
+    if earlier.iter().any(|a| a.resource == adapter.resource) {
+        return Err(usage_error(&format!(
+            "`--adapter {}` was given twice; name one library for each resource",
+            adapter.resource
+        )));
+    }
+    Ok(adapter)
 }
 
 // Parses `--source-root PATH`, `--refresh`, `--offline`, and (build only) `--target`,
-// `--dynamic`, `--profile`, `--serve`, and `--stop`.
+// `--dynamic`, `--adapter`, `--profile`, `--serve`, and `--stop`.
 fn with_flags(
     command: &str,
     args: &[&str],
@@ -329,6 +353,7 @@ fn with_flags(
     let mut profiles = Vec::new();
     let mut link = build::Link::Static;
     let mut target = None;
+    let mut adapters = Vec::new();
     let (mut refresh, mut offline) = (false, false);
     let (mut serve, mut stop) = (false, false);
     let mut args = args.iter();
@@ -345,6 +370,10 @@ fn with_flags(
                 Err(code) => return code,
             },
             "--dynamic" if build => link = build::Link::Dynamic,
+            "--adapter" if build => match adapter_flag(&adapters, args.next()) {
+                Ok(adapter) => adapters.push(adapter),
+                Err(code) => return code,
+            },
             "--static" if build => {
                 return usage_error(
                     "static is the default on linux; darwin binaries always link libSystem; remove --static",
@@ -397,6 +426,12 @@ fn with_flags(
             "`{which}` does not take `--target`; the submitted job names its target"
         ));
     }
+    if !adapters.is_empty() && (serve || stop) {
+        let which = if serve { "--serve" } else { "--stop" };
+        return usage_error(&format!(
+            "`{which}` does not take `--adapter`; the submitted job names its adapters"
+        ));
+    }
     if serve {
         return serve_command(&paths, &options, &profiles);
     }
@@ -407,6 +442,7 @@ fn with_flags(
         profiles,
         link,
         target,
+        adapters,
     };
     run(paths, options, flags)
 }
@@ -798,11 +834,12 @@ fn build_paths(paths: &[PathBuf], options: &Options, flags: &BuildFlags) -> Exit
         }
         Err(err) => return build_error(err),
     };
-    // `--dynamic` applies to every job, including those a compile program submits
-    let jobs: Vec<build::Job> = jobs
+    // `--dynamic` and `--adapter` apply to every job, including those a compile program submits
+    let mut jobs: Vec<build::Job> = jobs
         .into_iter()
         .map(|job| build::Job {
             link: flags.link,
+            adapters: flags.adapters.clone(),
             ..job
         })
         .collect();
@@ -810,17 +847,83 @@ fn build_paths(paths: &[PathBuf], options: &Options, flags: &BuildFlags) -> Exit
         .iter()
         .map(|job| (job.output.clone(), job.target))
         .collect();
-    match take_standing(&jobs) {
-        Ok(Some(outcomes)) => report_outcomes(&outputs, outcomes),
-        Ok(None) => {
-            let mut runner = build::Runner::new();
-            for job in jobs {
-                runner.submit(job);
+    let mut runner = build::Runner::new();
+    if !flags.adapters.is_empty() {
+        // Each job is checked here and then built, so keep the checks
+        runner = runner.cached();
+        let listed = jobs
+            .iter()
+            .map(|job| build::Job {
+                stop: Stage::Resources,
+                ..job.clone()
+            })
+            .collect();
+        match run_jobs(&mut runner, listed) {
+            Ok(outcomes) => {
+                if let Err(code) = check_adapters(&flags.adapters, &outcomes) {
+                    return code;
+                }
             }
-            report_outcomes(&outputs, runner.run())
+            Err(err) => return serve_exit(err),
         }
+        // Those checks were the refresh
+        for job in &mut jobs {
+            if job.options.cache == Cache::Refresh {
+                job.options.cache = Cache::Default;
+            }
+        }
+    }
+    match run_jobs(&mut runner, jobs) {
+        Ok(outcomes) => report_outcomes(&outputs, outcomes),
         Err(err) => serve_exit(err),
     }
+}
+
+// Runs `jobs` on the standing runner, or on `runner` when there is none
+fn run_jobs(
+    runner: &mut build::Runner,
+    jobs: Vec<build::Job>,
+) -> Result<Vec<build::Outcome>, build::serve::ServeError> {
+    if let Some(outcomes) = take_standing(&jobs)? {
+        return Ok(outcomes);
+    }
+    for job in jobs {
+        runner.submit(job);
+    }
+    Ok(runner.run())
+}
+
+// Rejects an adapter of a resource that no job calls, given the jobs' `Stage::Resources` views. When
+// one of the jobs failed, the build says why
+fn check_adapters(
+    adapters: &[build::Adapter],
+    outcomes: &[build::Outcome],
+) -> Result<(), ExitCode> {
+    let mut called = Vec::new();
+    for outcome in outcomes {
+        let build::Outcome::Stopped(resources) = outcome else {
+            return Ok(());
+        };
+        called.extend(resources.lines());
+    }
+    called.sort_unstable();
+    called.dedup();
+    let Some(unused) = adapters
+        .iter()
+        .find(|adapter| !called.contains(&adapter.resource.as_str()))
+    else {
+        return Ok(());
+    };
+    let name = &unused.resource;
+    Err(usage_error(&if called.is_empty() {
+        format!("nothing calls `{name}`, or any other resource; remove `--adapter`")
+    } else {
+        let called: Vec<String> = called.iter().map(|name| format!("`{name}`")).collect();
+        format!(
+            "nothing calls `{name}`; the resources called are {}",
+            called.join(", ")
+        )
+    }))
 }
 
 fn report_outcomes(outputs: &[(PathBuf, Target)], outcomes: Vec<build::Outcome>) -> ExitCode {
@@ -1021,6 +1124,10 @@ fn run(args: &[&str]) -> ExitCode {
         Ok(program) => program,
         Err(err) => return build_error(err),
     };
+    let help = "lingua run cannot load a host adapter; use lingua build --adapter";
+    if let Err(err) = build::adapter::none(&program, help) {
+        return build_error(err);
+    }
     let config = lingua::eval::RunConfig {
         argv: forwarded.iter().map(|&arg| arg.to_owned()).collect(),
         program_name: path.unwrap_or(".").to_owned(),

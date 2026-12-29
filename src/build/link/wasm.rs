@@ -1238,6 +1238,7 @@ mod tests {
             sites: Vec::new(),
             shapes: Vec::new(),
             host: None,
+            imports: Vec::new(),
         }
     }
 

@@ -8,7 +8,7 @@ use super::lir::{
     Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, REGISTER_ARGS,
     Report, ReportKind, RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
-use super::prog::Loc;
+use super::prog::{Loc, SymName};
 use super::runtime;
 use super::{Error, Profile};
 use crate::ast::{self, Span};
@@ -18,6 +18,8 @@ use crate::tir::{
     self, HostOp, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn,
     TirKind, TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude, self_update,
 };
+
+mod host;
 
 type Lowered<T> = Result<T, Error>;
 
@@ -52,6 +54,12 @@ struct Lowerer<'a> {
     shape_ids: HashMap<Type, Option<ShapeId>>,
     /// `LirProgram.host`.
     host: Option<(u32, Span)>,
+    /// `LirProgram.imports`.
+    imports: Vec<SymName>,
+    /// The stubs of resource operations and what they call, and the name of each, which is here
+    /// before its function is.
+    host_functions: Vec<LirFn>,
+    converted: HashSet<SymName>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -163,7 +171,7 @@ impl<'a> Lowerer<'a> {
         Ok(Some(format!("const.{index}")))
     }
 
-    // The singleton of a zero-payload variant. The runtime defines the prelude's own.
+    // The singleton of a zero-payload variant. The runtime defines the ones it uses.
     fn singleton(&mut self, variant: SymbolId) -> Lowered<String> {
         let symbol = self.symbol(variant)?;
         let SymbolKind::Variant { parent, tag, .. } = symbol.kind else {
@@ -175,7 +183,8 @@ impl<'a> Lowerer<'a> {
             self.symbol(parent)?.name,
             symbol.name
         );
-        if symbol.module != "prelude" && !self.singletons.iter().any(|block| block.name == name) {
+        let defined = |blocks: &[RoData]| blocks.iter().any(|block| block.name == name);
+        if !defined(&self.singletons) && !defined(&runtime::rodata()) {
             self.singletons.push(singleton_block(&name, tag));
         }
         Ok(name)
@@ -827,16 +836,23 @@ impl<'a> FnLowerer<'a, '_> {
                 };
                 self.b.call(routine, &values)
             }
+            TirKind::ResourceCall(op, args) => {
+                let mut values = self.exprs(args)?;
+                self.program.host.get_or_insert((self.file, expr.span));
+                let stub = self.program.host_stub(*op)?;
+                let site = self.program.host_value_site(self.module, expr.span, *op);
+                values.push(self.b.addr(&super::lir::site_symbol(site, 0)));
+                self.b.call(&stub, &values)
+            }
             TirKind::FsRead(_)
             | TirKind::CatalogColumns(_)
             | TirKind::TypeValue(_)
             | TirKind::TypeExpr(_)
             | TirKind::TypeList(_)
             | TirKind::TypeResult(..)
-            | TirKind::Quote(..)
-            | TirKind::ResourceCall(..) => {
+            | TirKind::Quote(..) => {
                 return Err(internal(
-                    "a comptime-only or resource operation reached the runtime residue",
+                    "a comptime-only operation reached the runtime residue",
                 ));
             }
         })
@@ -1401,9 +1417,17 @@ fn lower_fn<'a>(
     })
 }
 
-// rt.entry: `rt.host_init` if the program uses `stdio`, `Process` if `main` takes it, `main`
-// (padded to `width`), then exit with its integer, or 0 when it returns `Nothing`
-fn entry(main: &str, takes_process: bool, exits: bool, width: u32, host: bool) -> LirFn {
+// rt.entry: `rt.host_init` if the program uses `stdio` or an adapter, `Process` if `main` takes it,
+// `main` (padded to `width`), then exit with its integer, or 0 when it returns `Nothing`. `exit` is
+// the shim: with an adapter, the one that flushes C stdio
+fn entry(
+    main: &str,
+    takes_process: bool,
+    exits: bool,
+    width: u32,
+    host: bool,
+    exit: &str,
+) -> LirFn {
     let mut b = FnBuilder::new("rt.entry", 0, None);
     if host {
         b.call_void("rt.host_init", &[]);
@@ -1423,7 +1447,7 @@ fn entry(main: &str, takes_process: bool, exits: bool, width: u32, host: bool) -
         b.call_void(main, &args);
         b.konst(0)
     };
-    b.call_void("rt.sys_exit", &[code]);
+    b.call_void(exit, &[code]);
     b.ret(None);
     b.finish()
 }
@@ -1434,8 +1458,8 @@ fn entry(main: &str, takes_process: bool, exits: bool, width: u32, host: bool) -
 /// parts without a list. `abi` decides which functions tail calls can join without padding.
 ///
 /// # Errors
-/// An internal error for TIR that cannot reach the backend: an unknown symbol, a resource
-/// or comptime-only node, or a primitive other than `money.percent`.
+/// An internal error for TIR that cannot reach the backend: an unknown symbol, a
+/// comptime-only node, or a primitive other than `money.percent`.
 pub fn lower(program: &TirProgram, profile: Profile, abi: Abi) -> Lowered<LirProgram> {
     let own: HashMap<SymbolId, u32> = program
         .modules
@@ -1513,6 +1537,9 @@ fn lower_with(
         shapes: Vec::new(),
         shape_ids: HashMap::new(),
         host: None,
+        imports: Vec::new(),
+        host_functions: Vec::new(),
+        converted: HashSet::new(),
     };
     let mut functions = Vec::new();
     for (file, module) in (0..).zip(&program.modules) {
@@ -1520,6 +1547,7 @@ fn lower_with(
             functions.push(lower_fn(&mut lowerer, module, file, function)?);
         }
     }
+    functions.append(&mut lowerer.host_functions);
     let main = program
         .modules
         .iter()
@@ -1532,6 +1560,11 @@ fn lower_with(
         main.ret != Type::Nothing,
         lowerer.width(program.main)?,
         lowerer.host.is_some(),
+        if lowerer.imports.is_empty() {
+            "rt.sys_exit"
+        } else {
+            "rt.host_exit"
+        },
     );
     let mut rodata: Vec<RoData> = lowerer
         .strings
@@ -1565,6 +1598,7 @@ fn lower_with(
             sites: lowerer.sites,
             shapes: lowerer.shapes,
             host: lowerer.host,
+            imports: lowerer.imports,
         },
         lowerer.tails,
     ))

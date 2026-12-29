@@ -2,13 +2,16 @@
 //! `--dynamic`, written as `Prog` lists (docs/build.md, Per-target layer).
 
 use crate::build::arch::amd64::{
-    ADDQ, ANDQ, ARGS, AX, BX, CMPQ, CX, DI, DX, JCS, JEQ, JNE, LEAQ, MOVQ, NEGQ, R8, R9, R10, SARQ,
-    SHLQ, SHRQ, SI, SP, SUBQ, SYSCALL, TESTQ,
+    ADDQ, ANDQ, ARGS, AX, BX, CMPQ, CX, DI, DX, JCS, JEQ, JNE, LEAQ, MOVQ, NEGQ, R8, R9, R10, R11,
+    SARQ, SHLQ, SHRQ, SI, SP, SUBQ, SYSCALL, TESTQ,
 };
 use crate::build::link::slot;
 use crate::build::lir::{Abi, RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, LABEL, Prog, RET, TEXT};
 use crate::build::runtime::OOM;
+
+/// What a host adapter may use of the stack.
+pub const ADAPTER_STACK: i64 = 1 << 20;
 
 const SYS_READ: i64 = 0;
 const SYS_WRITE: i64 = 1;
@@ -272,6 +275,8 @@ pub const IMPORTS: [&str; 8] = [
 
 /// What the C shims of `runtime::host` call besides [`IMPORTS`].
 pub const HOST_IMPORTS: [&str; 5] = ["read", "open", "close", "signal", ERRNO];
+/// What the shims of a program with a host adapter call besides those.
+pub const ADAPTER_IMPORTS: [&str; 1] = ["exit"];
 /// Returns the address of `errno`.
 pub const ERRNO: &str = "__errno_location";
 
@@ -427,4 +432,37 @@ pub fn c_shims(abi: Abi, host: bool) -> Vec<Vec<Prog>> {
         ]);
     }
     shims
+}
+
+/// The shims of a program with a host adapter. `rt.host_call(slot, a, b, report)` calls the C
+/// function in the import slot at `slot` with two pointers, or faults with `report` when less than
+/// [`ADAPTER_STACK`] is left. `rt.host_exit(code)` flushes C stdio, which `rt.sys_exit` does not.
+#[must_use]
+pub fn adapter_shims(abi: Abi) -> Vec<Vec<Prog>> {
+    let below = Addr::Mem {
+        base: SP,
+        off: i32::try_from(-ADAPTER_STACK).unwrap_or(i32::MIN),
+    };
+    vec![
+        vec![
+            Prog::new(TEXT, Addr::sym("rt.host_call"), Addr::None),
+            op(LEAQ, below, reg(R11)),
+            op(CMPQ, reg(R11), Addr::sym("rt.stack_limit")),
+            Prog::new(JCS, Addr::None, Addr::Label(0)),
+            mov(arg(abi, 0), reg(AX)),
+            mov(Addr::Mem { base: AX, off: 0 }, reg(AX)),
+            // In a register, the report is where `a` goes
+            mov(arg(abi, 1), reg(DI)),
+            mov(arg(abi, 2), reg(SI)),
+            mov(reg(SP), reg(BX)),
+            op(ANDQ, Addr::Imm(-16), reg(SP)),
+            op(CALL, Addr::None, reg(AX)),
+            mov(reg(BX), reg(SP)),
+            ret(),
+            Prog::new(LABEL, Addr::Label(0), Addr::None),
+            mov(arg(abi, 3), reg(AX)),
+            op(JMP, Addr::None, Addr::sym("rt.fault")),
+        ],
+        c_shim("rt.host_exit", "exit", &[arg(abi, 0)], vec![ret()]),
+    ]
 }

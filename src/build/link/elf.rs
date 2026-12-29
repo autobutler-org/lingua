@@ -10,12 +10,13 @@
 //!
 //! A dynamic image (one with imports) also has `.interp`, `.hash`, `.dynsym`, `.dynstr`, and
 //! `.rela.dyn` at the end of rodata, and `.dynamic` and `.got` on their own R+W page before
-//! `.bss`. That page is `PT_GNU_RELRO`, so it is read-only once `ld.so` has bound every slot.
+//! `.bss`. The libraries are `libc.so.6` and then those of the host adapters, which are found next to
+//! the executable. That page is `PT_GNU_RELRO`, so it is read-only once `ld.so` has bound every slot.
 //! Every binding is an immediate `R_X86_64_GLOB_DAT` or `R_AARCH64_GLOB_DAT`; there is no PLT.
 //! Segments are aligned to 4 KiB on amd64 and 64 KiB on arm64, where 64 KiB-page kernels
 //! exist.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     BSS_WORD, FUNCTION_ALIGN, RODATA_ALIGN, align, define, dwarf, len, pad, relocate, slot, words,
@@ -31,6 +32,7 @@ const PHNUM: u64 = 4;
 const PHNUM_DYNAMIC: u64 = 8;
 
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
@@ -53,9 +55,15 @@ const SHF_EXECINSTR: u64 = 4;
 
 const LIBC: &[u8] = b"libc.so.6";
 const SYM_SIZE: u64 = 24;
+const SYM_BYTES: usize = 24;
 const RELA_SIZE: u64 = 24;
 const DYN_SIZE: u64 = 16;
+/// Without a host adapter's.
 const DYN_ENTRIES: u64 = 12;
+/// In `DT_RUNPATH`, the executable's directory.
+const ORIGIN: &[u8] = b"$ORIGIN";
+const STB_GLOBAL: u8 = 1;
+const STB_WEAK: u8 = 2;
 const STB_GLOBAL_STT_FUNC: u8 = 0x12;
 const DT_NEEDED: u64 = 1;
 const DT_HASH: u64 = 4;
@@ -66,6 +74,7 @@ const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
 const DT_STRSZ: u64 = 10;
 const DT_SYMENT: u64 = 11;
+const DT_RUNPATH: u64 = 29;
 const DT_FLAGS: u64 = 30;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_BIND_NOW: u64 = 8;
@@ -113,6 +122,8 @@ struct Imports {
     dynsym_at: u64,
     dynstr: Vec<u8>,
     dynstr_at: u64,
+    /// `DT_NEEDED` and `DT_RUNPATH` for the libraries after `libc.so.6`.
+    libraries: Vec<(u64, u64)>,
     rela_at: u64,
     /// The R+W page: `.dynamic`, then `.got`, then padding to the page end.
     dynamic_at: u64,
@@ -123,7 +134,7 @@ struct Imports {
 
 impl Imports {
     // Lays out the read-only tables from `at` (the end of the rodata blocks)
-    fn new(machine: Machine, imports: &[&str], at: u64) -> Self {
+    fn new(machine: Machine, imports: &[&str], libraries: &[String], at: u64) -> Self {
         let mut dynstr = b"\0".to_vec();
         dynstr.extend(LIBC);
         dynstr.push(0);
@@ -134,6 +145,13 @@ impl Imports {
             dynsym.extend(0u16.to_le_bytes()); // st_shndx: SHN_UNDEF
             words(&mut dynsym, &[0, 0]); // st_value, st_size
             dynstr.extend(name.as_bytes());
+            dynstr.push(0);
+        }
+        let mut entries = Vec::new();
+        let names = libraries.iter().map(|name| (DT_NEEDED, name.as_bytes()));
+        for (tag, name) in names.chain((!libraries.is_empty()).then_some((DT_RUNPATH, ORIGIN))) {
+            entries.push((tag, len(&dynstr)));
+            dynstr.extend(name);
             dynstr.push(0);
         }
         // One bucket holding every symbol in one chain: 1, 2, ..., n
@@ -148,7 +166,7 @@ impl Imports {
         let dynstr_at = dynsym_at + len(&dynsym);
         let rela_at = align(dynstr_at + len(&dynstr), RODATA_ALIGN);
         let dynamic_at = align(rela_at + RELA_SIZE * imports.len() as u64, machine.page);
-        let got_at = dynamic_at + DYN_SIZE * DYN_ENTRIES;
+        let got_at = dynamic_at + DYN_SIZE * (DYN_ENTRIES + entries.len() as u64);
         Self {
             machine,
             interp,
@@ -158,6 +176,7 @@ impl Imports {
             dynsym_at,
             dynstr,
             dynstr_at,
+            libraries: entries,
             rela_at,
             dynamic_at,
             got_at,
@@ -229,7 +248,7 @@ impl Imports {
                 ".dynamic",
                 SHT_DYNAMIC,
                 rw,
-                (self.dynamic_at, DYN_SIZE * DYN_ENTRIES),
+                (self.dynamic_at, self.got_at - self.dynamic_at),
                 8,
                 8,
                 0,
@@ -257,7 +276,6 @@ impl Imports {
     fn dynamic(&self) -> Vec<u8> {
         let mut out = Vec::new();
         let entries = [
-            (DT_NEEDED, 1),
             (DT_HASH, BASE + self.hash_at),
             (DT_STRTAB, BASE + self.dynstr_at),
             (DT_SYMTAB, BASE + self.dynsym_at),
@@ -270,7 +288,8 @@ impl Imports {
             (DT_FLAGS_1, DF_1_NOW),
             (0, 0), // DT_NULL
         ];
-        for (tag, value) in entries {
+        let needed = [(DT_NEEDED, 1)].into_iter().chain(self.libraries.clone());
+        for (tag, value) in needed.chain(entries) {
             words(&mut out, &[tag, value]);
         }
         out
@@ -355,7 +374,7 @@ impl Layout {
         let filesz = d.got_end - d.dynamic_at;
         // ld.so rounds the RELRO end down to a page, so it covers the whole page
         let memsz = align(d.got_end, page) - d.dynamic_at;
-        let dyn_size = DYN_SIZE * DYN_ENTRIES;
+        let dyn_size = d.got_at - d.dynamic_at;
         vec![
             (PT_INTERP, PF_R, d.interp, interp, interp, 1),
             text,
@@ -510,7 +529,8 @@ fn section_headers(sections: &[Section], names: &[u32], shstrtab_size: u64) -> V
 
 /// Lays out `functions` (the first is rt0, the entry), `rodata`, and the zeroed 8-byte `bss`
 /// words for `arch`, resolves every relocation, and returns the file image. Each of `imports` (a
-/// `libc.so.6` function) gets an import slot named by [`slot`]; no imports is a static image.
+/// function of `libc.so.6` or of `libraries`, the file names of the host adapters) gets an import slot
+/// named by [`slot`]; no imports is a static image.
 /// `debug` holds the paths that the functions' line maps index, for a debug image.
 ///
 /// # Errors
@@ -523,6 +543,7 @@ pub fn link(
     rodata: &[RoData],
     bss: &[String],
     imports: &[&str],
+    libraries: &[String],
     debug: Option<&[&str]>,
 ) -> Result<Vec<u8>, String> {
     let machine = machine(arch)?;
@@ -554,7 +575,8 @@ pub fn link(
         at += len(&block.bytes);
     }
     let rodata_end = at;
-    let dynamic = (!imports.is_empty()).then(|| Imports::new(machine, imports, rodata_end));
+    let dynamic =
+        (!imports.is_empty()).then(|| Imports::new(machine, imports, libraries, rodata_end));
     if let Some(d) = &dynamic {
         for (i, name) in slots.iter().enumerate() {
             define(&mut symbols, name, d.got_at + 8 * i as u64)?;
@@ -636,6 +658,55 @@ pub fn link(
     Ok(image)
 }
 
+/// The symbols that the shared library `library` exports, or `None` when it is not one for `arch`.
+/// It finds them through the section headers, which every linker writes and `strip` keeps.
+#[must_use]
+pub fn exports(arch: Arch, library: &[u8]) -> Option<HashSet<&str>> {
+    let slice = |at: u64, size: u64| {
+        let at = usize::try_from(at).ok()?;
+        library.get(at..at.checked_add(usize::try_from(size).ok()?)?)
+    };
+    let half = |at: u64| Some(u16::from_le_bytes(slice(at, 2)?.try_into().ok()?));
+    let word = |at: u64| Some(u32::from_le_bytes(slice(at, 4)?.try_into().ok()?));
+    let long = |at: u64| Some(u64::from_le_bytes(slice(at, 8)?.try_into().ok()?));
+    // ELFCLASS64, ELFDATA2LSB; e_type, e_machine
+    if slice(0, 6)? != b"\x7fELF\x02\x01"
+        || half(16)? != ET_DYN
+        || half(18)? != machine(arch).ok()?.em
+    {
+        return None;
+    }
+    let (shoff, shnum) = (long(40)?, u64::from(half(60)?));
+    let section = |index: u64| {
+        let at = shoff.checked_add(index.checked_mul(SHDR_SIZE)?)?;
+        slice(at, SHDR_SIZE).map(|_| at)
+    };
+    let dynsym = (0..shnum)
+        .filter_map(section)
+        .find(|at| word(at + 4) == Some(SHT_DYNSYM))?;
+    // sh_offset, sh_size, and the string table in sh_link
+    let symbols = slice(long(dynsym + 24)?, long(dynsym + 32)?)?;
+    let strings = section(word(dynsym + 40)?.into())?;
+    let strings = slice(long(strings + 24)?, long(strings + 32)?)?;
+    let exported = |symbol: &&[u8]| {
+        let bind = symbol[4] >> 4;
+        let undefined = symbol[6..8] == [0, 0];
+        (bind == STB_GLOBAL || bind == STB_WEAK) && !undefined
+    };
+    let name = |symbol: &[u8]| {
+        let at = u32::from_le_bytes(symbol.first_chunk().copied()?);
+        let name = strings.get(usize::try_from(at).ok()?..)?;
+        let name = &name[..name.iter().position(|&byte| byte == 0)?];
+        std::str::from_utf8(name).ok()
+    };
+    let symbols = symbols
+        .as_chunks::<SYM_BYTES>()
+        .0
+        .iter()
+        .map(|symbol| &symbol[..]);
+    Some(symbols.filter(exported).filter_map(name).collect())
+}
+
 /// Writes `image` to `path` with mode `0755`.
 ///
 /// # Errors
@@ -677,6 +748,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                &[],
                 None
             ),
             Err("internal error: `rt0` refers to undefined symbol `missing`".to_owned())
@@ -696,6 +768,7 @@ mod tests {
                 &[block],
                 &[],
                 &[],
+                &[],
                 None
             ),
             Err("internal error: symbol `rt0` is defined twice".to_owned())
@@ -704,7 +777,16 @@ mod tests {
 
     #[test]
     fn a_pcrel32_is_measured_from_the_end_of_its_field() {
-        let image = link(Arch::Amd64, &[function("rt0", "rt0")], &[], &[], &[], None).unwrap();
+        let image = link(
+            Arch::Amd64,
+            &[function("rt0", "rt0")],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
         // rt0 refers to its own start: -(3 + 4)
         let at = usize::try_from(align(EHDR_SIZE + PHNUM * PHDR_SIZE, FUNCTION_ALIGN)).unwrap() + 3;
         assert_eq!(image[at..at + 4], (-7i32).to_le_bytes());
@@ -721,6 +803,7 @@ mod tests {
             &[function("rt0", "w1")],
             &[block],
             &["w0".to_owned(), "w1".to_owned()],
+            &[],
             &[],
             None,
         )
@@ -740,6 +823,7 @@ mod tests {
             &[],
             &[],
             &["_exit", "write"],
+            &[],
             None,
         )
         .unwrap();
@@ -753,5 +837,100 @@ mod tests {
             end.wrapping_add_signed(disp.into()),
             BASE + 0x2000 + 192 + 8
         );
+    }
+
+    // An image with one import slot, `write`, and the libraries `names`
+    fn dynamic(names: &[&str]) -> Vec<u8> {
+        let libraries: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+        let rt0 = [function("rt0", "got.write")];
+        link(Arch::Amd64, &rt0, &[], &[], &["write"], &libraries, None).unwrap()
+    }
+
+    #[test]
+    fn adapters_follow_libc_and_add_a_runpath() {
+        // `.dynamic` opens 0x2000: (tag, value) pairs up to `DT_NULL`
+        let entries = |image: &[u8]| -> Vec<(u64, u64)> {
+            image[0x2000..]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|word| u64::from_le_bytes(*word))
+                .collect::<Vec<_>>()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[tag, value]| (tag, value))
+                .take_while(|&(tag, _)| tag != 0)
+                .collect()
+        };
+        let image = dynamic(&["liba.so", "libb.so"]);
+        let entries_of = entries(&image);
+        let strings = entries_of.iter().find(|(tag, _)| *tag == DT_STRTAB);
+        let text = |at: u64| {
+            let at = usize::try_from(strings.unwrap().1 - BASE + at).unwrap();
+            let end = image[at..].iter().position(|&byte| byte == 0).unwrap();
+            std::str::from_utf8(&image[at..at + end]).unwrap()
+        };
+        let named: Vec<(u64, &str)> = entries_of
+            .iter()
+            .filter(|(tag, _)| [DT_NEEDED, DT_RUNPATH].contains(tag))
+            .map(|&(tag, at)| (tag, text(at)))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (DT_NEEDED, "libc.so.6"),
+                (DT_NEEDED, "liba.so"),
+                (DT_NEEDED, "libb.so"),
+                (DT_RUNPATH, "$ORIGIN")
+            ]
+        );
+        assert_eq!(entries_of.len(), 14);
+        assert_eq!(entries(&dynamic(&[])).len(), 11);
+    }
+
+    // `image` as a shared library that defines `write`
+    fn library() -> Vec<u8> {
+        let mut image = dynamic(&[]);
+        image[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        let name = image.windows(7).position(|w| w == b"\0write\0").unwrap();
+        let strings = image
+            .windows(12)
+            .position(|w| w == b"\0libc.so.6\0w")
+            .unwrap();
+        let at = u32::try_from(name + 1 - strings).unwrap().to_le_bytes();
+        let symbol = [&at[..], &[STB_GLOBAL_STT_FUNC, 0, 0, 0]].concat();
+        let symbol = image.windows(8).position(|w| w == symbol).unwrap();
+        image[symbol + 6] = 1; // st_shndx: defined
+        image
+    }
+
+    #[test]
+    fn exports_are_the_defined_symbols_of_a_library_for_the_architecture() {
+        let image = library();
+        assert_eq!(exports(Arch::Amd64, &image), Some(HashSet::from(["write"])));
+        assert_eq!(exports(Arch::Arm64, &image), None);
+        assert_eq!(exports(Arch::Wasm32, &image), None);
+        // An executable, and a library that only imports `write`
+        let mut other = dynamic(&[]);
+        assert_eq!(exports(Arch::Amd64, &other), None);
+        other[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        assert_eq!(exports(Arch::Amd64, &other), Some(HashSet::new()));
+    }
+
+    // Any file can be named on the command line
+    #[test]
+    fn a_damaged_library_is_no_panic() {
+        let image = library();
+        for end in 0..image.len() {
+            let _ = exports(Arch::Amd64, &image[..end]);
+        }
+        for at in 0..image.len() {
+            for byte in [0, 0x7f, 0xff] {
+                let mut image = image.clone();
+                image[at] = byte;
+                let _ = exports(Arch::Amd64, &image);
+            }
+        }
     }
 }

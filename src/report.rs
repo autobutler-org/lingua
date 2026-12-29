@@ -39,6 +39,13 @@ pub fn fault(code: &str, path: &str, source: &str, span: Option<Span>) -> String
     }
 }
 
+/// The report of a host adapter's value that is not a `returns`, at the call at `span`.
+#[must_use]
+pub fn bad_host_value(returns: &str, path: &str, source: &str, span: Span) -> String {
+    let header = format!("fault L080: host adapter returned a value that is not a `{returns}`");
+    block(&header, path, Some((span, line_of(source, span))), None)
+}
+
 /// `exception: message`, the position, and the source line with a caret under the span's
 /// first line:
 ///

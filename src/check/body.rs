@@ -2510,15 +2510,8 @@ impl Checker<'_> {
         if !effect_ok || self.is_poisoned(op_id) {
             return None;
         }
-        let d = self.diag(
-            cx.m,
-            "L072",
-            span,
-            format!(
-                "`{what}` has no runtime backend; a built binary cannot call a resource operation"
-            ),
-        );
-        self.resource_calls.push((self.key(cx.m).to_owned(), d));
+        let key = self.key(cx.m).to_owned();
+        self.resource_calls.push((op_id, key, span));
         Some(tx(sig.ret, span, TirKind::ResourceCall(op_id, args)))
     }
 
