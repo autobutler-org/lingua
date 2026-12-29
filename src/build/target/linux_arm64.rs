@@ -7,12 +7,12 @@ use super::c_arm64::{
     ret, sp,
 };
 use super::linux_amd64::{
-    AFFINITY_BYTES, AT_FDCWD, CLOCK_REALTIME, ERRNO, IGNORE_ACTION, MAP_PRIVATE_ANONYMOUS, SIGPIPE,
-    SIGSET_BYTES, STACK_RESERVE, STACK_SIZE, ignore_action,
+    ADAPTER_STACK, AFFINITY_BYTES, AT_FDCWD, CLOCK_REALTIME, ERRNO, IGNORE_ACTION,
+    MAP_PRIVATE_ANONYMOUS, SIGPIPE, SIGSET_BYTES, STACK_RESERVE, STACK_SIZE, ignore_action,
 };
 use crate::build::arch::arm64::{
-    ADD, BHS, CBNZ, CBZ, CMN, MOVWU, RSP, SUB, SVC, X0, X1, X2, X3, X4, X5, X8, X9, X10, X11,
-    address,
+    ADD, BHS, BLO, CBNZ, CBZ, CMN, CMP, MOVWU, RSP, SUB, SVC, X0, X1, X2, X3, X4, X5, X8, X9, X10,
+    X11, X16, X19, X30, address, load_word,
 };
 use crate::build::lir::{RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, Prog, TEXT};
@@ -228,4 +228,28 @@ pub fn c_shims(host: bool) -> Vec<Vec<Prog>> {
         ),
     ]);
     shims
+}
+
+/// The shims of a program with a host adapter, as linux/amd64's.
+#[must_use]
+pub fn adapter_shims() -> Vec<Vec<Prog>> {
+    let mut call = vec![Prog::new(TEXT, Addr::sym("rt.host_call"), Addr::None)];
+    call.extend(load_word("rt.stack_limit", X9));
+    call.extend([
+        op3(SUB, Addr::Imm(ADAPTER_STACK), RSP, X10),
+        op(CMP, reg(X9), reg(X10)),
+        Prog::new(BLO, Addr::None, Addr::Label(0)),
+        mov(sp(0), reg(X16)),
+        mov(Addr::Mem { base: X16, off: 0 }, reg(X16)),
+        mov(sp(8), reg(X0)),
+        mov(sp(16), reg(X1)),
+        mov(reg(X30), reg(X19)),
+        op(CALL, Addr::None, reg(X16)),
+        mov(reg(X19), reg(X30)),
+        ret(),
+        label(0),
+        mov(sp(24), reg(X9)),
+        op(JMP, Addr::None, Addr::sym("rt.fault")),
+    ]);
+    vec![call, c_shim("rt.host_exit", "exit", &[sp(0)], vec![ret()])]
 }

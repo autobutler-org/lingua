@@ -439,6 +439,7 @@ fn folding_agrees_with_the_evaluator() {
             functions: vec![],
             entry,
             host: None,
+            imports: Vec::new(),
             rodata: (0..)
                 .zip(reports)
                 .map(|(index, text)| text_block(&site_symbol(0, index), text))

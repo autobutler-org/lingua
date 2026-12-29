@@ -4,6 +4,7 @@
 //! darwin/arm64, which always links `libSystem`. wasm32 goes from LIR to a module in
 //! `link::wasm`.
 
+pub mod adapter;
 pub mod arch;
 mod cache;
 mod job;
@@ -30,6 +31,7 @@ use std::path::{Path, PathBuf};
 use crate::check::{self, Diagnostic, NOT_YET};
 
 use crate::tir::TirProgram;
+pub use adapter::Adapter;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
@@ -43,7 +45,8 @@ use target::{darwin_arm64, linux_amd64, linux_arm64};
 pub enum Error {
     /// Exit 2: a usage error, not a Lingua diagnostic.
     Usage(String),
-    /// The source does not check, or breaks a link-set rule (`L072`, `L074`, `L075`).
+    /// The source does not check, breaks a link-set rule (`L074`, `L075`), or calls a resource
+    /// whose host adapter is missing (`L072`) or does not implement it (`L081`).
     Diagnostics(Vec<Diagnostic>),
     /// A bug in the backend.
     Internal(String),
@@ -90,17 +93,25 @@ pub fn lower_with(program: &TirProgram, profile: Profile, abi: Abi) -> Result<Li
     Ok(lowered)
 }
 
-/// Lowers for wasm32, which has no `stdio`.
+/// Lowers for wasm32, which has no `stdio` and no host adapters.
 // ponytail: the module's imports for stdin and stdout are not specified (docs/build.md, Open
 // Questions)
 fn lower_wasm(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
     let lowered = lower_with(program, profile, Abi::Stack)?;
     let host = lowered.host.and_then(|(file, span)| {
         let module = program.modules.get(usize::try_from(file).ok()?)?;
-        let summary = "`stdio` is not supported on wasm32 yet";
+        let summary = if lowered.imports.is_empty() {
+            "`stdio` is not supported on wasm32 yet"
+        } else {
+            "a host adapter is not supported on wasm32 yet"
+        };
         let diagnostic = Diagnostic::new(NOT_YET, summary, &module.path)
             .at(&module.source, span)
-            .help("run it with `lingua run`, or build it for a native target");
+            .help(if lowered.imports.is_empty() {
+                "run it with `lingua run`, or build it for a native target"
+            } else {
+                "build it for a native target"
+            });
         Some(Error::Diagnostics(vec![diagnostic]))
     });
     host.map_or(Ok(lowered), Err)
@@ -179,6 +190,7 @@ pub fn view_with(
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+        Stage::Resources => Ok(adapter::called(program)),
         Stage::Check | Stage::Program | Stage::Write => Err(Error::Internal(format!(
             "{stage:?} has no view of a checked program"
         ))),
@@ -208,28 +220,31 @@ fn encode(arch: Arch, function: &lir::LirFn, profile: Profile) -> Result<Encoded
 }
 
 /// Builds a checked TIR program into an executable image, or a wasm module, for `target`, from
-/// any host.
+/// any host. The program has no host adapters.
 ///
 /// # Errors
-/// `Error::Internal` when lowering, encoding, or linking fails.
+/// `L072` for a program that calls a user resource, or `Error::Internal` when lowering,
+/// encoding, or linking fails.
 pub fn build_target(
     program: &TirProgram,
     target: Target,
     link: Link,
     profile: Profile,
 ) -> Result<Vec<u8>, Error> {
-    build_with(program, target, link, profile, |function| {
+    let libraries = adapter::libraries(program, target, link, &[])?;
+    build_with(program, target, link, profile, &libraries, |function| {
         encode(target.arch(), function, profile)
     })
 }
 
-/// [`build_target`] with `encode` for the user and runtime functions, for the standing
-/// runner's cache.
+/// [`build_target`] with the host adapters `libraries`, from [`adapter::libraries`], and with
+/// `encode` for the user and runtime functions, for the standing runner's cache.
 fn build_with(
     program: &TirProgram,
     target: Target,
     link: Link,
     profile: Profile,
+    libraries: &[String],
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     if target == Target::Wasm32 {
@@ -241,11 +256,13 @@ fn build_with(
         bss,
         imports,
     } = objects(program, target, link, profile, encode)?;
+    let imports: Vec<&str> = imports.iter().map(String::as_str).collect();
     match target {
         Target::LinuxAmd64 | Target::LinuxArm64 => {
             let files: Vec<&str> = program.modules.iter().map(|m| m.path.as_str()).collect();
             let debug = (profile == Profile::Debug).then_some(&files[..]);
-            elf::link(target.arch(), &functions, &rodata, &bss, &imports, debug)
+            let arch = target.arch();
+            elf::link(arch, &functions, &rodata, &bss, &imports, libraries, debug)
         }
         Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
         Target::Wasm32 => Err(NO_PROGS.to_owned()),
@@ -265,6 +282,8 @@ fn objects(
     let abi = target.arch().abi(profile);
     let program = lower_with(program, profile, abi)?;
     let host = program.host.is_some();
+    // Only a linux `--dynamic` build has any
+    let adapters = !program.imports.is_empty();
     let (encode_arch, rt0, fault, shims, target_rodata): (EncodeArch, _, _, _, _) = match target {
         Target::LinuxAmd64 => (
             amd64::encode,
@@ -299,6 +318,11 @@ fn objects(
     if host {
         runtime.extend(runtime::host::functions(profile));
     }
+    let adapter_shims = match target {
+        Target::LinuxAmd64 if adapters => linux_amd64::adapter_shims(abi),
+        Target::LinuxArm64 if adapters => linux_arm64::adapter_shims(),
+        _ => Vec::new(),
+    };
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions = std::iter::once(encode_arch(&rt0))
         .chain(
@@ -312,6 +336,7 @@ fn objects(
         .chain(
             std::iter::once(fault)
                 .chain(shims)
+                .chain(adapter_shims)
                 .map(|progs| encode_arch(&progs)),
         )
         .collect::<Result<Vec<_>, _>>()
@@ -328,7 +353,14 @@ fn objects(
         (_, Link::Static) => (&[], &[]),
         (_, Link::Dynamic) => (&linux_amd64::IMPORTS, &linux_amd64::HOST_IMPORTS),
     };
-    let imports = [common, if host { more } else { &[] }].concat();
+    let mut imports: Vec<String> = common.iter().map(|&name| name.to_owned()).collect();
+    if host {
+        imports.extend(more.iter().map(|&name| name.to_owned()));
+    }
+    if adapters {
+        imports.extend(linux_amd64::ADAPTER_IMPORTS.map(str::to_owned));
+        imports.extend(program.imports);
+    }
     let mut bss = runtime::bss(profile);
     if host {
         bss.extend(runtime::host::BSS.map(str::to_owned));
@@ -482,7 +514,8 @@ mod tests {
                         let linked = objects.functions.iter().any(|f| f.name == name);
                         assert_eq!(linked, uses, "{source} {target:?} {link:?} {name}");
                     }
-                    let imported = import.is_some_and(|name| objects.imports.contains(&name));
+                    let imported =
+                        import.is_some_and(|name| objects.imports.iter().any(|i| i == name));
                     assert_eq!(imported, uses && import.is_some(), "{source} {target:?}");
                     let word = objects.bss.iter().any(|name| name == "rt.stdin_buffer");
                     assert_eq!(word, uses);

@@ -1,5 +1,5 @@
-//! The routines behind `stdio` (docs/runtime-resources.md). Only a program that uses it, one
-//! whose [`LirProgram::host`](crate::build::lir::LirProgram) is set, links them, their data, and
+//! The routines behind `stdio` and host adapters (docs/runtime-resources.md). Only a program that
+//! uses one, whose [`LirProgram::host`](crate::build::lir::LirProgram) is set, links them, their data, and
 //! the shims they call: `rt.sys_read(fd, ptr, len) -> n`, `rt.sys_open(path, flags, mode) -> fd`,
 //! `rt.sys_close(fd)`, and `rt.sys_ignore_sigpipe()`. With these, `rt.sys_write` too returns a
 //! negative error number on failure.
@@ -10,12 +10,13 @@ use super::{
 };
 
 /// The stdin buffer, the offsets in it of the first byte not yet read and of the end, and
-/// whether stdin has ended.
-pub const BSS: [&str; 4] = [BUFFER, POSITION, FILLED, ENDED];
+/// whether stdin has ended. Then the last block of [`host_scratch`].
+pub const BSS: [&str; 5] = [BUFFER, POSITION, FILLED, ENDED, SCRATCH];
 const BUFFER: &str = "rt.stdin_buffer";
 const POSITION: &str = "rt.stdin_position";
 const FILLED: &str = "rt.stdin_filled";
 const ENDED: &str = "rt.stdin_ended";
+const SCRATCH: &str = "rt.host_blocks";
 const BUFFER_SIZE: i64 = 64 << 10;
 
 const STDIN_NAME: &str = "rt.stdin_name";
@@ -23,6 +24,10 @@ const STDOUT_NAME: &str = "rt.stdout_name";
 const DEV_NULL: &str = "rt.dev_null";
 /// The same on every target.
 const O_RDWR: i64 = 2;
+
+/// More elements or bytes than any address space holds. As an unsigned number, a negative length
+/// is longer too.
+const MAX_LEN: i64 = 1 << 48;
 
 const STDIN: i64 = 0;
 const STDOUT: i64 = 1;
@@ -51,6 +56,9 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         stdout_write(),
         utf8_valid(),
         io_error(),
+        host_scratch(),
+        host_scratch_free(counted),
+        host_text(),
     ]
 }
 
@@ -380,6 +388,84 @@ fn variant(b: &mut FnBuilder, tag: VReg, payload: VReg) -> VReg {
     b.store(block, 0, tag);
     b.store(block, 8, payload);
     block
+}
+
+/// Stops with `report` when `bad`.
+pub(in crate::build) fn reject_if(b: &mut FnBuilder, bad: VReg, report: VReg) {
+    b.if_(bad, |b| b.call_void("rt.die", &[report]));
+}
+
+/// The length of the C text or list at `from`, whose first word is `items`, or `report` when it
+/// has no such length or a null `items`.
+pub(in crate::build) fn checked_len(
+    b: &mut FnBuilder,
+    items: VReg,
+    from: VReg,
+    report: VReg,
+) -> VReg {
+    let len = b.load(from, 8);
+    let max = b.konst(MAX_LEN);
+    let short = b.cmp(CmpOp::ULt, len, max);
+    let bad = b.cmp_imm(CmpOp::Eq, short, 0);
+    reject_if(b, bad, report);
+    b.if_(len, |b| {
+        let null = b.cmp_imm(CmpOp::Eq, items, 0);
+        reject_if(b, null, report);
+    });
+    len
+}
+
+// rt.host_scratch(bytes) -> ptr: a block that lives until `rt.host_scratch_free`. The word before
+// it links it to the block before it
+fn host_scratch() -> LirFn {
+    let mut b = FnBuilder::new("rt.host_scratch", 1, None);
+    let size = add_n(&mut b, 0, 8);
+    let block = b.call("rt.alloc", &[size]);
+    let last_sym = b.addr(SCRATCH);
+    let last = b.load(last_sym, 0);
+    b.store(block, 0, last);
+    b.store(last_sym, 0, block);
+    let ptr = add_n(&mut b, block, 8);
+    b.ret(Some(ptr));
+    b.finish()
+}
+
+// rt.host_scratch_free(): frees every block of `rt.host_scratch`
+fn host_scratch_free(counted: bool) -> LirFn {
+    let mut b = FnBuilder::new("rt.host_scratch_free", 0, None);
+    let last_sym = b.addr(SCRATCH);
+    let zero = b.konst(0);
+    if counted {
+        let last = b.load(last_sym, 0);
+        let block = var(&mut b, last);
+        b.while_(
+            |_| block,
+            |b| {
+                let before = b.load(block, 0);
+                b.call_void("rt.free", &[block]);
+                b.mov(block, before);
+            },
+        );
+    }
+    b.store(last_sym, 0, zero);
+    b.ret(None);
+    b.finish()
+}
+
+// rt.host_text(from, report) -> text: a copy of the C text at `from`, or `report`
+fn host_text() -> LirFn {
+    let mut b = FnBuilder::new("rt.host_text", 2, None);
+    let (from, report) = (0, 1);
+    let bytes = b.load(from, 0);
+    let len = checked_len(&mut b, bytes, from, report);
+    let valid = b.call("rt.utf8_valid", &[bytes, len]);
+    let invalid = b.cmp_imm(CmpOp::Eq, valid, 0);
+    reject_if(&mut b, invalid, report);
+    let text = b.call("rt.text_new", &[len]);
+    let to = add_n(&mut b, text, 8);
+    b.call_void("rt.copy", &[to, bytes, len]);
+    b.ret(Some(text));
+    b.finish()
 }
 
 #[cfg(test)]

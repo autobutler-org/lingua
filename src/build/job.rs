@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::adapter::{self, Adapter};
 use super::arch::Arch;
 use super::cache::Cache;
 use super::{Error, view_with, write_image};
@@ -28,6 +29,8 @@ pub enum Stage {
     /// The checked link set itself, for a caller that shows more than one view of one
     /// check (the playground). It cannot cross the standing runner's socket.
     Program,
+    /// The user resources the link set calls, one per line, for `lingua build --adapter`.
+    Resources,
     /// `lingua build`: link and write `output`. The default.
     Write,
 }
@@ -187,6 +190,8 @@ pub struct Job {
     /// What the executable runs on, and the instructions [`Stage::Asm`] prints. [`Job::new`]
     /// makes a [`Target::LinuxAmd64`] job on every host; the CLI defaults to the host.
     pub target: Target,
+    /// The host adapters. One of a resource that the link set does not call changes nothing.
+    pub adapters: Vec<Adapter>,
     /// Where the executable is written. One-shot `lingua build` uses [`Target::output_name`].
     /// Only [`Stage::Write`] writes it.
     pub output: PathBuf,
@@ -208,6 +213,7 @@ impl Job {
             profile,
             link: Link::Static,
             target: Target::LinuxAmd64,
+            adapters: Vec::new(),
             output: output.as_ref().to_path_buf(),
             stop: Stage::Write,
         }
@@ -262,7 +268,13 @@ impl Job {
             Ok(Verdict::Linked(program)) => program,
         };
         if self.stop == Stage::Program {
-            return Outcome::Program(program);
+            return match adapter::none(
+                &program,
+                "only `lingua build --adapter` links a host adapter",
+            ) {
+                Ok(()) => Outcome::Program(program),
+                Err(err) => Outcome::Failed(err),
+            };
         }
         if self.stop != Stage::Write {
             return match view_with(self.stop, &program, self.profile, self.target.arch()) {
@@ -270,14 +282,15 @@ impl Job {
                 Err(err) => Outcome::Failed(err),
             };
         }
-        let built = match cache {
-            None => super::build_target(&program, self.target, self.link, self.profile),
-            Some(cache) => {
-                super::build_with(&program, self.target, self.link, self.profile, |function| {
-                    cache.encode(refresh, self.target.arch(), function, self.profile)
-                })
-            }
+        let (target, link, profile) = (self.target, self.link, self.profile);
+        let encode = |function: &super::lir::LirFn| match cache {
+            None => super::encode(target.arch(), function, profile),
+            Some(cache) => cache.encode(refresh, target.arch(), function, profile),
         };
+        let built =
+            adapter::libraries(&program, target, link, &self.adapters).and_then(|libraries| {
+                super::build_with(&program, target, link, profile, &libraries, encode)
+            });
         let image = match built {
             Ok(image) => image,
             Err(err) => return Outcome::Failed(err),
@@ -434,7 +447,8 @@ pub enum Outcome {
     Wrote(PathBuf),
     /// The job stopped before [`Stage::Write`]. This is that stage's view; nothing was written.
     Stopped(String),
-    /// The job stopped at [`Stage::Program`]. Nothing was written.
+    /// The job stopped at [`Stage::Program`]. The program calls no user resource. Nothing was
+    /// written.
     Program(Arc<TirProgram>),
     /// Check or link failed. The output path was not written.
     Failed(Error),

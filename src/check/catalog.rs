@@ -168,7 +168,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L072",
-        "A declared provider effect cannot be performed by the host at all (`http_get` in a compiler built without sockets), or `lingua build` sees a runtime resource operation with no backend (`open_orders`). A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable(\"timeout\"))` or `Err(DbUnavailable(\"timeout\"))`. Neither is this code",
+        "A declared provider effect cannot be performed by the host at all (`http_get` in a compiler built without sockets), `lingua build` sees a call of a user resource that has no `--adapter` (`open_orders`), or `lingua run` sees a call of a user resource. The runtime `stdio` operations are never this code. `help:` is the flag to add. A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable(\"timeout\"))` or `Err(DbUnavailable(\"timeout\"))`. Neither is this code",
     ),
     (
         "L073",
@@ -197,6 +197,10 @@ const CATALOG: &[(&str, &str)] = &[
     (
         "L079",
         "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
+    ),
+    (
+        "L080",
+        "A host adapter returned a value that is not of the operation's return type: a bad tag, a value out of range, a null pointer, a negative length, or text that is not UTF-8. Fault header, not an exception, exit 1. Native only. The span is the call",
     ),
     (
         "L081",

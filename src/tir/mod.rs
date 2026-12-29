@@ -132,6 +132,42 @@ pub struct TirProgram {
     pub modules: Vec<TirModule>,
     /// The entry `main`.
     pub main: SymbolId,
+    /// The operations of user resources that the link set calls, in declaration order.
+    pub resources: Vec<HostOperation>,
+}
+
+/// An operation of a user resource, which a host adapter implements (docs/runtime-resources.md,
+/// Host ABI).
+#[derive(Debug, PartialEq)]
+pub struct HostOperation {
+    pub op: SymbolId,
+    /// `fulfillment.db`, as `--adapter` names the resource.
+    pub resource: String,
+    /// The index in `TirProgram.modules` of the module that declares it, and the declaration.
+    pub declared: (usize, Span),
+    /// The parameter types in signature order. The return type is the symbol's.
+    pub params: Vec<Type>,
+    /// The return type as the source spells it, its bounds folded.
+    pub returns: String,
+    /// The C function an adapter exports for it.
+    pub symbol: String,
+    /// The module index and span of each call.
+    pub calls: Vec<(usize, Span)>,
+}
+
+impl HostOperation {
+    /// `db.open_orders`, as its module calls it.
+    #[must_use]
+    pub fn source_name(&self, symbols: &[Symbol]) -> String {
+        let resource = self.resource.rsplit('.').next().unwrap_or_default();
+        format!("{resource}.{}", symbols[self.op as usize].name)
+    }
+
+    /// The C function that releases a result of `symbol`.
+    #[must_use]
+    pub fn release(&self) -> String {
+        format!("{}_release", self.symbol)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -339,7 +375,7 @@ pub enum TirKind {
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
     /// An operation of the prelude resource `stdio`, performed by the host.
     HostCall(HostOp, Vec<TirExpr>),
-    /// Rejected by `L072` before lowering.
+    /// An operation of a user resource, which `TirProgram.resources` describes.
     ResourceCall(SymbolId, Vec<TirExpr>),
     Log(Box<TirExpr>),
     /// Evaluates each binding in order, binding its local, then the body; the body's value.

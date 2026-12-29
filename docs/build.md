@@ -215,7 +215,7 @@ A folded value has no node of its own. The checker replaces each use of a `const
 
 `FsRead`, `CatalogColumns`, `Quote`, and `Unquote` cannot appear in the runtime residue. `lingua1.md` rejects the first two before this point and removes the last two at splice. Lowering treats any of them as an internal compiler error, not a diagnostic. `ResourceCall` may appear in a build when its resource has an adapter. `lingua lir` lowers it with or without one.
 
-**Host stubs.** Lowering adds one function per user operation, `host.<module>.<resource>.<op>`. It builds the C structs of the arguments, zeroes `out`, calls the operation, validates and copies the result, and calls `release`, as [A call](runtime-resources.md#host-abi) specifies. `report` is the address of the call's `L080` site report. The stub is nosplit after a check for its frame plus 1 MiB, which raises `L077`. The boundary layout is separate from [Value representation](#value-representation), which stays internal.
+**Host stubs.** Lowering adds one function per user operation, `host.<module>.<resource>.<op>`. It builds the C structs of the arguments, zeroes `out`, calls the operation, validates and copies the result, and calls `release`, as [A call](runtime-resources.md#host-abi) specifies. `report` is the address of the call's `L080` site report. The stub checks its own frame like any other function, and `rt.host_call` checks that 1 MiB is left for the adapter. Both raise `L077`, at the resource declaration. The boundary layout is separate from [Value representation](#value-representation), which stays internal.
 
 **Tail calls.** A `return` of a call to a user function reuses the frame instead of growing the stack. The arguments are evaluated in source order into new vregs (through the checker's `Let` when named arguments are out of order), so an argument can still read the current parameters, and are then moved into the parameter vregs. A call of the enclosing function itself jumps to `blocks[0]`, after the prologue, so the stack check runs once per real call. A call of another function ends the block in `TailCall`, which tears the frame down and jumps to the callee's entry; its prologue and stack check run at the same depth as this function's did. Either way deep tail recursion, mutual or not, never faults `L077`. Only a call whose result is returned directly counts: `return 1 + g(n - 1)` still calls. Prelude calls are not tail calls.
 
@@ -426,7 +426,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 ### Runtime
 
-The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program, except for the `stdio` routines in `src/build/runtime/host.rs`, which only a program that uses `stdio` links. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every other runtime routine (about 10 KiB).
+The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program, except for the `stdio` and host adapter routines in `src/build/runtime/host.rs`, which only a program that uses one of them links. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every other runtime routine (about 10 KiB).
 
 Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits with `main`'s result word when `main` returns an integer, and 0 when it returns `Nothing`. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
@@ -450,6 +450,9 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.fs_write` | `(path, text) -> Result` | opens with `O_WRONLY`, `O_CREAT`, `O_TRUNC`, and mode `0666`, writes, closes. The same U+0000 rule |
 | `rt.utf8_valid` | `(ptr, len) -> 0/1` | input, files, and adapter text |
 | `rt.io_error` | `(errno, subject) -> Err` | `ENOENT` is `PathNotFound`, `EACCES` and `EPERM` are `AccessDenied`, the rest `IoFailed`. The three numbers are the same on every target |
+| `rt.host_scratch` | `(bytes) -> ptr` | a block for a C struct of `in` or `out`, linked to the one before it |
+| `rt.host_scratch_free` | `()` | frees every such block in release, once the adapter's `release` has returned |
+| `rt.host_text` | `(from, report) -> text` | checks the C text at `from` and copies it, or `rt.die(report)` |
 | `rt.clock_now` | `() -> i64` | `clock_gettime(CLOCK_REALTIME)`, returns `tv_sec` |
 | `rt.bytes_eq` | `(p, q, n) -> 0/1` | 8 bytes at a time, then the last `n % 8` one at a time |
 | `rt.copy` | `(dst, src, n) -> 0` | the same two loops; the runs do not overlap |
@@ -505,7 +508,8 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 | `rt.sys_open(path, flags, mode) -> fd` | `openat(AT_FDCWD, ...)` | `open` | `_open` |
 | `rt.sys_close(fd)` | `close` | `close` | `_close` |
 | `rt.sys_ignore_sigpipe()` | `rt_sigaction` | `signal` | `_signal` |
-| `rt.host_call(slot, a, b)` | none | loads the slot and calls it with two pointers | the same |
+| `rt.host_call(slot, a, b, report)` | none | faults with `report` unless 1 MiB of stack is left, then loads the slot and calls it with two pointers | the same |
+| `rt.host_exit(code)` | none | `exit`; only with an adapter | `_exit` |
 | `rt.sys_exit(code)` | `exit_group` | `_exit` | `__exit` |
 | `rt.sys_mmap(size) -> ptr or 0` | `mmap`; `-4095..-1` is failure | `mmap`; `MAP_FAILED` (`-1`) is failure | `_mmap`; `MAP_FAILED` is failure |
 | `rt.sys_munmap(ptr, size)` | `munmap` | `munmap` | `_munmap` |
@@ -996,17 +1000,19 @@ Proposed module layout:
 
 ```text
 src/build/mod.rs          driver: link set, L072/L074/L075, target choice, write
+src/build/adapter.rs      --adapter: L072, L081, and the libraries to link
 src/build/lir.rs          LIR types, the builder, dump
 src/build/lower.rs        lowering from TIR, sites
+src/build/lower/host.rs   host stubs: the C layout, validation, L080
 src/build/runtime.rs      rt.* routines as LIR builders
-src/build/runtime/host.rs the rt.* routines only a program that uses stdio links
+src/build/runtime/host.rs the rt.* routines only a program that uses stdio or an adapter links
 src/build/lir_eval.rs     test-only LIR evaluator
 src/build/prog.rs         Prog, Addr, As generic range, dump
 src/build/arch/amd64.rs   selection and encoding table
 src/build/arch/arm64.rs   selection and encoding table
 src/build/target/         rt0, raw shims per os/arch, C shims per arch
 src/build/link/mod.rs     import slot names, layout and relocation shared by ELF and Mach-O
-src/build/link/elf.rs     ELF64 writer, static and --dynamic
+src/build/link/elf.rs     ELF64 writer, static and --dynamic; the symbols of an adapter
 src/build/link/dwarf.rs   .debug_line of a debug ELF image
 src/build/link/macho.rs   Mach-O writer, bind opcodes, code signature
 src/sha256.rs             SHA-256
@@ -1026,7 +1032,7 @@ src/sha256.rs             SHA-256
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
 | Binary output drifts from interpreter output | Low | Reports are rendered by the interpreter's own function at build time. Parity fixtures |
 | Misaligned `SP` at a `libSystem` call on arm64 | Low | Frames are multiples of 16 by construction. Container and end-to-end tests on darwin |
-| The C library misbehaves for an adapter in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64 only. Details in [Risks](runtime-resources.md#risks) |
+| The C library misbehaves for an adapter in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64 and arm64. Details in [Risks](runtime-resources.md#risks) |
 | `percent` 64-bit identity is wrong | Low | Exhaustive test at `of = INT_MAX`, random tests against `u128` |
 
 ---

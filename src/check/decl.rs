@@ -80,7 +80,7 @@ pub(super) struct Checker<'a> {
     pub variants: HashMap<SymbolId, Vec<SymbolId>>,
     pub resource_ops: HashMap<SymbolId, SymbolId>,
     pub poisoned: HashSet<SymbolId>,
-    pub resource_calls: Vec<(String, Diagnostic)>,
+    pub resource_calls: Vec<(SymbolId, String, Span)>,
     pub prelude: Vec<(&'static str, Binding)>,
     /// Where each type, function, const, and resource is declared: module and decl index.
     pub decl_of: HashMap<SymbolId, (usize, usize)>,

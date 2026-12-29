@@ -12,12 +12,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Input, Job, Link, Outcome, Profile, Runner, Stage, Target};
+use super::{Adapter, Error, Input, Job, Link, Outcome, Profile, Runner, Stage, Target};
 use crate::check::{Cache, Options};
 
 // Every message starts with the sender's version and a kind. `STOP` and `STOPPED` keep this shape
 // and these numbers in every version, so any lingua can stop any runner.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const JOBS: u8 = 1;
 const STOP: u8 = 2;
 const OUTCOMES: u8 = 3;
@@ -380,6 +380,7 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             Stage::Lir => 2,
             Stage::Asm => 3,
             Stage::Write => 4,
+            Stage::Resources => 5,
             Stage::Program => {
                 return Err(ServeError::Usage(
                     "a checked program cannot cross the standing runner's socket; run the job in-process"
@@ -392,6 +393,11 @@ fn encode_jobs(cwd: &str, jobs: &[Job]) -> Result<Vec<u8>, ServeError> {
             None => push_str(&mut body, "")?,
         }
         push_str(&mut body, path_text(&job.output)?)?;
+        push_u32(&mut body, job.adapters.len())?;
+        for adapter in &job.adapters {
+            push_str(&mut body, &adapter.resource)?;
+            push_str(&mut body, path_text(&adapter.path)?)?;
+        }
         push_u32(&mut body, paths.len())?;
         for path in paths {
             push_str(&mut body, path_text(path)?)?;
@@ -578,10 +584,20 @@ impl<'a> Reader<'a> {
             2 => Stage::Lir,
             3 => Stage::Asm,
             4 => Stage::Write,
+            5 => Stage::Resources,
             _ => return None,
         };
         let source_root = self.string()?;
         let output = self.path()?;
+        let count = self.u32()?;
+        if count > 10_000 {
+            return None;
+        }
+        let mut adapters = Vec::with_capacity(usize_from_u32(count));
+        for _ in 0..count {
+            let (resource, path) = (self.string()?, self.path()?);
+            adapters.push(Adapter { resource, path });
+        }
         let count = self.u32()?;
         if count > 10_000 {
             return None;
@@ -602,6 +618,7 @@ impl<'a> Reader<'a> {
         Some(Job {
             link,
             target,
+            adapters,
             stop,
             ..Job::new(paths, options, profile, output)
         })
@@ -691,8 +708,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ErrorKind, Input, JOBS, Job, Link, MAX_MESSAGE, Outcome, Profile, REFUSED, Request, STOP,
-        STOPPED, ServeError, Stage, Target, UnixListener, UnixStream, VERSION, bind,
+        Adapter, ErrorKind, Input, JOBS, Job, Link, MAX_MESSAGE, Outcome, Profile, REFUSED,
+        Request, STOP, STOPPED, ServeError, Stage, Target, UnixListener, UnixStream, VERSION, bind,
         decode_outcomes, decode_request, encode_jobs, encode_outcomes, exchange, read_message,
         socket_path, stop, submit, write_frame,
     };
@@ -731,14 +748,20 @@ mod tests {
             target: Target::DarwinArm64,
             ..job
         };
+        let adapters = vec![Adapter {
+            resource: "m.db".to_owned(),
+            path: PathBuf::from("libdb.so"),
+        }];
         let lir = Job {
             stop: Stage::Lir,
+            adapters: adapters.clone(),
             link: Link::Static,
             target: Target::LinuxArm64,
             ..job.clone()
         };
         let amd64 = Job {
             target: Target::LinuxAmd64,
+            stop: Stage::Resources,
             ..job.clone()
         };
         let wasm32 = Job {
@@ -762,6 +785,9 @@ mod tests {
         );
         assert_eq!(jobs[0].stop, Stage::Write);
         assert_eq!(jobs[1].stop, Stage::Lir);
+        assert_eq!(jobs[2].stop, Stage::Resources);
+        assert_eq!(jobs[0].adapters, []);
+        assert_eq!(jobs[1].adapters, adapters);
         assert_eq!(jobs[0].profile, Profile::Release);
         assert_eq!(jobs[0].link, Link::Dynamic);
         assert_eq!(jobs[1].link, Link::Static);
@@ -813,8 +839,8 @@ mod tests {
 
     #[test]
     fn a_runner_refuses_jobs_of_another_version_and_still_stops() {
-        assert_eq!(VERSION, 3);
-        assert_eq!(answer(&[2, JOBS, 9, 9, 9]), (vec![VERSION, REFUSED], false));
+        assert_eq!(VERSION, 4);
+        assert_eq!(answer(&[3, JOBS, 9, 9, 9]), (vec![VERSION, REFUSED], false));
         assert_eq!(answer(&[2, STOP]), (vec![2, STOPPED], true));
         assert_eq!(answer(&[VERSION, STOP]), (vec![VERSION, STOPPED], true));
     }
@@ -844,11 +870,11 @@ mod tests {
             Profile::Debug,
             "lingua-out",
         );
-        let _runner = other_runner(&dir.0, Some(vec![4, REFUSED]));
+        let _runner = other_runner(&dir.0, Some(vec![5, REFUSED]));
         let Err(ServeError::Broken(message)) = submit(&dir.0, &[job]) else {
             panic!("expected a version error");
         };
-        assert!(message.contains("protocol 4"), "{message}");
+        assert!(message.contains("protocol 5"), "{message}");
         assert!(message.contains("lingua build --stop"), "{message}");
 
         let dir = temp("older");

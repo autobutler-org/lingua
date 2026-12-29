@@ -397,8 +397,11 @@ lingua build [--dynamic] [--adapter MODULE.RESOURCE=PATH]... [PATH ...]
 |---|---|
 | a user resource is called and has no adapter | `L072` at each call. Help: `add --adapter fulfillment.db=PATH; lingua header fulfillment.lf prints the interface` |
 | Linux without `--dynamic` | exit 2: `an adapter is a shared library; add --dynamic` |
-| `MODULE.RESOURCE` is called by no job, or is given twice | exit 2, and the message lists the resources that are called |
+| `MODULE.RESOURCE` is called by no job | exit 2, and the message lists the resources that are called |
+| `MODULE.RESOURCE` is given twice | exit 2 |
 | `PATH` does not exist | exit 2 |
+| two different `PATH`s have the same file name | exit 2, because the executable finds an adapter by its file name. One library may implement several resources |
+| `--target wasm32`, or `darwin/arm64` until step 9 of the [plan](#implementation-plan) | exit 2 |
 | `PATH` is not a shared library for the target, or does not export both symbols | `L081` at the resource declaration. Help: the missing symbol, and `rebuild the adapter with the header from lingua header` |
 
 `L072` stays a scan of the whole link set, so building a directory that contains `fulfillment.lf` still needs an adapter when `main` never calls `open_orders`. `stdio` and `fs` are never `L072`.
@@ -426,7 +429,7 @@ TIR gains one node, `HostCall(HostOp, List<TirExpr>)`, where `HostOp` is `StdioR
 | `HostCall(FsWriteText, [p, t])` | `Call rt.fs_write(p, t)` |
 | `ResourceCall(op, args)` | `Call host.<module>.<resource>.<op>(args, report)` |
 
-New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io_error(errno, subject) -> Err`, `rt.host_init()`, and a 64 KiB stdin buffer allocated on first use. `rt.entry` exits with `main`'s result word when `main` returns an integer.
+New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io_error(errno, subject) -> Err`, `rt.host_init()`, `rt.host_text(from, report)`, which validates and copies one `lf_text`, `rt.host_scratch(bytes)` and `rt.host_scratch_free()`, and a 64 KiB stdin buffer allocated on first use. `rt.entry` exits with `main`'s result word when `main` returns an integer.
 
 | Shim | Raw Linux | amd64 / arm64 number | C |
 |---|---|---|---|
@@ -434,14 +437,16 @@ New runtime routines beside those five: `rt.utf8_valid(ptr, len) -> 0/1`, `rt.io
 | `rt.sys_open(path, flags, mode)` | `openat(AT_FDCWD, ...)` | 257 / 56 | `open` |
 | `rt.sys_close(fd)` | `close` | 3 / 57 | `close` |
 | `rt.sys_ignore_sigpipe()` | `rt_sigaction` | 13 / 134 | `signal` |
-| `rt.host_call(slot, a, b)` | none | | loads the slot and calls it with two pointers |
+| `rt.host_call(slot, a, b, report)` | none | | faults with `report`, an `L077`, unless 1 MiB of stack is left, then loads the slot and calls it with two pointers |
+| `rt.host_exit(code)` | none | | `exit`, where a program with no adapter calls `rt.sys_exit` |
 
 - `O_WRONLY` is `1` on both systems. `O_CREAT`, `O_TRUNC`, and `O_CLOEXEC` are `0x40`, `0x200`, and `0x80000` on Linux, and `0x200`, `0x400`, and `0x1000000` on darwin.
 - C `open` is variadic. On `darwin/arm64` a variadic argument goes on the stack, so that shim stores `mode` at `0(SP)` and not in `X2`.
 - `rt.sys_read` and `rt.sys_open` return a negative error number on failure on every target, and so does `rt.sys_write` in a program that uses any of this. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. `read` and `write` retry `EINTR`.
 - A program that uses `stdio`, `fs`, or an adapter runs two more steps before `main`. They are one LIR routine, `rt.host_init`, which `rt.entry` calls first, so rt0 itself does not change. It ignores `SIGPIPE`. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened, and `write_stdout` would write into that file. The Rust runtime does the same for `lingua run`.
 - `rt.host_call` passes a second pointer that `release` does not take. Both C ABIs ignore an extra integer register.
-- The stub is nosplit after a check for its frame plus 1 MiB.
+- The stub checks its own frame like any other function. `rt.host_call` checks the 1 MiB, because it is the last code before the adapter. Both raise `L077` at the resource declaration.
+- The structs of `in` and `out` come from `rt.host_scratch`, and the stub frees them together, after `release`.
 
 A program that uses none of this keeps its present code and imports.
 
@@ -764,7 +769,7 @@ If `Order` later gains a field `total: Cents`, the fingerprint changes. The next
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| The C library misbehaves in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64, with a hand-written entry, an `mmap`'d stack, and the adapter above: `malloc`, `getenv`, `pthread_create`, and buffered `printf` flushed by `exit` all worked. Not checked on arm64, on darwin, or on older glibc. Step 7 of the plan runs it in CI |
+| The C library misbehaves in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64, with a hand-written entry, an `mmap`'d stack, and the adapter above: `malloc`, `getenv`, `pthread_create`, and buffered `printf` flushed by `exit` all worked. The same on arm64. `tests/build_adapter.rs` runs it in CI on amd64. Not checked on darwin or on older glibc |
 | A library asks for the main thread's stack bounds and gets the system stack | Medium | Affects conservative garbage collectors, such as a Go or a Boehm runtime inside the adapter. Documented as unsupported in version 1 |
 | Models call `fs.read` in a function | Low | `L025` with help that names `fs.read_text` |
 | A result is copied, so a large one is in memory twice until `release` | Low | Resources return pages. A debug heap is never freed, so there the copy itself is the larger cost |

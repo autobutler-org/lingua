@@ -134,6 +134,7 @@ impl Program {
             symbols: self.symbols,
             modules: self.modules,
             main,
+            resources: Vec::new(),
         }
     }
 }

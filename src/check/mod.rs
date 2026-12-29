@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use crate::ast::Span;
 use crate::report;
-use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
+use crate::tir::{HostOperation, SymbolId, SymbolKind, TirModule, TirProgram, Type};
 
 pub use catalog::explain;
 pub use header::header;
@@ -240,8 +240,8 @@ pub struct Checked {
     pub modules: Vec<TirModule>,
     /// The keys of the modules named on the command line, closure excluded.
     pub requested: Vec<String>,
-    /// Resource operation calls in each module's residue, for `L072`.
-    resource_calls: Vec<(String, Diagnostic)>,
+    /// Each call of a user resource in the residue: the operation, and the call's module and span.
+    resource_calls: Vec<(SymbolId, String, Span)>,
     /// Functions whose examples do not run (see the module docs).
     pub(crate) skip: HashSet<SymbolId>,
     /// Each product's fields in declaration order.
@@ -331,13 +331,13 @@ impl Package {
     }
 
     pub fn verdict(&self) -> Verdict {
-        Verdict::of(self.check())
+        Verdict::of(self.check(), &self.modules)
     }
 }
 
 impl Verdict {
-    fn of(checked: Result<Checked, Vec<Diagnostic>>) -> Self {
-        match checked.map(link_checked) {
+    fn of(checked: Result<Checked, Vec<Diagnostic>>, loaded: &Loaded) -> Self {
+        match checked.map(|checked| link_checked(checked, loaded)) {
             Err(diagnostics) => Self::Unchecked(diagnostics),
             Ok(Err(diagnostics)) => Self::Unlinked(diagnostics),
             Ok(Ok(program)) => Self::Linked(Arc::new(program)),
@@ -346,7 +346,8 @@ impl Verdict {
 
     /// For one source buffer, with no source root: the playground's input.
     pub fn of_source(key: &str, source: &str) -> Self {
-        Self::of(check_loaded(&package::load_memory(key, source)))
+        let loaded = package::load_memory(key, source);
+        Self::of(check_loaded(&loaded), &loaded)
     }
 }
 
@@ -466,13 +467,16 @@ fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
 }
 
 /// `lingua build`: checks `paths`, then applies the link-set rules: exactly one `main`
-/// (`L074`) with the entry signature (`L075`), and no resource operation
-/// in the residue (`L072`). The link set is every module checked.
+/// (`L074`) with the entry signature (`L075`), and a finite layout for each resource operation
+/// it calls (`L081`). The link set is every module checked. Whether each of those operations has
+/// a host adapter is the caller's to check, with [`without_adapter`].
 ///
 /// # Errors
 /// As [`check`], plus the link-set diagnostics.
 pub fn link(paths: &[PathBuf], options: &Options) -> Result<TirProgram, Error> {
-    link_checked(check(paths, options)?).map_err(Error::Diagnostics)
+    let package = Package::load(paths, options, &parse_module)?;
+    let checked = package.check().map_err(Error::Diagnostics)?;
+    link_checked(checked, &package.modules).map_err(Error::Diagnostics)
 }
 
 /// [`check`] for one source buffer.
@@ -484,15 +488,90 @@ pub(crate) fn check_source(key: &str, source: &str) -> Result<Checked, Error> {
 /// [`link`] for one source buffer.
 #[cfg(test)]
 pub(crate) fn link_source(key: &str, source: &str) -> Result<TirProgram, Error> {
-    link_checked(check_source(key, source)?).map_err(Error::Diagnostics)
+    let loaded = package::load_memory(key, source);
+    let checked = check_loaded(&loaded).map_err(Error::Diagnostics)?;
+    link_checked(checked, &loaded).map_err(Error::Diagnostics)
 }
 
-fn link_checked(checked: Checked) -> Result<TirProgram, Vec<Diagnostic>> {
-    let mut diagnostics: Vec<Diagnostic> = checked
-        .resource_calls
-        .iter()
-        .map(|(_, d)| d.clone())
-        .collect();
+/// `L072` at each call of a resource for which `help` gives what to do about it.
+#[must_use]
+pub fn without_adapter(
+    program: &TirProgram,
+    help: impl Fn(&HostOperation) -> Option<String>,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for operation in &program.resources {
+        let Some(help) = help(operation) else {
+            continue;
+        };
+        let name = operation.source_name(&program.symbols);
+        for &(m, span) in &operation.calls {
+            let module = &program.modules[m];
+            out.push(
+                Diagnostic::new(
+                    "L072",
+                    format!("`{name}` has no host adapter"),
+                    &module.path,
+                )
+                .at(&module.source, span)
+                .help(&help),
+            );
+        }
+    }
+    finish(out)
+}
+
+// The operations of user resources the link set calls, or `L081` for each with no finite layout
+fn host_operations(
+    checked: &Checked,
+    loaded: &Loaded,
+) -> Result<Vec<HostOperation>, Vec<Diagnostic>> {
+    let index = |key: &str| checked.modules.iter().position(|m| m.key == key);
+    let mut out = Vec::new();
+    let mut infinite = Vec::new();
+    for (m, module) in checked.modules.iter().enumerate() {
+        let called = |id: SymbolId| checked.resource_calls.iter().any(|(op, ..)| *op == id);
+        let declares = |(id, ..): &(SymbolId, String, Span)| {
+            checked.symbols[*id as usize].module == module.key
+        };
+        let (Some(source), true) = (
+            loaded.index(&module.key),
+            checked.resource_calls.iter().any(declares),
+        ) else {
+            continue;
+        };
+        for op in header::ops(checked, loaded, source) {
+            if !called(op.id) {
+                continue;
+            }
+            infinite.extend(op.infinite(checked, &loaded.sources[source]));
+            let calls = checked.resource_calls.iter();
+            out.push(HostOperation {
+                op: op.id,
+                resource: format!("{}.{}", module.key, op.resource),
+                declared: (m, op.span),
+                params: op.params.iter().map(|(_, ty)| ty.clone()).collect(),
+                returns: op.returns().to_owned(),
+                calls: calls
+                    .filter(|(id, ..)| *id == op.id)
+                    .filter_map(|(_, key, span)| Some((index(key)?, *span)))
+                    .collect(),
+                symbol: op.symbol,
+            });
+        }
+    }
+    if infinite.is_empty() {
+        Ok(out)
+    } else {
+        Err(infinite)
+    }
+}
+
+fn link_checked(checked: Checked, loaded: &Loaded) -> Result<TirProgram, Vec<Diagnostic>> {
+    let (resources, mut diagnostics) = match host_operations(&checked, loaded) {
+        Ok(resources) => (resources, Vec::new()),
+        Err(infinite) => (Vec::new(), infinite),
+    };
     let mains: Vec<(usize, usize)> = checked
         .modules
         .iter()
@@ -547,6 +626,7 @@ fn link_checked(checked: Checked) -> Result<TirProgram, Vec<Diagnostic>> {
         symbols,
         modules,
         main,
+        resources,
     })
 }
 

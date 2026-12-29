@@ -29,8 +29,9 @@ pub struct Objects {
     pub rodata: Vec<RoData>,
     /// Zeroed 8-byte words.
     pub bss: Vec<String>,
-    /// System library functions, each with an import slot named by [`slot`].
-    pub imports: Vec<&'static str>,
+    /// Functions of the system library and of the host adapters, each with an import slot named by
+    /// [`slot`].
+    pub imports: Vec<String>,
 }
 
 impl Objects {
@@ -180,7 +181,7 @@ mod tests {
             ],
             rodata: ["r0", "r1", "r2"].map(block).to_vec(),
             bss: vec!["w0".to_owned(), "w1".to_owned()],
-            imports: vec!["x", "y"],
+            imports: vec!["x".to_owned(), "y".to_owned()],
         };
         objects.trim();
         let names: Vec<&str> = objects.functions.iter().map(|f| f.name.as_str()).collect();

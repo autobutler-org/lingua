@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Diagnostic, Error, Options, check, compile_program, link};
+use super::{Diagnostic, Error, Options, check, compile_program, link, without_adapter};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -40,7 +40,9 @@ fn codes(source: &str) -> Vec<&'static str> {
 
 fn build_codes(files: &[(&str, &str)]) -> Vec<&'static str> {
     let root = package(files);
-    diagnostics(link(&[root], &Options::default()).map(|_| ()))
+    let missing = |program| without_adapter(&program, |_| Some(String::new()));
+    link(&[root], &Options::default())
+        .map_or_else(|err| diagnostics(Err(err)), missing)
         .iter()
         .map(|d| d.code)
         .collect()
