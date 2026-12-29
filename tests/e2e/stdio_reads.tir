@@ -1,0 +1,122 @@
+(program
+  (main "main")
+  (module "stdio_reads" "stdio_reads.lf"
+    (functions
+      (fn "show"
+        (params
+          (param "line" (result (nominal "StdinLine") (nominal "IoError"))))
+        text
+        pure
+        (examples
+          (example "a line" function
+            (inputs
+              (input "line"
+                (variant "Ok"
+                  (variant "NextLine" (text "a" : text) : (nominal "StdinLine"))
+                  :
+                  (result (nominal "StdinLine") (nominal "IoError")))))
+            (value (text "<a>" : text))))
+        (statements
+          (match
+            (local "line" : (result (nominal "StdinLine") (nominal "IoError")))
+            (arms
+              (arm
+                (variant "Ok" (variant "NextLine" (bind "text#77")))
+                (statements
+                  (return
+                    (concat
+                      (text "<" : text)
+                      (local "text#77" : text)
+                      (text ">" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Ok" (variant "EndOfInput"))
+                (statements (return (text "end" : text))))
+              (arm
+                (variant "Err" (variant "NotUtf8" (bind "what#78")))
+                (statements
+                  (return
+                    (concat
+                      (text "not utf8: " : text)
+                      (local "what#78" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "IoFailed" (bind "what#79")))
+                (statements
+                  (return
+                    (concat
+                      (text "failed: " : text)
+                      (local "what#79" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "PathNotFound" wild))
+                (statements (return (text "not found" : text))))
+              (arm
+                (variant "Err" (variant "AccessDenied" wild))
+                (statements (return (text "denied" : text))))))))
+      (fn "main"
+        (params)
+        (bound 0 255)
+        (writes "stdio")
+        (examples)
+        (statements
+          (let "a"
+            (call "show"
+              (host-call stdio-read-line :
+                (result (nominal "StdinLine") (nominal "IoError")))
+              :
+              text))
+          (let "b"
+            (call "show"
+              (host-call stdio-read-line :
+                (result (nominal "StdinLine") (nominal "IoError")))
+              :
+              text))
+          (let "rest"
+            (match
+              (host-call stdio-read-all : (result text (nominal "IoError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "text#82"))
+                  (expr
+                    (concat
+                      (text "[" : text)
+                      (local "text#82" : text)
+                      (text "]" : text)
+                      :
+                      text)))
+                (arm (variant "Err" wild) (expr (text "bad rest" : text))))
+              :
+              text))
+          (let "c"
+            (call "show"
+              (host-call stdio-read-line :
+                (result (nominal "StdinLine") (nominal "IoError")))
+              :
+              text))
+          (expr
+            (match
+              (host-call stdio-write-stdout
+                (concat
+                  (local "a" : text)
+                  (text " " : text)
+                  (local "b" : text)
+                  (text " " : text)
+                  (local "rest" : text)
+                  (text " " : text)
+                  (local "c" : text)
+                  :
+                  text)
+                :
+                (result nothing (nominal "IoError")))
+              (arms
+                (arm (variant "Ok" (bind "ok")) (expr (local "ok" : nothing)))
+                (arm
+                  (variant "Err" wild)
+                  (statements (return (int 3 : (bound 0 255))))))
+              :
+              nothing))
+          (return (int 0 : (bound 0 255))))))))

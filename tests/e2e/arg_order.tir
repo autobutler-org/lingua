@@ -54,11 +54,11 @@
                 (text "diff " : text)
                 (let
                   (bindings
-                    (binding "arg#79" (call "noisy" (int 1 : int) : int))
-                    (binding "arg#80" (call "noisy" (int 3 : int) : int)))
+                    (binding "arg#83" (call "noisy" (int 1 : int) : int))
+                    (binding "arg#84" (call "noisy" (int 3 : int) : int)))
                   (call "diff"
-                    (local "arg#80" : int)
-                    (local "arg#79" : int)
+                    (local "arg#84" : int)
+                    (local "arg#83" : int)
                     :
                     int)
                   :
@@ -70,11 +70,11 @@
           (let "p"
             (let
               (bindings
-                (binding "arg#81" (call "noisy" (int 2 : int) : int))
-                (binding "arg#82" (call "noisy" (int 1 : int) : int)))
+                (binding "arg#85" (call "noisy" (int 2 : int) : int))
+                (binding "arg#86" (call "noisy" (int 1 : int) : int)))
               (record "Pair"
-                (local "arg#82" : int)
-                (local "arg#81" : int)
+                (local "arg#86" : int)
+                (local "arg#85" : int)
                 :
                 (nominal "Pair"))
               :
@@ -96,11 +96,11 @@
                 (text "max " : text)
                 (let
                   (bindings
-                    (binding "arg#84" (call "noisy" (int 5 : int) : int))
-                    (binding "arg#85" (call "noisy" (int 4 : int) : int)))
+                    (binding "arg#88" (call "noisy" (int 5 : int) : int))
+                    (binding "arg#89" (call "noisy" (int 4 : int) : int)))
                   (call "max"
-                    (local "arg#85" : int)
-                    (local "arg#84" : int)
+                    (local "arg#89" : int)
+                    (local "arg#88" : int)
                     :
                     int)
                   :
@@ -112,12 +112,12 @@
           (let "parts"
             (let
               (bindings
-                (binding "arg#86" (call "noisy_text" (text "," : text) : text))
-                (binding "arg#87"
+                (binding "arg#90" (call "noisy_text" (text "," : text) : text))
+                (binding "arg#91"
                   (call "noisy_text" (text "x,y" : text) : text)))
               (call "split"
-                (local "arg#87" : text)
-                (local "arg#86" : text)
+                (local "arg#91" : text)
+                (local "arg#90" : text)
                 :
                 (list text))
               :
@@ -141,13 +141,13 @@
                 (call "length"
                   (let
                     (bindings
-                      (binding "arg#89"
+                      (binding "arg#93"
                         (list (call "noisy" (int 7 : int) : int) : (list int)))
-                      (binding "arg#90"
+                      (binding "arg#94"
                         (list (call "noisy" (int 6 : int) : int) : (list int))))
                     (call "join"
-                      (local "arg#90" : (list int))
-                      (local "arg#89" : (list int))
+                      (local "arg#94" : (list int))
+                      (local "arg#93" : (list int))
                       :
                       (list int))
                     :
@@ -165,7 +165,7 @@
                 (text "never " : text)
                 (let
                   (bindings
-                    (binding "arg#92"
+                    (binding "arg#96"
                       (range -9223372036854775807 int-max)
                       (add
                         (local "top" : int)
@@ -173,10 +173,10 @@
                         :
                         int
                         (range -9223372036854775807 int-max)))
-                    (binding "arg#93" (call "noisy" (int 9 : int) : int)))
+                    (binding "arg#97" (call "noisy" (int 9 : int) : int)))
                   (call "diff"
-                    (local "arg#93" : int)
-                    (local "arg#92" : int (range -9223372036854775807 int-max))
+                    (local "arg#97" : int)
+                    (local "arg#96" : int (range -9223372036854775807 int-max))
                     :
                     int)
                   :

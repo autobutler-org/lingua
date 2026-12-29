@@ -683,7 +683,12 @@ impl<'a> Machine<'a> {
                     "exception \"{message}\" aborted the comptime evaluation of {what} at {}",
                     self.place(raised)
                 );
-                self.diagnostic("L058", at, summary)
+                let d = self.diagnostic("L058", at, summary);
+                // `or fail` discarded the reason
+                match &self.failed {
+                    Some(failed) => d.help(failed),
+                    None => d,
+                }
             }
             Stop::Heap(at) => self.diagnostic(
                 "L047",
@@ -890,7 +895,8 @@ pub(crate) enum Root<'t> {
 
 /// Evaluates the comptime root `root` in module `m` with fuel `100_000`: a `const` initializer,
 /// a bound, a `comptime` expression, or a provider body, which `what` names for `L058`.
-/// Provider effects run in the source root of `loaded`. What it used is recorded in `costs`.
+/// Provider effects run in the source root of `loaded`, and `calls` is the root's `http_get`
+/// calls. What it used is recorded in `costs`.
 ///
 /// # Errors
 /// A missing function, an effect when `loaded` is `None`, or the root's fault (`L040`,
@@ -900,7 +906,7 @@ pub(crate) fn fold(
     symbols: &[Symbol],
     files: Vec<File<'_>>,
     functions: Functions<'_>,
-    loaded: Option<&crate::check::Loaded>,
+    loaded: Option<(&crate::check::Loaded, &crate::http::Calls)>,
     m: usize,
     root: Root<'_>,
     what: &str,

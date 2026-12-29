@@ -1237,6 +1237,7 @@ mod tests {
             rodata: Vec::new(),
             sites: Vec::new(),
             shapes: Vec::new(),
+            host: None,
         }
     }
 

@@ -419,7 +419,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 ### Runtime
 
-The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every runtime routine (about 10 KiB).
+The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program, except for the `stdio` routines in `src/build/runtime/host.rs`, which only a program that uses `stdio` links. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every other runtime routine (about 10 KiB).
 
 Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits with `main`'s result word when `main` returns an integer, and 0 when it returns `Nothing`. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
@@ -433,8 +433,11 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` and `rt.repeat` (`site.oom`), `rt.split`, and `rt.replace` |
 | `rt.write_all` | `(fd, ptr, len) -> 0 or -errno` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
-| `rt.stdin_line` | `() -> Result` | `lingua1.md` `read_line`; fills a 64 KiB buffer allocated on first use |
-| `rt.stdin_all` | `() -> Result` | the rest of the buffer, then the rest of stdin |
+| `rt.host_init` | `()` | ignores `SIGPIPE` and opens `/dev/null` on each closed standard descriptor (see [rt0](#per-target-layer)) |
+| `rt.stdin_fill` | `() -> n` | how many bytes of the 64 KiB buffer are not yet read, after a `read` when there were none; 0 at the end of input, or `-errno`. Maps the buffer on first use, and never reads again after the end |
+| `rt.stdin_text` | `(line) -> text, 0, or -errno` | the bytes to the next newline or to the end of input, in a text that doubles as it grows. 0 when there are none. Not yet checked as UTF-8 |
+| `rt.stdin_line` | `() -> Result` | `lingua1.md` `read_line`, over `rt.stdin_text` |
+| `rt.stdin_all` | `() -> Result` | the rest of the buffer, then the rest of stdin, over `rt.stdin_text` |
 | `rt.stdout_write` | `(text) -> Result` | `rt.write_all` to fd 1. `ponytail:` one system call per `write_stdout`; a buffer flushed at exit, before a read, and before `log` is the upgrade |
 | `rt.fs_read` | `(path) -> Result` | opens, reads to the end, closes. A path with U+0000 is `PathNotFound` with no system call |
 | `rt.fs_write` | `(path, text) -> Result` | opens with `O_WRONLY`, `O_CREAT`, `O_TRUNC`, and mode `0666`, writes, closes. The same U+0000 rule |
@@ -503,7 +506,7 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 
 `mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. `O_WRONLY` is `1` on both systems. `O_CREAT`, `O_TRUNC`, and `O_CLOEXEC` are `0x40`, `0x200`, and `0x80000` on Linux, and `0x200`, `0x400`, and `0x1000000` on darwin. C `open` is variadic, and on `darwin/arm64` a variadic argument goes on the stack, so that shim stores `mode` at `0(SP)` and not in `X2`. `rt.host_call` passes a second pointer that `release` does not take; both C ABIs ignore an extra integer register. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
 
-A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `read`, `write`, `open`, and `close` return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. `read` and `write` retry `EINTR`.
+A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `read`, `write`, and `open` return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. In a program that does not use `stdio`, the C `write` shim leaves out that call and its import, and returns `-1`: only `rt.log` and `rt.die` use it, and they give up on any error. `read` and `write` retry `EINTR`.
 
 darwin has no affinity mask, only a CPU count. Its `rt.sys_getaffinity` writes one byte of `1` for each active CPU, up to the 128-byte buffer, and returns how many it wrote, so `rt.ncpu`'s popcount is the count.
 
@@ -533,7 +536,7 @@ Raw amd64 arguments go in `DI`, `SI`, `DX`, `R10`, `R8`, `R9`, and `syscall` clo
 4. Call `main` with the Lingua ABI.
 5. Exit with `main`'s result when it returns an integer, and 0 otherwise.
 
-A program that uses `stdio`, `fs`, or an adapter takes two more steps before `main`. It ignores `SIGPIPE`, so a write to a closed pipe is an error and not a signal. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened. The Rust runtime does the same for `lingua run`. A program that uses none of this keeps the code and imports it has without them.
+A program that uses `stdio`, `fs`, or an adapter takes two more steps before `main`, in `rt.host_init`, which `rt.entry` calls first. It is LIR, so every target shares it. It ignores `SIGPIPE`, so a write to a closed pipe is an error and not a signal. It also opens `/dev/null` until the descriptor is above 2, and closes that last one. A process started with stdout closed would otherwise give descriptor 1 to the first file it opened. The Rust runtime does the same for `lingua run`. A program that uses none of this keeps the code and imports it has without them.
 
 When `main` returns, a binary with an adapter ends through the C library's `exit`, which flushes C stdio. A fault or an exception ends through `_exit` and does not.
 
@@ -986,6 +989,7 @@ src/build/mod.rs          driver: link set, L072/L074/L075, target choice, write
 src/build/lir.rs          LIR types, the builder, dump
 src/build/lower.rs        lowering from TIR, sites
 src/build/runtime.rs      rt.* routines as LIR builders
+src/build/runtime/host.rs the rt.* routines only a program that uses stdio links
 src/build/lir_eval.rs     test-only LIR evaluator
 src/build/prog.rs         Prog, Addr, As generic range, dump
 src/build/arch/amd64.rs   selection and encoding table
@@ -1060,7 +1064,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 ## Open Questions
 
-**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. Until they are, a `main` that returns an integer compiles, and the module drops the value. An adapter for this target is `L081`, because it has no shared libraries.
+**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. Until they are, a program that uses `stdio` is a diagnostic for this target, which suggests `lingua run`. A `main` that returns an integer compiles, and the module drops the value. An adapter for this target is `L081`, because it has no shared libraries.
 
 **`L077` versus reusing `L047`.** `L047` is the implementation-limit code and already covers heap. Stack exhaustion could be `L047` with summary "stack overflow" instead of a new code. A new code keeps one meaning per code, which is the catalog's stated rule.
 

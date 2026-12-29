@@ -27,7 +27,7 @@ pub mod target {
 
 use std::path::{Path, PathBuf};
 
-use crate::check::{self, Diagnostic};
+use crate::check::{self, Diagnostic, NOT_YET};
 
 use crate::tir::TirProgram;
 use arch::{Arch, Encoded, amd64, arm64};
@@ -88,6 +88,22 @@ pub fn lower_with(program: &TirProgram, profile: Profile, abi: Abi) -> Result<Li
         opt::optimize(&mut lowered);
     }
     Ok(lowered)
+}
+
+/// Lowers for wasm32, which has no `stdio`.
+// ponytail: the module's imports for stdin and stdout are not specified (docs/build.md, Open
+// Questions)
+fn lower_wasm(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
+    let lowered = lower_with(program, profile, Abi::Stack)?;
+    let host = lowered.host.and_then(|(file, span)| {
+        let module = program.modules.get(usize::try_from(file).ok()?)?;
+        let summary = "`stdio` is not supported on wasm32 yet";
+        let diagnostic = Diagnostic::new(NOT_YET, summary, &module.path)
+            .at(&module.source, span)
+            .help("run it with `lingua run`, or build it for a native target");
+        Some(Error::Diagnostics(vec![diagnostic]))
+    });
+    host.map_or(Ok(lowered), Err)
 }
 
 /// Selects amd64 `Prog`s for each user function, as [`Profile::Debug`].
@@ -153,7 +169,7 @@ pub fn view_with(
                 Arch::Amd64 => amd64::dump,
                 Arch::Arm64 => arm64::dump,
                 Arch::Wasm32 => {
-                    return wasm::dump(&lower_with(program, profile, Abi::Stack)?, profile)
+                    return wasm::dump(&lower_wasm(program, profile)?, profile)
                         .map_err(Error::Internal);
                 }
             };
@@ -217,8 +233,7 @@ fn build_with(
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     if target == Target::Wasm32 {
-        return wasm::link(&lower_with(program, profile, Abi::Stack)?, profile)
-            .map_err(Error::Internal);
+        return wasm::link(&lower_wasm(program, profile)?, profile).map_err(Error::Internal);
     }
     let Objects {
         functions,
@@ -248,37 +263,42 @@ fn objects(
 ) -> Result<Objects, Error> {
     type EncodeArch = fn(&[prog::Prog]) -> Result<Encoded, String>;
     let abi = target.arch().abi(profile);
+    let program = lower_with(program, profile, abi)?;
+    let host = program.host.is_some();
     let (encode_arch, rt0, fault, shims, target_rodata): (EncodeArch, _, _, _, _) = match target {
         Target::LinuxAmd64 => (
             amd64::encode,
             linux_amd64::rt0(abi),
             linux_amd64::fault(abi),
             match link {
-                Link::Static => linux_amd64::shims(abi),
-                Link::Dynamic => linux_amd64::c_shims(abi),
+                Link::Static => linux_amd64::shims(abi, host),
+                Link::Dynamic => linux_amd64::c_shims(abi, host),
             },
-            linux_amd64::rodata(),
+            linux_amd64::rodata(host && link == Link::Static),
         ),
         Target::LinuxArm64 => (
             arm64::encode,
             linux_arm64::rt0(),
             linux_arm64::fault(),
             match link {
-                Link::Static => linux_arm64::shims(),
-                Link::Dynamic => linux_arm64::c_shims(),
+                Link::Static => linux_arm64::shims(host),
+                Link::Dynamic => linux_arm64::c_shims(host),
             },
-            linux_arm64::rodata(),
+            linux_arm64::rodata(host && link == Link::Static),
         ),
         Target::DarwinArm64 => (
             arm64::encode,
             darwin_arm64::rt0(),
             linux_arm64::fault(),
-            darwin_arm64::shims(),
+            darwin_arm64::shims(host),
             darwin_arm64::rodata(),
         ),
         Target::Wasm32 => return Err(Error::Internal(NO_PROGS.to_owned())),
     };
-    let program = lower_with(program, profile, abi)?;
+    let mut runtime = runtime::functions(profile);
+    if host {
+        runtime.extend(runtime::host::functions(profile));
+    }
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions = std::iter::once(encode_arch(&rt0))
         .chain(
@@ -286,7 +306,7 @@ fn objects(
                 .functions
                 .iter()
                 .chain([&program.entry])
-                .chain(&runtime::functions(profile))
+                .chain(&runtime)
                 .map(&encode),
         )
         .chain(
@@ -301,16 +321,22 @@ fn objects(
         .into_iter()
         .chain(runtime::rodata())
         .chain(target_rodata)
+        .chain(host.then(runtime::host::rodata).into_iter().flatten())
         .collect();
-    let imports = match (target, link) {
-        (Target::DarwinArm64, _) => darwin_arm64::IMPORTS.to_vec(),
-        (_, Link::Static) => Vec::new(),
-        (_, Link::Dynamic) => linux_amd64::IMPORTS.to_vec(),
+    let (common, more): (&[&str], &[&str]) = match (target, link) {
+        (Target::DarwinArm64, _) => (&darwin_arm64::IMPORTS, &darwin_arm64::HOST_IMPORTS),
+        (_, Link::Static) => (&[], &[]),
+        (_, Link::Dynamic) => (&linux_amd64::IMPORTS, &linux_amd64::HOST_IMPORTS),
     };
+    let imports = [common, if host { more } else { &[] }].concat();
+    let mut bss = runtime::bss(profile);
+    if host {
+        bss.extend(runtime::host::BSS.map(str::to_owned));
+    }
     let mut objects = Objects {
         functions,
         rodata,
-        bss: runtime::bss(profile),
+        bss,
         imports,
     };
     if profile == Profile::Release {
@@ -433,6 +459,35 @@ mod tests {
                     .all(|f| debug.functions.iter().any(|d| d.name == f.name))
             );
             assert_eq!(debug.bss, runtime::bss(Profile::Debug));
+        }
+    }
+
+    #[test]
+    fn only_a_program_that_uses_stdio_links_the_host_routines() {
+        for (source, uses) in [("hello", false), ("stdio_sum", true)] {
+            let program = program(&format!("tests/e2e/{source}.lf"));
+            for (target, link, import) in [
+                (Target::LinuxAmd64, Link::Static, None),
+                (Target::LinuxAmd64, Link::Dynamic, Some("signal")),
+                (Target::LinuxArm64, Link::Static, None),
+                (Target::LinuxArm64, Link::Dynamic, Some("signal")),
+                (Target::DarwinArm64, Link::Dynamic, Some("_signal")),
+            ] {
+                for profile in [Profile::Debug, Profile::Release] {
+                    let objects = objects(&program, target, link, profile, |function| {
+                        encode(target.arch(), function, profile)
+                    })
+                    .unwrap();
+                    for name in ["rt.host_init", "rt.sys_read", "rt.sys_ignore_sigpipe"] {
+                        let linked = objects.functions.iter().any(|f| f.name == name);
+                        assert_eq!(linked, uses, "{source} {target:?} {link:?} {name}");
+                    }
+                    let imported = import.is_some_and(|name| objects.imports.contains(&name));
+                    assert_eq!(imported, uses && import.is_some(), "{source} {target:?}");
+                    let word = objects.bss.iter().any(|name| name == "rt.stdin_buffer");
+                    assert_eq!(word, uses);
+                }
+            }
         }
     }
 

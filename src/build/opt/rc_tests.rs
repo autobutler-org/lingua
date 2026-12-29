@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use crate::build::lir::{Abi, LirProgram, dump};
-use crate::build::lir_eval::{Machine, Run, run_full};
+use crate::build::lir_eval::{Machine, Run, run_full, run_with_stdin};
 use crate::build::runtime::{self, COUNT, SIZE};
 use crate::build::{Profile, lower_with};
 use crate::check::link_source;
@@ -281,4 +281,21 @@ fn join_counts_the_elements_it_shares_and_moves_the_ones_it_need_not() {
         assert_eq!(m.load(ok + 8), a);
         assert_eq!(count(m, a), 3);
     });
+}
+
+#[test]
+fn what_stdio_reads_and_writes_is_freed() {
+    let source = include_str!("../../../tests/e2e/stdio_sum.lf");
+    for (stdin, stdout, exit) in [("1\n2\n\n", "", 2), ("1\n2\n30", "33\n", 0), ("", "0\n", 0)] {
+        let run = run_with_stdin(
+            &lowered(source),
+            Profile::Release,
+            &[b"m"],
+            1000,
+            stdin.as_bytes(),
+        );
+        assert_eq!(run.output.0, stdout.as_bytes(), "{stdin:?}");
+        assert_eq!(run.output.2, exit, "{stdin:?}");
+        assert_eq!(run.live, 0, "{stdin:?}");
+    }
 }

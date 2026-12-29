@@ -9,7 +9,7 @@ use crate::build::lir::{
     Abi, BinOp, Block, ChkOp, CmpOp, FnBuilder, Inst, LirFn, LirProgram, Report, ReportKind, Site,
     Term, dump, site_symbol, text_block,
 };
-use crate::build::lir_eval::{Machine, run_full};
+use crate::build::lir_eval::{Machine, run_full, run_with_stdin};
 use crate::build::{Profile, check, lower_with, runtime};
 use crate::check::Options;
 
@@ -72,10 +72,11 @@ fn eval(source: &Path) -> Result<(Run, [Run; 2]), String> {
         lower(Profile::Release, Abi::Stack)?,
         lower(Profile::Release, Abi::Register)?,
     ];
+    let stdin = &std::fs::read(source.with_extension("stdin")).unwrap_or_default();
     std::thread::scope(|scope| {
         let runs = lowered.each_ref().map(|(lowered, profile)| {
             spawn(scope, move || {
-                run_full(lowered, *profile, &[b"./lingua-out"], MAX_DEPTH)
+                run_with_stdin(lowered, *profile, &[b"./lingua-out"], MAX_DEPTH, stdin)
             })
         });
         let [debug, stack, register] = runs.map(|run| run.join().unwrap());
@@ -437,6 +438,7 @@ fn folding_agrees_with_the_evaluator() {
         let mut program = LirProgram {
             functions: vec![],
             entry,
+            host: None,
             rodata: (0..)
                 .zip(reports)
                 .map(|(index, text)| text_block(&site_symbol(0, index), text))

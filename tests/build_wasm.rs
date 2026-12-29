@@ -444,6 +444,10 @@ fn every_e2e_program_is_valid_and_prints_its_expected_stderr() {
         if source.extension().is_none_or(|ext| ext != "lf") {
             continue;
         }
+        // The module's interface has no stdin or stdout yet; the next test covers these
+        if source.with_extension("stdin").exists() {
+            continue;
+        }
         let expected = |ext| std::fs::read_to_string(source.with_extension(ext));
         // A module has no argv, and names itself `unknown`/`wasm32` as Rust does
         let stderr = expected("stderr")
@@ -465,6 +469,18 @@ fn every_e2e_program_is_valid_and_prints_its_expected_stderr() {
     if has_node() {
         run_all(&workdir("e2e"), runs);
     }
+}
+
+#[test]
+fn stdio_is_a_diagnostic_and_not_a_module() {
+    let source = std::fs::read_to_string(e2e().join("stdio_reads.lf")).unwrap();
+    let text = playground::compile_wasm("m", &source).unwrap_err();
+    assert!(
+        text.contains("`stdio` is not supported on wasm32"),
+        "{text}"
+    );
+    assert!(text.contains("--> m.lf:21:16"), "{text}");
+    assert!(text.contains("lingua run"), "{text}");
 }
 
 #[test]

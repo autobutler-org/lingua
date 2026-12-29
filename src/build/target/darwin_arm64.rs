@@ -3,7 +3,9 @@
 //! stub is linux/arm64's, which makes no system call. Nothing here names `X18`, which darwin
 //! reserves.
 
-use super::c_arm64::{c_shim, call_c, common_shims, label, mov, op, op3, reg, ret, sp};
+use super::c_arm64::{
+    c_shim, call_c, common_shims, label, mov, op, op3, open_result, reg, ret, sp,
+};
 use super::linux_amd64::{AFFINITY_BYTES, STACK_RESERVE, STACK_SIZE};
 use crate::build::arch::arm64::{
     ADD, BLT, CBNZ, CBZ, CMP, LSL, MOVBU, MOVD, MOVWU, RSP, SUB, X0, X1, X2, X3, X4, X9, X10, X11,
@@ -28,6 +30,10 @@ pub const IMPORTS: [&str; 8] = [
     "_pthread_threadid_np",
     "_sysctlbyname",
 ];
+
+/// What the shims of `runtime::host` call besides [`IMPORTS`].
+pub const HOST_IMPORTS: [&str; 5] = ["_read", "_open", "_close", "_signal", ERRNO];
+const ERRNO: &str = "___error";
 
 /// `Process.os` and `Process.arch`, and the `sysctl` name of the CPU count.
 #[must_use]
@@ -150,10 +156,26 @@ fn affinity() -> Vec<Prog> {
     out
 }
 
-/// The shims, one function each.
+// rt.sys_open(path, flags, mode) -> fd. `open` is variadic, and darwin passes `mode`, a variadic
+// argument, on the stack: here at 0(RSP), over `path`, which is in its register by then.
+fn open() -> Vec<Prog> {
+    let mut out = vec![
+        Prog::new(TEXT, Addr::sym("rt.sys_open"), Addr::None),
+        mov(sp(0), reg(X0)),
+        mov(sp(8), reg(X1)),
+        mov(sp(16), reg(X2)),
+        mov(reg(X2), sp(0)),
+    ];
+    out.extend(call_c("_open"));
+    out.extend(open_result(ERRNO));
+    out
+}
+
+/// The shims, one function each, with those of `runtime::host` if `host`.
 #[must_use]
-pub fn shims() -> Vec<Vec<Prog>> {
-    let mut shims = common_shims("_", MAP_PRIVATE_ANON);
+pub fn shims(host: bool) -> Vec<Vec<Prog>> {
+    let mut shims = common_shims("_", MAP_PRIVATE_ANON, host.then_some(ERRNO));
+    shims.extend(host.then(open));
     shims.extend([
         // pthread_threadid_np(0, buf) writes the calling thread's 64-bit id straight into the
         // result slot

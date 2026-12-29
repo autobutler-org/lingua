@@ -1,3 +1,4 @@
 *.lf -text
 *.tokens -text
 *.err -text
+*.stdin -text

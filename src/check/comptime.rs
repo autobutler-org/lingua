@@ -55,10 +55,12 @@ impl Checker<'_> {
 
     /// Evaluates the comptime root `root` in module `m` to a value; see [`Self::fold`].
     pub(super) fn eval_root(&mut self, m: usize, root: Root<'_>, what: &str) -> Option<Value> {
+        let calls = crate::http::Calls::default();
         // ponytail: a call of an unchecked function stops the run, checks that body, and
         // folds again from the start, so a root re-runs once per function it reaches; walk the
         // root's calls up front if a root that reaches many functions gets slow.
         loop {
+            calls.restart();
             let folded = {
                 let files = self
                     .loaded
@@ -75,7 +77,7 @@ impl Checker<'_> {
                     .filter(|(id, _)| !self.tainted.contains(id))
                     .map(|(id, (m, f))| (*id, (*m, f)))
                     .collect();
-                let loaded = (!self.is_dry()).then_some(self.loaded);
+                let loaded = (!self.is_dry()).then_some((self.loaded, &calls));
                 let costs = self.loaded.costs.as_ref();
                 eval::fold(
                     &self.symbols,

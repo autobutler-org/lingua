@@ -141,7 +141,7 @@ impl Checker<'_> {
         let name_span = find_word(self.source(m), span, name);
         let generated = if self.provider_effect(m, span, effect) {
             let cached = self.cache_file(m).map(|decls| decls.get(name).cloned());
-            let refused = self.loaded.cache.refuses(effect);
+            let refused = self.loaded.refuses(effect);
             let run = matches!(cached, Some(None)) && refused.is_none();
             let stmts = self.generative_body(m, name, name_span, effect, body, !run);
             match (stmts, cached) {
@@ -342,7 +342,7 @@ impl Checker<'_> {
             })
         };
         let hit = |c: &Vec<Option<Generated>>| !c.is_empty() && c.iter().all(Option::is_some);
-        let refused = self.loaded.cache.refuses(effect);
+        let refused = self.loaded.refuses(effect);
         let run = refused.is_none() && cached.as_ref().is_some_and(|c| !hit(c));
         let steps = if self.provider_effect(m, span, effect) {
             self.block_steps(m, effect, body, !run)
