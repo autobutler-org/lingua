@@ -15,7 +15,7 @@ use super::{Ast, Functions, NOWHERE, Value};
 use crate::ast::{QuoteBody, Span};
 use crate::tir::{
     CmpOp, HostOp, SymbolId, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind, TirPat, TirStmt,
-    prelude,
+    prelude, self_update,
 };
 
 /// No index: a function not compiled yet, or a fuel group that enters no expression.
@@ -39,6 +39,12 @@ pub(super) enum Op {
     Const(u32),
     Load(u32),
     Store(u32),
+    /// Moves the list in `slot` to where a self-update left a hole for it, the first of the
+    /// top `n` operands, so that nothing else holds the buffer the call may write to.
+    Take {
+        slot: u32,
+        n: u32,
+    },
     Pop,
     List(u32),
     Record(SymbolId, u32),
@@ -267,6 +273,8 @@ struct Compiler<'c, 'a> {
     fuel: Option<usize>,
     /// The index in `Code.fns` of the function, whose branches count; `None` in a root.
     function: Option<u32>,
+    /// The read of the list in the self-update being compiled, and the list's slot.
+    updated: Option<(&'a TirExpr, u32)>,
 }
 
 impl<'c, 'a> Compiler<'c, 'a> {
@@ -277,6 +285,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             locals: 0,
             fuel: None,
             function: None,
+            updated: None,
         }
     }
 
@@ -418,6 +427,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             TirKind::Text(t) => self.constant(Value::Text(t.as_str().into()), span),
             TirKind::Bool(b) => self.op(Op::Bool(*b), span),
             TirKind::Nothing => self.op(Op::Nothing, span),
+            TirKind::Local(_) if self.takes(e).is_some() => self.op(Op::Nothing, span),
             TirKind::Local(id) => match self.slots.get(id) {
                 Some(&slot) => self.op(Op::Load(slot), span),
                 None => self.bug(format!("unbound local {id}").into(), span),
@@ -513,6 +523,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     // `tail` returns the result, in place of this frame when the callee is a user function
     fn call(&mut self, id: SymbolId, args: &'a [TirExpr], span: Span, tail: bool) {
         let n = self.exprs(args);
+        if let Some(slot) = args.first().and_then(|list| self.takes(list)) {
+            self.op(Op::Take { slot, n }, span);
+        }
         let op = if id < prelude::END {
             Op::Prelude(id, n)
         } else if let Some(i) = self.code.function(id) {
@@ -563,8 +576,32 @@ impl<'c, 'a> Compiler<'c, 'a> {
         self.land(exit);
     }
 
+    // The slot of the list that `e` reads for its own update
+    fn takes(&self, e: &TirExpr) -> Option<u32> {
+        let (list, slot) = self.updated?;
+        std::ptr::eq(list, e).then_some(slot)
+    }
+
+    // `set id = e`, a self-update whose read of the list is `list`
+    fn update(&mut self, id: SymbolId, e: &'a TirExpr, list: &'a TirExpr) {
+        let slot = self.slot(id);
+        let temporaries = self.locals;
+        self.updated = Some((list, slot));
+        self.expr(e);
+        self.updated = None;
+        self.op(Op::Store(slot), e.span);
+        // They hold the list too
+        for temporary in temporaries..self.locals {
+            self.op(Op::Nothing, e.span);
+            self.op(Op::Store(temporary), e.span);
+        }
+    }
+
     fn stmt(&mut self, stmt: &'a TirStmt) {
         match stmt {
+            TirStmt::Set(id, e) if let Some(update) = self_update(*id, e) => {
+                self.update(*id, e, update.list);
+            }
             TirStmt::Let(id, e) | TirStmt::Set(id, e) => {
                 self.expr(e);
                 let slot = self.slot(*id);

@@ -1,0 +1,1357 @@
+fn in_place.show params=1 vregs=19 stack=site.0
+b0:
+  v1 = addr str.0
+  v2 = move v1
+  v3 = move v0
+  v4 = load v3, 0
+  v5 = const 0
+  v6 = move v5
+  jump b1
+b1:
+  v7 = lt v6, v4
+  branch v7, b2, b3
+b2:
+  v8 = const 3
+  v9 = shl v6, v8
+  v10 = add v3, v9
+  v11 = load v10, 8
+  v12 = addr str.1
+  v13 = addr str.2
+  v14 = const 40
+  v15 = call rt.alloc(v14)
+  v16 = const 4
+  store v15, 0, v16
+  store v15, 8, v2
+  store v15, 16, v12
+  store v15, 24, v11
+  store v15, 32, v13
+  v17 = call rt.text_concat(v15)
+  v2 = move v17
+  v18 = const 1
+  v6 = add v6, v18
+  jump b1
+b3:
+  ret v2
+
+fn in_place.same params=1 vregs=1 stack=site.1
+b0:
+  ret v0
+
+fn in_place.first_or params=2 vregs=14 stack=site.2
+b0:
+  v2 = const 0
+  v3 = call rt.list_index(v0, v2)
+  v4 = load v3, 0
+  v5 = const 0
+  v6 = eq v4, v5
+  branch v6, b3, b2
+b1:
+  v13 = const 0
+  ret v13
+b2:
+  v9 = load v3, 0
+  v10 = const 1
+  v11 = eq v9, v10
+  branch v11, b5, b4
+b3:
+  v7 = load v3, 8
+  v8 = move v7
+  ret v8
+b4:
+  raise site.3
+b5:
+  v12 = load v3, 8
+  ret v1
+
+fn in_place.put_or_same params=2 vregs=54 stack=site.4
+b0:
+  v2 = move v0
+  v3 = const 0
+  v4 = addr str.3
+  v5 = load v2, 0
+  v6 = le v3, v5
+  branch v6, b1, b2
+b1:
+  v3 = add v5, v5
+  v7 = const 4
+  v8 = lt v3, v7
+  branch v8, b4, b5
+b2:
+  jump b3
+b3:
+  v10 = const 3
+  v11 = shl v5, v10
+  v12 = add v2, v11
+  store v12, 8, v4
+  v13 = const 1
+  v14 = add v5, v13
+  store v2, 0, v14
+  v15 = const 2
+  v16 = mul.chk v1, v15 @site.5
+  v17 = addr str.4
+  v18 = load v2, 0
+  v19 = ult v16, v18
+  branch v19, b7, b8
+b4:
+  v3 = const 4
+  jump b6
+b5:
+  jump b6
+b6:
+  v9 = call rt.grow(v2, v3)
+  v2 = move v9
+  jump b3
+b7:
+  v21 = const 0
+  v22 = eq v3, v21
+  branch v22, b10, b11
+b8:
+  v20 = addr var.prelude.BoundsError.OutOfRange
+  v3 = const 0
+  ret v2
+b9:
+  v27 = addr str.5
+  v28 = load v2, 0
+  v29 = ult v1, v28
+  branch v29, b13, b14
+b10:
+  v23 = call rt.grow(v2, v18)
+  v2 = move v23
+  v3 = move v18
+  jump b12
+b11:
+  jump b12
+b12:
+  v24 = const 3
+  v25 = shl v16, v24
+  v26 = add v2, v25
+  store v26, 8, v17
+  jump b9
+b13:
+  v34 = const 0
+  v35 = eq v3, v34
+  branch v35, b16, b17
+b14:
+  v30 = addr var.prelude.BoundsError.OutOfRange
+  v31 = const 8
+  v32 = call rt.alloc(v31)
+  v33 = const 0
+  store v32, 0, v33
+  ret v32
+b15:
+  v40 = const 1
+  v41 = addr str.4
+  v42 = load v2, 0
+  v43 = ult v40, v42
+  branch v43, b19, b20
+b16:
+  v36 = call rt.grow(v2, v28)
+  v2 = move v36
+  v3 = move v28
+  jump b18
+b17:
+  jump b18
+b18:
+  v37 = const 3
+  v38 = shl v1, v37
+  v39 = add v2, v38
+  store v39, 8, v27
+  jump b15
+b19:
+  v48 = const 0
+  v49 = eq v3, v48
+  branch v49, b22, b23
+b20:
+  v44 = addr var.prelude.BoundsError.OutOfRange
+  v45 = const 8
+  v46 = call rt.alloc(v45)
+  v47 = const 0
+  store v46, 0, v47
+  ret v46
+b21:
+  v3 = const 0
+  ret v2
+b22:
+  v50 = call rt.grow(v2, v42)
+  v2 = move v50
+  v3 = move v42
+  jump b24
+b23:
+  jump b24
+b24:
+  v51 = const 3
+  v52 = shl v40, v51
+  v53 = add v2, v52
+  store v53, 8, v41
+  jump b21
+
+fn in_place.put_or_error params=2 vregs=21 stack=site.6
+b0:
+  v2 = move v0
+  v3 = const 0
+  v4 = const 9
+  v5 = load v2, 0
+  v6 = ult v1, v5
+  branch v6, b1, b2
+b1:
+  v12 = const 0
+  v13 = eq v3, v12
+  branch v13, b4, b5
+b2:
+  v7 = addr var.prelude.BoundsError.OutOfRange
+  v8 = move v7
+  v9 = const 1
+  v10 = const 16
+  v11 = call rt.alloc(v10)
+  store v11, 0, v9
+  store v11, 8, v8
+  ret v11
+b3:
+  v3 = const 0
+  v18 = const 0
+  v19 = const 16
+  v20 = call rt.alloc(v19)
+  store v20, 0, v18
+  store v20, 8, v2
+  ret v20
+b4:
+  v14 = call rt.grow(v2, v5)
+  v2 = move v14
+  v3 = move v5
+  jump b6
+b5:
+  jump b6
+b6:
+  v15 = const 3
+  v16 = shl v1, v15
+  v17 = add v2, v16
+  store v17, 8, v4
+  jump b3
+
+fn in_place.aliases params=1 vregs=224 stack=site.7
+b0:
+  v1 = const 8
+  v2 = call rt.alloc(v1)
+  v3 = const 0
+  store v2, 0, v3
+  v4 = move v2
+  v5 = const 0
+  v6 = const 0
+  v7 = move v0
+  v8 = move v6
+  jump b1
+b1:
+  v9 = lt v8, v7
+  branch v9, b2, b3
+b2:
+  v10 = move v8
+  v11 = call rt.int_to_text(v10)
+  v12 = const 16
+  v13 = call rt.alloc(v12)
+  v14 = const 1
+  store v13, 0, v14
+  store v13, 8, v11
+  v15 = call rt.text_concat(v13)
+  v16 = load v4, 0
+  v17 = le v5, v16
+  branch v17, b4, b5
+b3:
+  v5 = const 0
+  v27 = move v4
+  v28 = addr str.6
+  v29 = load v4, 0
+  v30 = le v5, v29
+  branch v30, b10, b11
+b4:
+  v5 = add v16, v16
+  v18 = const 4
+  v19 = lt v5, v18
+  branch v19, b7, b8
+b5:
+  jump b6
+b6:
+  v21 = const 3
+  v22 = shl v16, v21
+  v23 = add v4, v22
+  store v23, 8, v15
+  v24 = const 1
+  v25 = add v16, v24
+  store v4, 0, v25
+  v26 = const 1
+  v8 = add v8, v26
+  jump b1
+b7:
+  v5 = const 4
+  jump b9
+b8:
+  jump b9
+b9:
+  v20 = call rt.grow(v4, v5)
+  v4 = move v20
+  jump b6
+b10:
+  v5 = add v29, v29
+  v31 = const 4
+  v32 = lt v5, v31
+  branch v32, b13, b14
+b11:
+  jump b12
+b12:
+  v34 = const 3
+  v35 = shl v29, v34
+  v36 = add v4, v35
+  store v36, 8, v28
+  v37 = const 1
+  v38 = add v29, v37
+  store v4, 0, v38
+  v39 = const 0
+  v40 = addr str.7
+  v41 = load v4, 0
+  v42 = ult v39, v41
+  branch v42, b16, b17
+b13:
+  v5 = const 4
+  jump b15
+b14:
+  jump b15
+b15:
+  v33 = call rt.grow(v4, v5)
+  v4 = move v33
+  jump b12
+b16:
+  v44 = const 0
+  v45 = eq v5, v44
+  branch v45, b19, b20
+b17:
+  v43 = addr var.prelude.BoundsError.OutOfRange
+  raise site.8
+b18:
+  v50 = call in_place.show(v27)
+  v51 = addr str.8
+  v5 = const 0
+  v52 = call in_place.show(v4)
+  v53 = const 32
+  v54 = call rt.alloc(v53)
+  v55 = const 3
+  store v54, 0, v55
+  store v54, 8, v50
+  store v54, 16, v51
+  store v54, 24, v52
+  v56 = call rt.text_concat(v54)
+  v57 = call rt.log(v56)
+  v5 = const 0
+  v58 = call in_place.same(v4)
+  v59 = move v58
+  v60 = const 0
+  v61 = addr str.9
+  v62 = load v4, 0
+  v63 = ult v60, v62
+  branch v63, b22, b23
+b19:
+  v46 = call rt.grow(v4, v41)
+  v4 = move v46
+  v5 = move v41
+  jump b21
+b20:
+  jump b21
+b21:
+  v47 = const 3
+  v48 = shl v39, v47
+  v49 = add v4, v48
+  store v49, 8, v40
+  jump b18
+b22:
+  v65 = const 0
+  v66 = eq v5, v65
+  branch v66, b25, b26
+b23:
+  v64 = addr var.prelude.BoundsError.OutOfRange
+  raise site.9
+b24:
+  v71 = addr str.3
+  v72 = load v4, 0
+  v73 = le v5, v72
+  branch v73, b28, b29
+b25:
+  v67 = call rt.grow(v4, v62)
+  v4 = move v67
+  v5 = move v62
+  jump b27
+b26:
+  jump b27
+b27:
+  v68 = const 3
+  v69 = shl v60, v68
+  v70 = add v4, v69
+  store v70, 8, v61
+  jump b24
+b28:
+  v5 = add v72, v72
+  v74 = const 4
+  v75 = lt v5, v74
+  branch v75, b31, b32
+b29:
+  jump b30
+b30:
+  v77 = const 3
+  v78 = shl v72, v77
+  v79 = add v4, v78
+  store v79, 8, v71
+  v80 = const 1
+  v81 = add v72, v80
+  store v4, 0, v81
+  v82 = call in_place.show(v59)
+  v83 = addr str.8
+  v5 = const 0
+  v84 = call in_place.show(v4)
+  v85 = const 32
+  v86 = call rt.alloc(v85)
+  v87 = const 3
+  store v86, 0, v87
+  store v86, 8, v82
+  store v86, 16, v83
+  store v86, 24, v84
+  v88 = call rt.text_concat(v86)
+  v89 = call rt.log(v88)
+  v5 = const 0
+  v5 = const 0
+  v90 = const 24
+  v91 = call rt.alloc(v90)
+  v92 = const 2
+  store v91, 0, v92
+  store v91, 8, v4
+  store v91, 16, v4
+  v93 = move v91
+  v94 = const 0
+  v95 = addr str.10
+  v96 = load v4, 0
+  v97 = ult v94, v96
+  branch v97, b34, b35
+b31:
+  v5 = const 4
+  jump b33
+b32:
+  jump b33
+b33:
+  v76 = call rt.grow(v4, v5)
+  v4 = move v76
+  jump b30
+b34:
+  v99 = const 0
+  v100 = eq v5, v99
+  branch v100, b37, b38
+b35:
+  v98 = addr var.prelude.BoundsError.OutOfRange
+  raise site.10
+b36:
+  v105 = addr str.4
+  v106 = load v4, 0
+  v107 = le v5, v106
+  branch v107, b40, b41
+b37:
+  v101 = call rt.grow(v4, v96)
+  v4 = move v101
+  v5 = move v96
+  jump b39
+b38:
+  jump b39
+b39:
+  v102 = const 3
+  v103 = shl v94, v102
+  v104 = add v4, v103
+  store v104, 8, v95
+  jump b36
+b40:
+  v5 = add v106, v106
+  v108 = const 4
+  v109 = lt v5, v108
+  branch v109, b43, b44
+b41:
+  jump b42
+b42:
+  v111 = const 3
+  v112 = shl v106, v111
+  v113 = add v4, v112
+  store v113, 8, v105
+  v114 = const 1
+  v115 = add v106, v114
+  store v4, 0, v115
+  v116 = move v93
+  v117 = load v116, 0
+  v118 = const 0
+  v119 = move v118
+  jump b46
+b43:
+  v5 = const 4
+  jump b45
+b44:
+  jump b45
+b45:
+  v110 = call rt.grow(v4, v5)
+  v4 = move v110
+  jump b42
+b46:
+  v120 = lt v119, v117
+  branch v120, b47, b48
+b47:
+  v121 = const 3
+  v122 = shl v119, v121
+  v123 = add v116, v122
+  v124 = load v123, 8
+  v125 = call in_place.show(v124)
+  v126 = call rt.log(v125)
+  v127 = const 1
+  v119 = add v119, v127
+  jump b46
+b48:
+  v5 = const 0
+  v128 = const 8
+  v129 = call rt.alloc(v128)
+  store v129, 0, v4
+  v130 = move v129
+  v131 = const 0
+  v132 = addr str.11
+  v133 = load v4, 0
+  v134 = ult v131, v133
+  branch v134, b49, b50
+b49:
+  v136 = const 0
+  v137 = eq v5, v136
+  branch v137, b52, b53
+b50:
+  v135 = addr var.prelude.BoundsError.OutOfRange
+  raise site.11
+b51:
+  v142 = load v130, 0
+  v143 = call in_place.show(v142)
+  v144 = addr str.8
+  v5 = const 0
+  v145 = call in_place.show(v4)
+  v146 = const 32
+  v147 = call rt.alloc(v146)
+  v148 = const 3
+  store v147, 0, v148
+  store v147, 8, v143
+  store v147, 16, v144
+  store v147, 24, v145
+  v149 = call rt.text_concat(v147)
+  v150 = call rt.log(v149)
+  v151 = const 8
+  v152 = call rt.alloc(v151)
+  v153 = const 0
+  store v152, 0, v153
+  v154 = move v152
+  v155 = const 0
+  v5 = const 0
+  v154 = move v4
+  v155 = const 0
+  v156 = const 0
+  v157 = addr str.12
+  v158 = load v4, 0
+  v159 = ult v156, v158
+  branch v159, b55, b56
+b52:
+  v138 = call rt.grow(v4, v133)
+  v4 = move v138
+  v5 = move v133
+  jump b54
+b53:
+  jump b54
+b54:
+  v139 = const 3
+  v140 = shl v131, v139
+  v141 = add v4, v140
+  store v141, 8, v132
+  jump b51
+b55:
+  v161 = const 0
+  v162 = eq v5, v161
+  branch v162, b58, b59
+b56:
+  v160 = addr var.prelude.BoundsError.OutOfRange
+  raise site.12
+b57:
+  v167 = addr str.5
+  v168 = load v154, 0
+  v169 = le v155, v168
+  branch v169, b61, b62
+b58:
+  v163 = call rt.grow(v4, v158)
+  v4 = move v163
+  v5 = move v158
+  jump b60
+b59:
+  jump b60
+b60:
+  v164 = const 3
+  v165 = shl v156, v164
+  v166 = add v4, v165
+  store v166, 8, v157
+  jump b57
+b61:
+  v155 = add v168, v168
+  v170 = const 4
+  v171 = lt v155, v170
+  branch v171, b64, b65
+b62:
+  jump b63
+b63:
+  v173 = const 3
+  v174 = shl v168, v173
+  v175 = add v154, v174
+  store v175, 8, v167
+  v176 = const 1
+  v177 = add v168, v176
+  store v154, 0, v177
+  v155 = const 0
+  v178 = call in_place.show(v154)
+  v179 = addr str.8
+  v5 = const 0
+  v180 = call in_place.show(v4)
+  v181 = const 32
+  v182 = call rt.alloc(v181)
+  v183 = const 3
+  store v182, 0, v183
+  store v182, 8, v178
+  store v182, 16, v179
+  store v182, 24, v180
+  v184 = call rt.text_concat(v182)
+  v185 = call rt.log(v184)
+  v5 = const 0
+  v186 = move v4
+  v187 = load v186, 0
+  v188 = const 0
+  v189 = move v188
+  jump b67
+b64:
+  v155 = const 4
+  jump b66
+b65:
+  jump b66
+b66:
+  v172 = call rt.grow(v154, v155)
+  v154 = move v172
+  jump b63
+b67:
+  v190 = lt v189, v187
+  branch v190, b68, b69
+b68:
+  v191 = const 3
+  v192 = shl v189, v191
+  v193 = add v186, v192
+  v194 = load v193, 8
+  v195 = addr str.13
+  v196 = const 24
+  v197 = call rt.alloc(v196)
+  v198 = const 2
+  store v197, 0, v198
+  store v197, 8, v194
+  store v197, 16, v195
+  v199 = call rt.text_concat(v197)
+  v200 = load v4, 0
+  v201 = le v5, v200
+  branch v201, b70, b71
+b69:
+  v5 = const 0
+  v221 = call in_place.show(v4)
+  v222 = call rt.log(v221)
+  v223 = load v4, 0
+  ret v223
+b70:
+  v5 = add v200, v200
+  v202 = const 4
+  v203 = lt v5, v202
+  branch v203, b73, b74
+b71:
+  jump b72
+b72:
+  v205 = const 3
+  v206 = shl v200, v205
+  v207 = add v4, v206
+  store v207, 8, v199
+  v208 = const 1
+  v209 = add v200, v208
+  store v4, 0, v209
+  v210 = const 1
+  v211 = load v4, 0
+  v212 = ult v210, v211
+  branch v212, b76, b77
+b73:
+  v5 = const 4
+  jump b75
+b74:
+  jump b75
+b75:
+  v204 = call rt.grow(v4, v5)
+  v4 = move v204
+  jump b72
+b76:
+  v214 = const 0
+  v215 = eq v5, v214
+  branch v215, b79, b80
+b77:
+  v213 = addr var.prelude.BoundsError.OutOfRange
+  raise site.13
+b78:
+  v220 = const 1
+  v189 = add v189, v220
+  jump b67
+b79:
+  v216 = call rt.grow(v4, v211)
+  v4 = move v216
+  v5 = move v211
+  jump b81
+b80:
+  jump b81
+b81:
+  v217 = const 3
+  v218 = shl v210, v217
+  v219 = add v4, v218
+  store v219, 8, v194
+  jump b78
+
+fn in_place.nested params=1 vregs=213 stack=site.14
+b0:
+  v1 = const 8
+  v2 = call rt.alloc(v1)
+  v3 = const 0
+  store v2, 0, v3
+  v4 = move v2
+  v5 = const 0
+  v6 = const 8
+  v7 = call rt.alloc(v6)
+  v8 = const 0
+  store v7, 0, v8
+  v9 = move v7
+  v10 = const 0
+  v11 = const 0
+  v12 = move v0
+  v13 = move v11
+  jump b1
+b1:
+  v14 = lt v13, v12
+  branch v14, b2, b3
+b2:
+  v15 = move v13
+  v16 = load v9, 0
+  v17 = le v10, v16
+  branch v17, b4, b5
+b3:
+  v37 = const 5
+  v39 = const 0
+  v40 = call rt.list_index(v4, v39)
+  v41 = load v40, 0
+  v42 = const 0
+  v43 = eq v41, v42
+  branch v43, b18, b17
+b4:
+  v10 = add v16, v16
+  v18 = const 4
+  v19 = lt v10, v18
+  branch v19, b7, b8
+b5:
+  jump b6
+b6:
+  v21 = const 3
+  v22 = shl v16, v21
+  v23 = add v9, v22
+  store v23, 8, v15
+  v24 = const 1
+  v25 = add v16, v24
+  store v9, 0, v25
+  v10 = const 0
+  v26 = load v4, 0
+  v27 = le v5, v26
+  branch v27, b10, b11
+b7:
+  v10 = const 4
+  jump b9
+b8:
+  jump b9
+b9:
+  v20 = call rt.grow(v9, v10)
+  v9 = move v20
+  jump b6
+b10:
+  v5 = add v26, v26
+  v28 = const 4
+  v29 = lt v5, v28
+  branch v29, b13, b14
+b11:
+  jump b12
+b12:
+  v31 = const 3
+  v32 = shl v26, v31
+  v33 = add v4, v32
+  store v33, 8, v9
+  v34 = const 1
+  v35 = add v26, v34
+  store v4, 0, v35
+  v36 = const 1
+  v13 = add v13, v36
+  jump b1
+b13:
+  v5 = const 4
+  jump b15
+b14:
+  jump b15
+b15:
+  v30 = call rt.grow(v4, v5)
+  v4 = move v30
+  jump b12
+b16:
+  v50 = load v4, 0
+  v51 = ult v37, v50
+  branch v51, b21, b22
+b17:
+  v46 = load v40, 0
+  v47 = const 1
+  v48 = eq v46, v47
+  branch v48, b20, b19
+b18:
+  v44 = load v40, 8
+  v45 = move v44
+  v38 = move v45
+  jump b16
+b19:
+  raise site.16
+b20:
+  v49 = load v40, 8
+  raise site.15
+b21:
+  v53 = const 0
+  v54 = eq v5, v53
+  branch v54, b24, b25
+b22:
+  v52 = addr var.prelude.BoundsError.OutOfRange
+  raise site.17
+b23:
+  v60 = const 1
+  v61 = call rt.list_index(v4, v60)
+  v62 = load v61, 0
+  v63 = const 0
+  v64 = eq v62, v63
+  branch v64, b29, b28
+b24:
+  v55 = call rt.grow(v4, v50)
+  v4 = move v55
+  v5 = move v50
+  jump b26
+b25:
+  jump b26
+b26:
+  v56 = const 3
+  v57 = shl v37, v56
+  v58 = add v4, v57
+  store v58, 8, v38
+  jump b23
+b27:
+  v71 = load v4, 0
+  v72 = le v5, v71
+  branch v72, b32, b33
+b28:
+  v67 = load v61, 0
+  v68 = const 1
+  v69 = eq v67, v68
+  branch v69, b31, b30
+b29:
+  v65 = load v61, 8
+  v66 = move v65
+  v59 = move v66
+  jump b27
+b30:
+  raise site.19
+b31:
+  v70 = load v61, 8
+  raise site.18
+b32:
+  v5 = add v71, v71
+  v73 = const 4
+  v74 = lt v5, v73
+  branch v74, b35, b36
+b33:
+  jump b34
+b34:
+  v76 = const 3
+  v77 = shl v71, v76
+  v78 = add v4, v77
+  store v78, 8, v59
+  v79 = const 1
+  v80 = add v71, v79
+  store v4, 0, v80
+  v81 = const 0
+  v82 = load v9, 0
+  v83 = load v9, 0
+  v84 = ult v81, v83
+  branch v84, b38, b39
+b35:
+  v5 = const 4
+  jump b37
+b36:
+  jump b37
+b37:
+  v75 = call rt.grow(v4, v5)
+  v4 = move v75
+  jump b34
+b38:
+  v86 = const 0
+  v87 = eq v10, v86
+  branch v87, b41, b42
+b39:
+  v85 = addr var.prelude.BoundsError.OutOfRange
+  raise site.20
+b40:
+  v92 = const 0
+  v93 = move v92
+  v5 = const 0
+  v94 = move v4
+  v95 = load v94, 0
+  v96 = const 0
+  v97 = move v96
+  jump b44
+b41:
+  v88 = call rt.grow(v9, v83)
+  v9 = move v88
+  v10 = move v83
+  jump b43
+b42:
+  jump b43
+b43:
+  v89 = const 3
+  v90 = shl v81, v89
+  v91 = add v9, v90
+  store v91, 8, v82
+  jump b40
+b44:
+  v98 = lt v97, v95
+  branch v98, b45, b46
+b45:
+  v99 = const 3
+  v100 = shl v97, v99
+  v101 = add v94, v100
+  v102 = load v101, 8
+  v103 = move v102
+  v104 = load v103, 0
+  v105 = const 0
+  v106 = move v105
+  jump b47
+b46:
+  v125 = const 0
+  v126 = call rt.list_index(v9, v125)
+  v127 = load v126, 0
+  v128 = const 0
+  v129 = eq v127, v128
+  branch v129, b52, b51
+b47:
+  v107 = lt v106, v104
+  branch v107, b48, b49
+b48:
+  v108 = const 3
+  v109 = shl v106, v108
+  v110 = add v103, v109
+  v111 = load v110, 8
+  v112 = add.chk v93, v111 @site.21
+  v93 = move v112
+  v113 = const 1
+  v106 = add v106, v113
+  jump b47
+b49:
+  v114 = load v102, 0
+  v115 = call rt.int_to_text(v114)
+  v116 = addr str.8
+  v117 = call rt.int_to_text(v93)
+  v118 = const 32
+  v119 = call rt.alloc(v118)
+  v120 = const 3
+  store v119, 0, v120
+  store v119, 8, v115
+  store v119, 16, v116
+  store v119, 24, v117
+  v121 = call rt.text_concat(v119)
+  v122 = call rt.log(v121)
+  v123 = const 1
+  v97 = add v97, v123
+  jump b44
+b50:
+  v136 = move v124
+  v137 = call rt.int_to_text(v136)
+  v138 = const 16
+  v139 = call rt.alloc(v138)
+  v140 = const 1
+  store v139, 0, v140
+  store v139, 8, v137
+  v141 = call rt.text_concat(v139)
+  v142 = call rt.log(v141)
+  v143 = const 8
+  v144 = call rt.alloc(v143)
+  v145 = const 0
+  store v144, 0, v145
+  v146 = move v144
+  v147 = const 0
+  v148 = call rt.int_to_text(v93)
+  v149 = const 16
+  v150 = call rt.alloc(v149)
+  v151 = const 1
+  store v150, 0, v151
+  store v150, 8, v148
+  v152 = call rt.text_concat(v150)
+  v153 = const 16
+  v154 = call rt.alloc(v153)
+  v155 = const 1
+  store v154, 0, v155
+  store v154, 8, v152
+  v156 = move v154
+  v157 = const 0
+  v158 = const 0
+  v159 = const 3
+  v160 = move v159
+  v161 = move v158
+  jump b55
+b51:
+  v132 = load v126, 0
+  v133 = const 1
+  v134 = eq v132, v133
+  branch v134, b54, b53
+b52:
+  v130 = load v126, 8
+  v131 = move v130
+  v124 = move v131
+  jump b50
+b53:
+  raise site.23
+b54:
+  v135 = load v126, 8
+  raise site.22
+b55:
+  v162 = lt v161, v160
+  branch v162, b56, b57
+b56:
+  v163 = move v161
+  v164 = load v146, 0
+  v165 = call rt.int_to_text(v164)
+  v166 = const 16
+  v167 = call rt.alloc(v166)
+  v168 = const 1
+  store v167, 0, v168
+  store v167, 8, v165
+  v169 = call rt.text_concat(v167)
+  v170 = load v156, 0
+  v171 = le v157, v170
+  branch v171, b58, b59
+b57:
+  v147 = const 0
+  v200 = move v146
+  v201 = load v200, 0
+  v202 = const 0
+  v203 = move v202
+  jump b73
+b58:
+  v157 = add v170, v170
+  v172 = const 4
+  v173 = lt v157, v172
+  branch v173, b61, b62
+b59:
+  jump b60
+b60:
+  v175 = const 3
+  v176 = shl v170, v175
+  v177 = add v156, v176
+  store v177, 8, v169
+  v178 = const 1
+  v179 = add v170, v178
+  store v156, 0, v179
+  v157 = const 0
+  v180 = const 8
+  v181 = call rt.alloc(v180)
+  store v181, 0, v156
+  v182 = load v146, 0
+  v183 = le v147, v182
+  branch v183, b64, b65
+b61:
+  v157 = const 4
+  jump b63
+b62:
+  jump b63
+b63:
+  v174 = call rt.grow(v156, v157)
+  v156 = move v174
+  jump b60
+b64:
+  v147 = add v182, v182
+  v184 = const 4
+  v185 = lt v147, v184
+  branch v185, b67, b68
+b65:
+  jump b66
+b66:
+  v187 = const 3
+  v188 = shl v182, v187
+  v189 = add v146, v188
+  store v189, 8, v181
+  v190 = const 1
+  v191 = add v182, v190
+  store v146, 0, v191
+  v192 = const 1
+  v193 = eq v163, v192
+  branch v193, b70, b71
+b67:
+  v147 = const 4
+  jump b69
+b68:
+  jump b69
+b69:
+  v186 = call rt.grow(v146, v147)
+  v146 = move v186
+  jump b66
+b70:
+  v157 = const 0
+  v194 = addr str.14
+  v195 = call in_place.first_or(v156, v194)
+  v196 = const 16
+  v197 = call rt.alloc(v196)
+  v198 = const 1
+  store v197, 0, v198
+  store v197, 8, v195
+  v156 = move v197
+  v157 = const 0
+  jump b72
+b71:
+  jump b72
+b72:
+  v199 = const 1
+  v161 = add v161, v199
+  jump b55
+b73:
+  v204 = lt v203, v201
+  branch v204, b74, b75
+b74:
+  v205 = const 3
+  v206 = shl v203, v205
+  v207 = add v200, v206
+  v208 = load v207, 8
+  v209 = load v208, 0
+  v210 = call in_place.show(v209)
+  v211 = call rt.log(v210)
+  v212 = const 1
+  v203 = add v203, v212
+  jump b73
+b75:
+  ret v93
+
+fn in_place.main params=0 vregs=118 stack=site.24
+b0:
+  v0 = const 5
+  v1 = call in_place.aliases(v0)
+  v2 = call rt.int_to_text(v1)
+  v3 = const 16
+  v4 = call rt.alloc(v3)
+  v5 = const 1
+  store v4, 0, v5
+  store v4, 8, v2
+  v6 = call rt.text_concat(v4)
+  v7 = call rt.log(v6)
+  v8 = const 6
+  v9 = call in_place.nested(v8)
+  v10 = call rt.int_to_text(v9)
+  v11 = const 16
+  v12 = call rt.alloc(v11)
+  v13 = const 1
+  store v12, 0, v13
+  store v12, 8, v10
+  v14 = call rt.text_concat(v12)
+  v15 = call rt.log(v14)
+  v16 = const 1
+  v17 = call rt.int_to_text(v16)
+  v18 = const 16
+  v19 = call rt.alloc(v18)
+  v20 = const 1
+  store v19, 0, v20
+  store v19, 8, v17
+  v21 = call rt.text_concat(v19)
+  v22 = const 16
+  v23 = call rt.alloc(v22)
+  v24 = const 1
+  store v23, 0, v24
+  store v23, 8, v21
+  v25 = const 0
+  v26 = call in_place.put_or_same(v23, v25)
+  v27 = call in_place.show(v26)
+  v28 = call rt.log(v27)
+  v29 = const 1
+  v30 = call rt.int_to_text(v29)
+  v31 = const 16
+  v32 = call rt.alloc(v31)
+  v33 = const 1
+  store v32, 0, v33
+  store v32, 8, v30
+  v34 = call rt.text_concat(v32)
+  v35 = const 16
+  v36 = call rt.alloc(v35)
+  v37 = const 1
+  store v36, 0, v37
+  store v36, 8, v34
+  v38 = const 1
+  v39 = call in_place.put_or_same(v36, v38)
+  v40 = call in_place.show(v39)
+  v41 = call rt.log(v40)
+  v43 = const 1
+  v44 = const 2
+  v45 = const 24
+  v46 = call rt.alloc(v45)
+  v47 = const 2
+  store v46, 0, v47
+  store v46, 8, v43
+  store v46, 16, v44
+  v48 = const -1
+  v49 = call in_place.put_or_error(v46, v48)
+  v50 = load v49, 0
+  v51 = const 0
+  v52 = eq v50, v51
+  branch v52, b3, b2
+b1:
+  v69 = const 1
+  v70 = const 2
+  v71 = const 24
+  v72 = call rt.alloc(v71)
+  v73 = const 2
+  store v72, 0, v73
+  store v72, 8, v69
+  store v72, 16, v70
+  v74 = const 1
+  v75 = call in_place.put_or_error(v72, v74)
+  v76 = load v75, 0
+  v77 = const 0
+  v78 = eq v76, v77
+  branch v78, b8, b7
+b2:
+  v62 = load v49, 0
+  v63 = const 1
+  v64 = eq v62, v63
+  branch v64, b5, b4
+b3:
+  v53 = load v49, 8
+  v54 = move v53
+  v55 = load v54, 0
+  v56 = call rt.int_to_text(v55)
+  v57 = const 16
+  v58 = call rt.alloc(v57)
+  v59 = const 1
+  store v58, 0, v59
+  store v58, 8, v56
+  v60 = call rt.text_concat(v58)
+  v61 = call rt.log(v60)
+  v42 = move v61
+  jump b1
+b4:
+  raise site.25
+b5:
+  v65 = load v49, 8
+  v66 = addr str.15
+  v67 = call rt.log(v66)
+  v42 = move v67
+  jump b1
+b6:
+  v85 = move v68
+  v86 = load v85, 0
+  v87 = const 0
+  v88 = move v87
+  jump b11
+b7:
+  v81 = load v75, 0
+  v82 = const 1
+  v83 = eq v81, v82
+  branch v83, b10, b9
+b8:
+  v79 = load v75, 8
+  v80 = move v79
+  v68 = move v80
+  jump b6
+b9:
+  raise site.27
+b10:
+  v84 = load v75, 8
+  raise site.26
+b11:
+  v89 = lt v88, v86
+  branch v89, b12, b13
+b12:
+  v90 = const 3
+  v91 = shl v88, v90
+  v92 = add v85, v91
+  v93 = load v92, 8
+  v94 = call rt.int_to_text(v93)
+  v95 = const 16
+  v96 = call rt.alloc(v95)
+  v97 = const 1
+  store v96, 0, v97
+  store v96, 8, v94
+  v98 = call rt.text_concat(v96)
+  v99 = call rt.log(v98)
+  v100 = const 1
+  v88 = add v88, v100
+  jump b11
+b13:
+  v101 = const 8
+  v102 = call rt.alloc(v101)
+  v103 = const 0
+  store v102, 0, v103
+  v104 = move v102
+  v105 = const 0
+  v106 = const 0
+  v107 = const 1
+  v108 = load v104, 0
+  v109 = ult v106, v108
+  branch v109, b14, b15
+b14:
+  v111 = const 0
+  v112 = eq v105, v111
+  branch v112, b17, b18
+b15:
+  v110 = addr var.prelude.BoundsError.OutOfRange
+  raise site.28
+b16:
+  v117 = const 0
+  ret v117
+b17:
+  v113 = call rt.grow(v104, v108)
+  v104 = move v113
+  v105 = move v108
+  jump b19
+b18:
+  jump b19
+b19:
+  v114 = const 3
+  v115 = shl v106, v114
+  v116 = add v104, v115
+  store v116, 8, v107
+  jump b16
+
+site.0 fault L077 in_place.lf:5:1
+site.1 fault L077 in_place.lf:19:1
+site.2 fault L077 in_place.lf:29:1
+site.3 internal in_place.lf:37:9
+site.4 fault L077 in_place.lf:43:1
+site.5 fault L040 in_place.lf:58:27
+site.6 fault L077 in_place.lf:64:1
+site.7 fault L077 in_place.lf:77:1
+site.8 exception in_place.lf:90:43
+site.9 exception in_place.lf:93:48
+site.10 exception in_place.lf:97:47
+site.11 exception in_place.lf:103:45
+site.12 exception in_place.lf:107:43
+site.13 exception in_place.lf:112:41
+site.14 fault L077 in_place.lf:118:1
+site.15 exception in_place.lf:131:48
+site.16 internal in_place.lf:131:40
+site.17 exception in_place.lf:131:66
+site.18 exception in_place.lf:132:35
+site.19 internal in_place.lf:132:27
+site.20 exception in_place.lf:133:51
+site.21 fault L040 in_place.lf:137:20
+site.22 exception in_place.lf:141:22
+site.23 internal in_place.lf:141:15
+site.24 fault L077 in_place.lf:158:1
+site.25 internal in_place.lf:165:3
+site.26 exception in_place.lf:169:43
+site.27 internal in_place.lf:169:12
+site.28 exception in_place.lf:173:43

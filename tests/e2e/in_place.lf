@@ -1,0 +1,175 @@
+type Kept
+  xs: List<Text>
+end type Kept
+
+fn show(xs: List<Text>) -> Text
+  pure
+  example "two"
+    xs: ["a", "b"]
+    -> "[a][b]"
+  end
+
+  var shown = ""
+  for x in xs
+    set shown = "{shown}[{x}]"
+  end
+  return shown
+end fn show
+
+fn same(xs: List<Text>) -> List<Text>
+  pure
+  example "one"
+    xs: ["a"]
+    -> ["a"]
+  end
+
+  return xs
+end fn same
+
+fn first_or(xs: List<Text>, other: Text) -> Text
+  pure
+  example "none"
+    xs: []
+    other: "z"
+    -> "z"
+  end
+
+  match xs[0]
+    Ok(x) -> return x
+    Err(_) -> return other
+  end
+end fn first_or
+
+fn put_or_same(start: List<Text>, index: Int) -> List<Text>
+  pure
+  example "outside"
+    start: ["a"]
+    index: 1
+    -> ["a", "b"]
+  end
+  example "inside"
+    start: ["a"]
+    index: 0
+    -> ["d", "c"]
+  end
+
+  var xs = start
+  set xs = append(xs, "b")
+  set xs = put(xs, index: index * 2, item: "c") or return xs
+  set xs = put(item: "d", list: xs, index: index) or return []
+  set xs = put(xs, index: 1, item: "c") or return []
+  return xs
+end fn put_or_same
+
+fn put_or_error(start: List<Int>, index: Int) -> Result<List<Int>, BoundsError>
+  pure
+  example "outside"
+    start: [1]
+    index: 1
+    -> Err(OutOfRange)
+  end
+
+  var xs = start
+  set xs = put(xs, index: index, item: 9) or return
+  return Ok(xs)
+end fn put_or_error
+
+fn aliases(count: Int) -> Int
+  pure
+  example "five"
+    count: 5
+    -> 16
+  end
+
+  var xs: List<Text> = []
+  for i in 0 until count
+    set xs = append(xs, "{i}")
+  end
+  let bound = xs
+  set xs = append(xs, "a")
+  set xs = put(xs, index: 0, item: "let") or fail "inside"
+  log("{show(bound)} {show(xs)}")
+  let passed = same(xs)
+  set xs = put(xs, index: 0, item: "argument") or fail "inside"
+  set xs = append(xs, "b")
+  log("{show(passed)} {show(xs)}")
+  let inside = [xs, xs]
+  set xs = put(xs, index: 0, item: "element") or fail "inside"
+  set xs = append(xs, "c")
+  for part in inside
+    log(show(part))
+  end
+  let kept = Kept(xs: xs)
+  set xs = put(xs, index: 0, item: "field") or fail "inside"
+  log("{show(kept.xs)} {show(xs)}")
+  var other: List<Text> = []
+  set other = xs
+  set xs = put(xs, index: 0, item: "set") or fail "inside"
+  set other = append(other, "d")
+  log("{show(other)} {show(xs)}")
+  for x in xs
+    set xs = append(xs, "{x}!")
+    set xs = put(xs, index: 1, item: x) or fail "inside"
+  end
+  log(show(xs))
+  return length(xs)
+end fn aliases
+
+fn nested(count: Int) -> Int
+  pure
+  example "six"
+    count: 6
+    -> 21
+  end
+
+  var rows: List<List<Int>> = []
+  var row: List<Int> = []
+  for i in 0 until count
+    set row = append(row, i)
+    set rows = append(rows, row)
+  end
+  set rows = put(rows, index: 5, item: rows[0] or fail "inside") or fail "inside"
+  set rows = append(rows, rows[1] or fail "inside")
+  set row = put(row, index: 0, item: length(row)) or fail "inside"
+  var total: Int = 0
+  for r in rows
+    for n in r
+      set total += n
+    end
+    log("{length(r)} {total}")
+  end
+  let first = row[0] or fail "inside"
+  log("{first}")
+  var groups: List<Kept> = []
+  var names: List<Text> = ["{total}"]
+  for i in 0 until 3
+    set names = append(names, "{length(groups)}")
+    set groups = append(groups, Kept(xs: names))
+    if i == 1
+      set names = [first_or(names, other: "none")]
+    end
+  end
+  for group in groups
+    log(show(group.xs))
+  end
+  return total
+end fn nested
+
+fn main() -> Nothing
+  pure
+
+  log("{aliases(5)}")
+  log("{nested(6)}")
+  log(show(put_or_same(["{1}"], index: 0)))
+  log(show(put_or_same(["{1}"], index: 1)))
+  match put_or_error([1, 2], index: -1)
+    Ok(xs) -> log("{length(xs)}")
+    Err(_) -> log("out of range")
+  end
+  for x in put_or_error([1, 2], index: 1) or fail "inside"
+    log("{x}")
+  end
+  var none: List<Int> = []
+  set none = put(none, index: 0, item: 1) or fail "an empty list has no element"
+  return nothing
+end fn main

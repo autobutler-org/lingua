@@ -380,6 +380,52 @@ const CHURN: &str = "fn churn(n: Int) -> Int
 end fn churn
 ";
 
+// The trace of a run of `source`, and the bytes `function` allocated and held at most
+fn heap_of(source: &str, function: &str) -> (String, usize, usize) {
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    let config = super::RunConfig {
+        trace: true,
+        ..run_config(&[])
+    };
+    let (text, exit) = super::run(&program, &config);
+    assert_eq!(exit, 0, "{text}");
+    let row = text.lines().find(|l| l.ends_with(function)).unwrap();
+    let cells: Vec<usize> = row
+        .split_whitespace()
+        .filter_map(|cell| cell.parse().ok())
+        .collect();
+    let [_, _, _, alloc, peak] = cells[..] else {
+        panic!("{row}");
+    };
+    (text, alloc, peak)
+}
+
+#[test]
+fn self_updates_reuse_the_buffer() {
+    let heap = |body: &str| {
+        let source =
+            format!("fn main() -> Nothing\n  pure\n\n{body}  return nothing\nend fn main\n");
+        heap_of(&source, "m.main")
+    };
+    // Doubling: at most four times the final 80 kB, and 16 bytes for each `Ok`
+    let (text, alloc, _) = heap(
+        "  var xs: List<Int> = []
+  for i in 0 until 10000
+    set xs = append(xs, i)
+  end
+",
+    );
+    assert!(alloc <= 4 * 80_000, "{text}");
+    let (text, alloc, _) = heap(
+        "  var xs = repeat(item: 0, count: 10000)
+  for i in 0 until 10000
+    set xs = put(xs, index: i, item: length(xs)) or fail \"inside\"
+  end
+",
+    );
+    assert!(alloc <= 3 * 80_000 + 16 * 10_000, "{text}");
+}
+
 #[test]
 fn discarded_lists_do_not_count_toward_the_heap() {
     assert_eq!(summaries(CHURN), [""; 0]);
@@ -394,21 +440,7 @@ fn main() -> Nothing
 end fn main
 "
     );
-    let program = crate::check::link_source("m", &source).expect("the program checks");
-    let config = super::RunConfig {
-        trace: true,
-        ..run_config(&[])
-    };
-    let (text, exit) = super::run(&program, &config);
-    assert_eq!(exit, 0, "{text}");
-    let row = text.lines().find(|l| l.ends_with(" m.churn")).unwrap();
-    let cells: Vec<usize> = row
-        .split_whitespace()
-        .filter_map(|cell| cell.parse().ok())
-        .collect();
-    let [_, _, _, alloc, peak] = cells[..] else {
-        panic!("{row}");
-    };
+    let (text, alloc, peak) = heap_of(&source, "m.churn");
     assert!(alloc > 80 << 20, "{text}");
     assert!(peak < 1 << 20, "{text}");
 }

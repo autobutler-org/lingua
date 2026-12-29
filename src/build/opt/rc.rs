@@ -325,16 +325,20 @@ impl Registers {
 // Whether a function takes over its argument `i`: every user function does, and `runtime`
 // says which of its routines do
 fn takes(name: &str, i: usize) -> bool {
-    !name.starts_with("rt.") || (i == 0 && matches!(name, "rt.join" | "rt.join.heap"))
+    let routine = name.strip_suffix(".heap").unwrap_or(name);
+    !name.starts_with("rt.")
+        || matches!(
+            (routine, i),
+            ("rt.join" | "rt.append" | "rt.own", 0) | ("rt.swap", 2)
+        )
 }
 
 // Whether a runtime routine whose first argument is a `first` returns something that shares
 // counted elements with its arguments, so that it has to count them
 fn shares(name: &str, first: &Shape) -> bool {
     match name {
-        "rt.join" | "rt.list_index" | "rt.slice" | "rt.reverse" | "rt.append" | "rt.put" => {
-            matches!(first.children, Children::Elems(_))
-        }
+        "rt.join" | "rt.list_index" | "rt.slice" | "rt.reverse" | "rt.append" | "rt.put"
+        | "rt.own" => matches!(first.children, Children::Elems(_)),
         // Its first argument is an element, not a list
         "rt.repeat" => true,
         _ => false,

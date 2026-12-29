@@ -371,6 +371,63 @@ pub enum TirPat {
     List(Vec<TirPat>),
 }
 
+/// `set xs = append(xs, e)`, or `set xs = put(xs, index: i, item: e)` with an `or`: an update
+/// that may write to the list's own buffer (docs/intervals-and-prelude.md, In-place list
+/// updates).
+pub(crate) struct SelfUpdate<'a> {
+    /// The checker's argument temporaries.
+    pub binds: &'a [(SymbolId, TirExpr)],
+    pub call: &'a TirExpr,
+    /// The read of `xs`.
+    pub list: &'a TirExpr,
+    /// Of `put`: the index, and the arm for one out of range, which diverges.
+    pub index: Option<(&'a TirExpr, &'a TirArm)>,
+    pub item: &'a TirExpr,
+}
+
+/// The self-update that `set var = value` is, if it is one.
+pub(crate) fn self_update(var: SymbolId, value: &TirExpr) -> Option<SelfUpdate<'_>> {
+    let (value, miss) = match &value.kind {
+        TirKind::Match(scrutinee, arms) => {
+            let [ok, miss] = &arms[..] else {
+                return None;
+            };
+            let (TirPat::Variant(prelude::OK, Some(bound)), TirArmBody::Expr(updated)) =
+                (&ok.pat, &ok.body)
+            else {
+                return None;
+            };
+            let diverges = matches!(miss.body, TirArmBody::Stmts(_));
+            match (&**bound, &updated.kind) {
+                (TirPat::Bind(a), TirKind::Local(b)) if a == b && diverges => {
+                    (&**scrutinee, Some(miss))
+                }
+                _ => return None,
+            }
+        }
+        _ => (value, None),
+    };
+    let (binds, call) = match &value.kind {
+        TirKind::Let(binds, call) => (&binds[..], &**call),
+        _ => (&[][..], value),
+    };
+    let TirKind::Call(callee, args) = &call.kind else {
+        return None;
+    };
+    let (list, index, item) = match (*callee, &args[..], miss) {
+        (prelude::APPEND, [list, item], None) => (list, None, item),
+        (prelude::PUT, [list, index, item], Some(miss)) => (list, Some((index, miss)), item),
+        _ => return None,
+    };
+    (list.kind == TirKind::Local(var)).then_some(SelfUpdate {
+        binds,
+        call,
+        list,
+        index,
+        item,
+    })
+}
+
 /// The prelude's runtime symbols at fixed ids, so every producer and consumer of TIR agrees.
 pub mod prelude {
     use super::{Symbol, SymbolId, SymbolKind, Type, TypeKind};

@@ -127,6 +127,7 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `reverse` | counted and plain elements, one element, an empty list, reversed twice |
 | `append` | a list kept from before each step, two appends to one list, `[]` on the left, a literal adopting the element type, nested lists |
 | `put` | each index and both sides of the range, an empty list, an element put back over itself and over another, reordered named args |
+| `in_place` | a list aliased by each kind of read before it updates itself with `append` and `put`, `or return` with the list out of range, lists of lists and of records, an update of an empty list |
 | `repeat` | a shared text, a shared list, `0` and a clamped negative count, reordered named args |
 | `text_equality` | `==`/`!=` on text, case sensitivity, no Unicode normalization |
 | `process_fields` | `main(process: Process)`: `os`, `arch`, no `args`, `program` base name, `thread.name`, `pid`, `thread.id`, `parallelism` |

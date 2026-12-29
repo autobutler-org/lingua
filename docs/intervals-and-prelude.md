@@ -102,7 +102,7 @@ So the type an expression synthesizes stays exactly what lingua1 says, and a ran
 
 **Diagnose the vacuous `set`; add no loop form.** The dummy sum exists because a loop with no exit condition is not in the language, and `L030` was meant to stop a loop that forgets to advance. A `set state = Again` inside `while state is Again` advances nothing. `L083` rejects it. Two idioms already cover the loops that wrote it, so neither `loop ... end` nor `while cond` is added: either one would be an open loop with no rail, which is what `while name is Variant` was chosen over. Rejected: `L083` alone in `lingua1` as a warning. Lingua has no warnings. Touches: [`while` definite assignment](lingua1.md#if-bindings-loops).
 
-**Lists stay values; the compiler reuses the buffer.** `append` and `put` are pure functions on lists. When a `var` updates itself, `set xs = append(xs, e)`, and no other name can see its buffer, the update happens in place. The rule is local to one function and one hidden word, so there is no ownership in the type system. Rejected: `set xs[i] = e`, a new statement whose meaning is the same `put` with an implicit fault. Rejected: a mutable `Buffer<T>`, which needs a uniqueness rule to stay pure. Rejected: reference counts, which put a header on every block for this one case. Touches: [Lists, indexing, `length`, `join`](lingua1.md#lists-indexing-length-join), [Memory](build.md#memory).
+**Lists stay values; the compiler reuses the buffer.** `append` and `put` are pure functions on lists. When a `var` updates itself, `set xs = append(xs, e)`, and no other name can see its buffer, the update happens in place. The rule is local to one function and one hidden word, or the reference count that a release block already has, so there is no ownership in the type system. Rejected: `set xs[i] = e`, a new statement whose meaning is the same `put` with an implicit fault. Rejected: a mutable `Buffer<T>`, which needs a uniqueness rule to stay pure. Rejected: reference counts in debug builds, which put a header on every block for this one case. Touches: [Lists, indexing, `length`, `join`](lingua1.md#lists-indexing-length-join), [Memory](build.md#memory).
 
 ---
 
@@ -455,7 +455,7 @@ set xs = put(xs, index: i, item: e) or return
 set xs = put(xs, index: i, item: e) or return m
 ```
 
-`list:` may be named. The compiler keeps one hidden word per such `var`, its **capacity**. Zero means that the buffer may be shared.
+`list:` may be named. In a debug build the compiler keeps one hidden word per such `var`, its **capacity**. Zero means that the buffer may be shared. A release build and the interpreter count the references to each block, so there the word would say less than the count does: a buffer with one owner is written in place, and any other is copied. A buffer that the table below calls unshared always has one owner, so both make every in-place write that a debug build makes.
 
 | Event | Effect on the capacity of `xs` |
 |---|---|
@@ -468,7 +468,7 @@ set xs = put(xs, index: i, item: e) or return m
 
 `index` and `item` are evaluated before the capacity is read. An `item` that mentions `xs` therefore clears it first, and the update copies. Because every other read clears the word, nobody else holds a buffer that is written in place. `for x in xs` clears it too, so the loop runs over the list as it was on entry. The word is a run-time value, so branches need no analysis.
 
-N appends to one `var` cost O(N) element copies and at most four times the final size in heap, counting the abandoned buffers. A `put` is O(1) after the first. Reading `xs` whole between two updates costs one O(N) copy each time.
+N appends to one `var` cost O(N) element copies and at most four times the final size in heap, counting the abandoned buffers. A `put` is O(1) after the first. Reading `xs` whole between two updates costs one O(N) copy each time in a debug build, and elsewhere only if what was read is still held.
 
 ### Runtime and LIR cost
 
@@ -486,16 +486,16 @@ Representations are in [Value representation](build.md#value-representation). `n
 | `slice` | `rt.slice(list, low, high)` | the list, and the 16-byte `Result` | O(high - low) |
 | `reverse` | `rt.reverse(list)` | 8 + 8n bytes | O(n) |
 | `append` | `rt.append(list, item)` | 8 + 8(n+1) bytes | O(n) |
-| `append`, self-update | inline length test and store; `rt.grow(list, capacity)` on the slow path | amortized 8 bytes per element | amortized O(1) |
+| `append`, self-update | debug: inline length test and store; `rt.grow(list, capacity)` on the slow path. Release: `rt.append`, which grows a list with one owner in place | amortized 8 bytes per element | amortized O(1) |
 | `put` | `rt.put(list, i, item)` | the list, and the 16-byte `Result` | O(n) |
-| `put`, self-update | inline bounds test and store; `rt.grow` when the capacity is `0`. The `Result` is never built: an out-of-range index branches to the `or` arm | none after the first | O(1) |
+| `put`, self-update | inline bounds test, then, in debug, `rt.grow` when the capacity is `0` and an inline store; in release, `rt.own` and `rt.swap`. The `Result` is never built: an out-of-range index branches to the `or` arm | none after the first | O(1) |
 | `repeat` | `rt.repeat(item, count)` | 8 + 8·count bytes | O(count) |
 
 Matching bytes is correct for `contains`, `replace`, `starts_with`, and `ends_with`, because a valid UTF-8 sequence never occurs inside another one at a different alignment. No new `Inst` is needed.
 
 **Dropped overflow checks.** When the interval of `+`, `-`, or `*` fits in `Int` before clipping, lowering may emit the unchecked `bin` instead of `chk`, and the operation needs no fault site. `/` and `%` keep `chk`: LIR has no unchecked signed division.
 
-**Interpreter.** It charges fuel per expression as today, and a runtime routine is one call. It charges the heap what the native table allocates, so `L047` does not depend on the backend. `Value::List` is `Rc<[Value]>`, which can be written in place when the reference is unique but cannot grow, so `append` needs `Rc<Vec<Value>>` or an O(n) copy per call.
+**Interpreter.** It charges fuel per expression as today, and a runtime routine is one call. It charges the heap for each block at its native size while the block is live. A self-update moves the list out of its slot, so its `Rc` is unique unless something else holds it. An `append` that finds it full charges it for `max(4, 2 * length)` elements. A `put` builds its `Ok`, which is charged 16 bytes and freed at once.
 
 ### Stage dumps
 
@@ -516,7 +516,7 @@ Three rows widen. `L040`: "Compile-time if every value in the operand ranges ove
 
 ### Worked examples
 
-These need the additions, so they do not check today.
+These use the additions, and check as written.
 
 **`problem008`: a window is a `slice`.** The inner loop no longer computes an index, and the bounds failure is reported once per window.
 
@@ -571,7 +571,7 @@ fn sum_primes_below(limit: Int) -> Int
 end fn sum_primes_below
 ```
 
-`composite[n]` and the self-update leave the capacity alone, so only the first `put` copies. `k` starts at `n` and stops at the last multiple below `limit`, so `n * k` cannot overflow. For `limit = 2 000 000` the flags take 16 MB, twice, plus 16 bytes for each `Ok` that `composite[n]` builds: about 64 MB of native heap.
+`composite[n]` and the self-update leave the capacity alone, so at most the first `put` copies. `k` starts at `n` and stops at the last multiple below `limit`, so `n * k` cannot overflow. For `limit = 2 000 000` the flags take 16 MB, twice, plus 16 bytes for each `Ok` that `composite[n]` builds: about 64 MB of debug heap. A release build keeps one copy of the flags.
 
 **Collecting a list.** `join(left: found, right: [n])` in a loop copies the list each time. This does not:
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7. Item 6 and the `L040` and `L076` rows of item 8 landed with step 4. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The five list functions of items 4 and 7 landed with step 8. The self-update cost guarantee of item 4 waits for step 9. The `L082` part of item 8 landed with step 5.
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7. Item 6 and the `L040` and `L076` rows of item 8 landed with step 4. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The five list functions of items 4 and 7 landed with step 8. The self-update cost guarantee of item 4 landed with step 9. The `L082` part of item 8 landed with step 5.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -649,4 +649,4 @@ Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and c
 6. **`L083`.** Done in #197. After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** Done in #198. `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.
 8. **List functions.** Done in #199. `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.
-9. **In-place updates.** The capacity word in lowering and in the interpreter. Tests alias the list before an update through each kind of read in the [table](#in-place-list-updates), and a test bounds the heap that N appends use. Then `problem008` and `problem010` move to the versions above.
+9. **In-place updates.** Done in #200. The capacity word in debug lowering, and the reference count in release and in the interpreter. Tests alias the list before an update through each kind of read in the [table](#in-place-list-updates), and a test bounds the heap that N appends use. `problem008` and `problem010` are the versions above.

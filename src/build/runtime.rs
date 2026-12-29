@@ -10,7 +10,8 @@
 //! [`Profile::Debug`] bumps and never frees. [`Profile::Release`] counts references
 //! (docs/build.md, Memory): every block, in rodata too, has its count at `ptr - 8`, and a heap
 //! block has its size at `ptr - 16`. A routine borrows its arguments and returns an owned
-//! block, except that `rt.join` takes over `left`, and `rt.ok` and `rt.err` their payload.
+//! block, except that `rt.join` takes over `left`, `rt.append` and `rt.own` their list,
+//! `rt.swap` its item, and `rt.ok` and `rt.err` their payload.
 
 pub mod host;
 
@@ -68,17 +69,21 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
             free(),
             inc(),
             drop_leaf(),
-            counted_join("rt.join", false),
-            counted_join("rt.join.heap", true),
+            counted_join("rt.join", false, false),
+            counted_join("rt.join.heap", true, false),
+            counted_join("rt.append", false, true),
+            counted_join("rt.append.heap", true, true),
+            own("rt.own", false),
+            own("rt.own.heap", true),
+            swap(),
             list_index("rt.list_index.heap", true),
             slice("rt.slice.heap", true),
             reverse("rt.reverse.heap", true),
-            append("rt.append.heap", true),
             put("rt.put.heap", true),
             repeat("rt.repeat.heap", true),
         ]
     } else {
-        vec![alloc(), join()]
+        vec![alloc(), join(), append(), grow()]
     };
     functions.extend([
         die(counted),
@@ -108,7 +113,6 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         list_index("rt.list_index", false),
         slice("rt.slice", false),
         reverse("rt.reverse", false),
-        append("rt.append", false),
         put("rt.put", false),
         repeat("rt.repeat", false),
         int_in_int(),
@@ -1105,10 +1109,11 @@ fn join() -> LirFn {
 // `right`, `left` grows in place: appending is amortized O(1). Else the runs are copied, and
 // `left`'s references move when this was its only owner. `heap` is whether elements are
 // counted. For `join(xs, xs)` the caller holds `right` too, so `left` has two owners.
-fn counted_join(name: &str, heap: bool) -> LirFn {
+// When `one`, it is `rt.append(list, item) -> list`, whose second argument is one element.
+fn counted_join(name: &str, heap: bool, one: bool) -> LirFn {
     let mut b = FnBuilder::new(name, 2, None);
     let n = b.load(0, 0);
-    let m = b.load(1, 0);
+    let m = if one { b.konst(1) } else { b.load(1, 0) };
     let total = add(&mut b, n, m);
     let three = b.konst(3);
     let words = b.bin(BinOp::Shl, total, three);
@@ -1123,11 +1128,15 @@ fn counted_join(name: &str, heap: bool) -> LirFn {
         }
     };
     let append = |b: &mut FnBuilder, list: VReg| {
-        share(b, 1, m);
-        let to = elem_addr(b, list, n);
-        let from = add_n(b, 1, 8);
-        let right_bytes = b.bin(BinOp::Shl, m, three);
-        b.call_void("rt.copy", &[to, from, right_bytes]);
+        if one {
+            share_elem(b, heap, list, n, 1);
+        } else {
+            share(b, 1, m);
+            let to = elem_addr(b, list, n);
+            let from = add_n(b, 1, 8);
+            let right_bytes = b.bin(BinOp::Shl, m, three);
+            b.call_void("rt.copy", &[to, from, right_bytes]);
+        }
         b.store(list, 0, total);
     };
     let count = b.load(0, COUNT);
@@ -1260,16 +1269,55 @@ fn reverse(name: &str, heap: bool) -> LirFn {
     b.finish()
 }
 
-// rt.append(list, item) -> list
-fn append(name: &str, heap: bool) -> LirFn {
-    let mut b = FnBuilder::new(name, 2, None);
+// Debug `rt.append(list, item) -> list`
+fn append() -> LirFn {
+    let mut b = FnBuilder::new("rt.append", 2, None);
     let len = b.load(0, 0);
     let count = add_n(&mut b, len, 1);
-    let list = list_new(&mut b, count);
+    let list = b.call("rt.grow", &[0, count]);
+    b.store(list, 0, count);
+    share_elem(&mut b, false, list, len, 1);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// Debug `rt.grow(list, capacity) -> list`: a copy with room for `capacity` elements in all
+fn grow() -> LirFn {
+    let mut b = FnBuilder::new("rt.grow", 2, None);
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, 1);
+    b.store(list, 0, len);
+    let from = add_n(&mut b, 0, 8);
+    share_elems(&mut b, false, list, from, len);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// Release `rt.own(list) -> list`, taking over `list`: itself when that was its only owner, else
+// a copy, which the caller may write to
+fn own(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 1, None);
+    let count = b.load(0, COUNT);
+    let unique = b.cmp_imm(CmpOp::Eq, count, 1);
+    b.if_(unique, |b| b.ret(Some(0)));
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, len);
     let from = add_n(&mut b, 0, 8);
     share_elems(&mut b, heap, list, from, len);
-    share_elem(&mut b, heap, list, len, 1);
+    // Never the last owner here
+    dec(&mut b, 0, |_| {});
     b.ret(Some(list));
+    b.finish()
+}
+
+// Release `rt.swap(list, i, item) -> elem`: writes to a list that `rt.own` returned. The list
+// takes over `item`, and the caller what was there.
+fn swap() -> LirFn {
+    let mut b = FnBuilder::new("rt.swap", 3, None);
+    let at = elem_addr(&mut b, 0, 1);
+    let replaced = b.load(at, 0);
+    b.store(at, 0, 2);
+    b.ret(Some(replaced));
     b.finish()
 }
 

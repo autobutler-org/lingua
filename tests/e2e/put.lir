@@ -68,7 +68,7 @@ b5:
   v14 = addr str.2
   ret v14
 
-fn put.main params=0 vregs=138 stack=site.3
+fn put.main params=0 vregs=137 stack=site.3
 b0:
   v0 = const 1
   v1 = call rt.int_to_text(v0)
@@ -215,9 +215,10 @@ b14:
   store v99, 24, v97
   v101 = move v99
   v102 = const 0
-  v103 = const 3
-  v104 = move v103
-  v105 = move v102
+  v103 = const 0
+  v104 = const 3
+  v105 = move v104
+  v106 = move v103
   jump b19
 b15:
   v88 = load v82, 0
@@ -235,64 +236,67 @@ b18:
   v91 = load v82, 8
   raise site.8
 b19:
-  v106 = lt v105, v104
-  branch v106, b20, b21
+  v107 = lt v106, v105
+  branch v107, b20, b21
 b20:
-  v107 = move v105
-  v109 = mul v107, v107
-  v110 = call rt.put(v101, v107, v109)
-  v111 = load v110, 0
-  v112 = const 0
-  v113 = eq v111, v112
-  branch v113, b24, b23
+  v108 = move v106
+  v109 = mul v108, v108
+  v110 = load v101, 0
+  v111 = ult v108, v110
+  branch v111, b22, b23
 b21:
-  v121 = move v101
-  v122 = load v121, 0
-  v123 = const 0
-  v124 = move v123
-  jump b27
+  v102 = const 0
+  v120 = move v101
+  v121 = load v120, 0
+  v122 = const 0
+  v123 = move v122
+  jump b28
 b22:
-  v101 = move v108
-  v120 = const 1
-  v105 = add v105, v120
-  jump b19
+  v113 = const 0
+  v114 = eq v102, v113
+  branch v114, b25, b26
 b23:
-  v116 = load v110, 0
-  v117 = const 1
-  v118 = eq v116, v117
-  branch v118, b26, b25
-b24:
-  v114 = load v110, 8
-  v115 = move v114
-  v108 = move v115
-  jump b22
-b25:
-  raise site.11
-b26:
-  v119 = load v110, 8
+  v112 = addr var.prelude.BoundsError.OutOfRange
   raise site.10
-b27:
-  v125 = lt v124, v122
-  branch v125, b28, b29
-b28:
-  v126 = const 3
-  v127 = shl v124, v126
-  v128 = add v121, v127
-  v129 = load v128, 8
-  v130 = call rt.int_to_text(v129)
-  v131 = const 16
-  v132 = call rt.alloc(v131)
-  v133 = const 1
-  store v132, 0, v133
-  store v132, 8, v130
-  v134 = call rt.text_concat(v132)
-  v135 = call rt.log(v134)
-  v136 = const 1
-  v124 = add v124, v136
+b24:
+  v119 = const 1
+  v106 = add v106, v119
+  jump b19
+b25:
+  v115 = call rt.grow(v101, v110)
+  v101 = move v115
+  v102 = move v110
   jump b27
+b26:
+  jump b27
+b27:
+  v116 = const 3
+  v117 = shl v108, v116
+  v118 = add v101, v117
+  store v118, 8, v109
+  jump b24
+b28:
+  v124 = lt v123, v121
+  branch v124, b29, b30
 b29:
-  v137 = const 0
-  ret v137
+  v125 = const 3
+  v126 = shl v123, v125
+  v127 = add v120, v126
+  v128 = load v127, 8
+  v129 = call rt.int_to_text(v128)
+  v130 = const 16
+  v131 = call rt.alloc(v130)
+  v132 = const 1
+  store v131, 0, v132
+  store v131, 8, v129
+  v133 = call rt.text_concat(v131)
+  v134 = call rt.log(v133)
+  v135 = const 1
+  v123 = add v123, v135
+  jump b28
+b30:
+  v136 = const 0
+  ret v136
 
 site.0 fault L077 put.lf:1:1
 site.1 fault L077 put.lf:15:1
@@ -305,4 +309,3 @@ site.7 internal put.lf:41:12
 site.8 exception put.lf:42:43
 site.9 internal put.lf:42:12
 site.10 exception put.lf:45:55
-site.11 internal put.lf:45:16

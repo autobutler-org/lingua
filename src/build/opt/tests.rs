@@ -683,24 +683,16 @@ fn the_collatz_loop_does_not_allocate() {
 }
 
 #[test]
-fn problem008_does_not_allocate() {
-    let source = std::fs::read_to_string(root().join("euler/problem008.lf")).unwrap();
-    let digits: Vec<u64> = source
-        .split_once("= [")
-        .and_then(|(_, rest)| rest.split_once(']'))
-        .unwrap()
-        .0
-        .split(',')
-        .filter_map(|digit| digit.trim().parse().ok())
-        .collect();
-    assert_eq!(digits.len(), 1000);
+fn the_sieve_allocates_only_its_list() {
     let run = |profile| {
-        allocs("euler/euler.lf", profile, "problem008.problem008", |m| {
-            vec![m.list(&digits), 13]
+        allocs("euler/euler.lf", profile, "problem010.problem010", |_| {
+            vec![1000]
         })
     };
-    assert_eq!(run(Profile::Debug), (23_514_624_000, 988 * 13));
-    assert_eq!(run(Profile::Release), (23_514_624_000, 0));
+    // The list, the copy at the first `put`, and an `Ok` for each `composite[n]`
+    assert_eq!(run(Profile::Debug), (76_127, 1 + 1 + 998));
+    // `put` finds one owner from the start, and a matched index builds no `Result`
+    assert_eq!(run(Profile::Release), (76_127, 1));
 }
 
 // `tests/e2e/<source>` as release LIR
