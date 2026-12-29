@@ -1,0 +1,151 @@
+fn min_bound.capped params=1 vregs=4 stack=site.0
+b0:
+  v1 = const 10
+  v3 = le v0, v1
+  branch v3, b1, b2
+b1:
+  v2 = move v0
+  jump b3
+b2:
+  v2 = move v1
+  jump b3
+b3:
+  ret v2
+
+fn min_bound.main params=0 vregs=64 stack=site.1
+b0:
+  v0 = const 3
+  v1 = call min_bound.capped(v0)
+  v2 = call rt.int_to_text(v1)
+  v3 = addr str.0
+  v4 = const 10
+  v5 = call min_bound.capped(v4)
+  v6 = call rt.int_to_text(v5)
+  v7 = addr str.0
+  v8 = const 11
+  v9 = call min_bound.capped(v8)
+  v10 = call rt.int_to_text(v9)
+  v11 = const 48
+  v12 = call rt.alloc(v11)
+  v13 = const 5
+  store v12, 0, v13
+  store v12, 8, v2
+  store v12, 16, v3
+  store v12, 24, v6
+  store v12, 32, v7
+  store v12, 40, v10
+  v14 = call rt.text_concat(v12)
+  v15 = call rt.log(v14)
+  v16 = const -5
+  v17 = move v16
+  v18 = const 7
+  v19 = move v18
+  v21 = le v17, v19
+  branch v21, b1, b2
+b1:
+  v20 = move v17
+  jump b3
+b2:
+  v20 = move v19
+  jump b3
+b3:
+  v22 = call rt.int_to_text(v20)
+  v23 = addr str.0
+  v25 = le v19, v17
+  branch v25, b4, b5
+b4:
+  v24 = move v19
+  jump b6
+b5:
+  v24 = move v17
+  jump b6
+b6:
+  v26 = call rt.int_to_text(v24)
+  v27 = addr str.0
+  v29 = le v17, v17
+  branch v29, b7, b8
+b7:
+  v28 = move v17
+  jump b9
+b8:
+  v28 = move v17
+  jump b9
+b9:
+  v30 = call rt.int_to_text(v28)
+  v31 = const 48
+  v32 = call rt.alloc(v31)
+  v33 = const 5
+  store v32, 0, v33
+  store v32, 8, v22
+  store v32, 16, v23
+  store v32, 24, v26
+  store v32, 32, v27
+  store v32, 40, v30
+  v34 = call rt.text_concat(v32)
+  v35 = call rt.log(v34)
+  v36 = const 9223372036854775807
+  v37 = move v36
+  v38 = const -9223372036854775807
+  v39 = const 1
+  v40 = sub v38, v39
+  v41 = move v40
+  v43 = le v37, v41
+  branch v43, b10, b11
+b10:
+  v42 = move v37
+  jump b12
+b11:
+  v42 = move v41
+  jump b12
+b12:
+  v44 = call rt.int_to_text(v42)
+  v45 = addr str.0
+  v46 = const 0
+  v48 = le v37, v46
+  branch v48, b13, b14
+b13:
+  v47 = move v37
+  jump b15
+b14:
+  v47 = move v46
+  jump b15
+b15:
+  v49 = call rt.int_to_text(v47)
+  v50 = addr str.0
+  v51 = const 0
+  v52 = const 3
+  v54 = le v19, v52
+  branch v54, b16, b17
+b16:
+  v53 = move v19
+  jump b18
+b17:
+  v53 = move v52
+  jump b18
+b18:
+  v56 = ge v51, v53
+  branch v56, b19, b20
+b19:
+  v55 = move v51
+  jump b21
+b20:
+  v55 = move v53
+  jump b21
+b21:
+  v57 = call rt.int_to_text(v55)
+  v58 = const 48
+  v59 = call rt.alloc(v58)
+  v60 = const 5
+  store v59, 0, v60
+  store v59, 8, v44
+  store v59, 16, v45
+  store v59, 24, v49
+  store v59, 32, v50
+  store v59, 40, v57
+  v61 = call rt.text_concat(v59)
+  v62 = call rt.log(v61)
+  v63 = const 0
+  ret v63
+
+site.0 fault L077 min_bound.lf:3:1
+site.1 fault L077 min_bound.lf:13:1

@@ -678,6 +678,58 @@ fn l046_split_on_a_literal_empty_separator() {
 }
 
 #[test]
+fn l046_replace_of_a_literal_empty_old() {
+    accepts(&main(
+        "  let t = replace(text: \"a\", old: \"a\", new: \"\")",
+    ));
+    rejects(
+        &main("  let t = replace(text: \"a\", old: \"\", new: \"b\")"),
+        "L046",
+    );
+}
+
+#[test]
+fn abs_of_only_int_min_is_l040() {
+    let bottom = "  let n = -9223372036854775807 - 1\n";
+    rejects(&main(&format!("{bottom}  let m = abs(n)")), "L040");
+    accepts(&main(&format!("{bottom}  let m = abs(n + 1)")));
+    // It may fault, so it is left to run time
+    accepts(&ranged("  let m = abs(n)"));
+}
+
+#[test]
+fn the_scalar_and_text_functions_check_their_arguments() {
+    for body in [
+        "  let m: Int at least 0 = abs(n)",
+        "  let t: Bool = contains(text: \"a\", part: \"b\")",
+        "  let t: Bool = starts_with(prefix: \"a\", text: \"b\")",
+        "  let t: Bool = ends_with(text: \"a\", suffix: \"b\")",
+        "  let t: Text = replace(text: \"a\", old: \"b\", new: \"c\")",
+        "  let t: List<Text> = chars(\"a\")",
+        "  let t: List<Int in 0 through 255> = bytes(text: \"a\")",
+        "  for i in bytes(\"a\")\n    let m: Int = i\n  end",
+    ] {
+        accepts(&ranged(body));
+    }
+    for (body, code) in [
+        ("  let m = min(a, b)", "L021"),
+        ("  let t = contains(\"a\", \"b\")", "L021"),
+        ("  let t = starts_with(\"a\", \"b\")", "L021"),
+        ("  let t = ends_with(\"a\", \"b\")", "L021"),
+        ("  let t = replace(\"a\", \"b\", \"c\")", "L021"),
+        ("  let m = abs(\"a\")", "L020"),
+        ("  let t = chars(1)", "L020"),
+        // `List` is invariant
+        ("  let t: List<Int> = bytes(\"a\")", "L020"),
+        // The names are taken
+        ("  let bytes = 1", "L013"),
+        ("  let min = 1", "L013"),
+    ] {
+        rejects(&ranged(body), code);
+    }
+}
+
+#[test]
 fn l049_primitive_is_only_money_percent() {
     let money = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/money.lf"),
@@ -2627,6 +2679,16 @@ fn exact_ranges_show_in_the_tir_beside_unchanged_types() {
             "  let x = max(a: a - 1, b: 3)",
             r#"(let "x" (range 3 9) (call "max""#,
         ),
+        (
+            "  let x = min(a: a, b: 3)",
+            r#"(let "x" (call "min" (local "a" : (nominal "Small")) (int 3 : int) : (bound 1 3)))"#,
+        ),
+        // The type is `Int` if a lower bound is `INT_MIN`; the upper bound is in the range
+        (
+            "  let x = min(a: n, b: 3)",
+            r#"(let "x" (range int-min 3) (call "min" (local "n" : int) (int 3 : int) : int (range int-min 3)))"#,
+        ),
+        ("  let x = abs(-a)", r#"(let "x" (range 1 10) (call "abs""#),
         // A literal is its own range, which the `let` keeps
         ("  let x = 5", r#"(let "x" (range 5 5) (int 5 : int))"#),
         // The type already says it
@@ -2694,7 +2756,7 @@ fn ranged(body: &str) -> String {
 }
 
 // Each operator's exact range, and an `Int` name with that range
-const RANGED: [(&str, i64, i64); 16] = [
+const RANGED: [(&str, i64, i64); 22] = [
     ("a + b", 2, 20),
     ("a - b", -9, 9),
     ("100 - a", 90, 99),
@@ -2708,6 +2770,12 @@ const RANGED: [(&str, i64, i64); 16] = [
     ("n % d", -3, 3),
     ("max(a: d, b: 2)", 2, 4),
     ("max(a: a - 1, b: b - 2)", 0, 9),
+    ("min(a: d, b: 2)", -4, 2),
+    ("min(a: a - 1, b: b - 2)", -1, 8),
+    ("abs(a)", 1, 10),
+    ("abs(-a)", 1, 10),
+    ("abs(d)", 0, 4),
+    ("abs(a - b)", 0, 9),
     ("limit - a", 40, 49),
     ("(a + b) / 2", 1, 10),
     ("a - b + 9", 0, 18),
@@ -2819,7 +2887,7 @@ fn l023_prints_a_range_narrower_than_the_type() {
         assert!(text.contains(want), "{body}\n{text}");
         assert!(
             text.contains(
-                "`max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits"
+                "`max` / `min` / `abs` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits"
             ),
             "{text}"
         );

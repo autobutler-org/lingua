@@ -1,0 +1,6 @@
+ac
+fault L046: split on an empty separator, or replace of an empty old
+  --> replace_empty.lf:6:7
+   |
+ 6 |   log(replace(text: "abc", old: old, new: "x"))
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

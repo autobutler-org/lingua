@@ -480,7 +480,7 @@ The static type of binary `+`, `-`, `*`, `/`, and `%` on integer operands, **bef
 
 Evaluation uses the mathematical value. If that value is outside signed 64-bit, the example faults with `L040`. The fault is not a Lingua value, not an exception the function can `match`, and not wrap. Unary `-` of a runtime value that does not fit (the only case is negating `INT_MIN`, which subtraction can produce: `(-9223372036854775807) - 1`) is the same fault.
 
-`a / b` truncates toward zero. `a % b` has the sign of `a`, so `a == (a / b) * b + a % b` always holds. `7 / -2` is `-3` and `-7 % 2` is `-1`. `INT_MIN / -1` does not fit and is `L040`. `INT_MIN % -1` follows the identity and is the same `L040`.
+`a / b` truncates toward zero. `a % b` has the sign of `a`, so `a == (a / b) * b + a % b` always holds. `7 / -2` is `-3` and `-7 % 2` is `-1`. `INT_MIN / -1` does not fit and is `L040`. `INT_MIN % -1` follows the identity and is the same `L040`. `abs(INT_MIN)` is `L040` too, at compile time if `INT_MIN` is the only value the operand can have.
 
 A divisor of `0` in `/` or `%` faults with `L076`. It is the same class as `L040`: not a Lingua value, not an exception, and not matchable. A divisor that is the literal `0` (or `-0`) is `L076` at compile time, the same way `split` with the literal `""` is `L046` at compile time. Any other divisor is checked at run time.
 
@@ -567,7 +567,7 @@ Not implicit, ever:
 1. If `S` is `T`, accept.
 2. If `S <: T` by the table above, or `T` is an anonymous bound that contains `R(e)`, accept (elimination). The expression may be a name, and it keeps type `S`.
 3. If the expression is one of the adoption forms below and `R(e)` is contained in `range(T)` (equal, for `int_in` / `int_at_least`), accept and give the expression type `T`.
-4. If `T` is nominal or a tighter bound and `S` is an integer type, `L023` (implicit narrowing). The summary gives `R(e)` where it is narrower than `range(S)`: ``implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5` ``. The `help:` line names the legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
+4. If `T` is nominal or a tighter bound and `S` is an integer type, `L023` (implicit narrowing). The summary gives `R(e)` where it is narrower than `range(S)`: ``implicit narrowing from `Int` (-9 through 9) to `Int in 0 through 5` ``. The `help:` line names the legal forms: a literal, `int_at_least` / `int_in`, or `max` / `min` / `abs` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits. A literal or unary-minus-of-literal whose value is outside `range(T)` does not reach this step; it is `L024`.
 5. Otherwise `L020`.
 
 Adoption forms. The expression itself must be one of these, not a variable that happens to have the anonymous type or a range that fits:
@@ -575,7 +575,7 @@ Adoption forms. The expression itself must be one of these, not a variable that 
 | Form | Adopt `T` when |
 |---|---|
 | Integer literal `V`, or unary `-` of an integer literal (value `-V`) | the value is in `range(T)`; otherwise `L024`, not `L023` |
-| `max(...)` | `R(e)` contained in `range(T)` |
+| `max(...)`, `min(...)`, `abs(...)` | `R(e)` contained in `range(T)` |
 | `+`, binary `-`, `*`, `/`, `%`, or unary `-` of any other operand | `R(e)` contained in `range(T)` |
 | `int_in` / `int_at_least`, optionally under `or return` | success range **equals** `range(T)` |
 
@@ -617,6 +617,8 @@ There is no user-level `==` on lists, products, sums, or `Result`. The example r
 | a call of a user function, a field, a list element, `or return`, `or fail`, a `match` expression | `range(T)` |
 | the binder of `for i in low until high` | the lower end of `R(low)` through one below the upper end of `R(high)`; `range(T)` if that is empty |
 | `max(a: e1, b: e2)` | `max(La, Lb) through max(Ua, Ub)` |
+| `min(a: e1, b: e2)` | `min(La, Lb) through min(Ua, Ub)` |
+| `abs(e)`, with `R(e)` = `L through U` | `L through U` if `L >= 0`; `-U through -L` if `U <= 0`; otherwise `0 through max(-L, U)`. Clipped as below |
 | `length(xs)` | `0 through INT_MAX` |
 | `+ - * / %`, unary `-` | the table below |
 
@@ -670,6 +672,19 @@ capped to the implementation range. If the lower bound is `L > INT_MIN` and the 
 `max` is commutative at run time. The static rule looks at both arguments, so `max(a: sum - off, b: 0)` restores the same bound. If neither argument has an exact range with a lower bound of `0` or more, returning the result as `Cents` is `L023`.
 
 This rule is what makes the cents-off example typecheck: `200 - 500` is the `Int` `-300`, and `max` with literal `0` restores `Cents`. It is also why `max` cannot be "just" `fn max(a: Int, b: Int) -> Int` with no extra judgment: that signature alone cannot produce `Cents`.
+
+#### `min` and `abs`
+
+```text
+min(a: Int, b: Int) -> Int
+abs(n: Int) -> Int at least 0
+```
+
+Both have effect `pure`. The arguments of `min` are named, as for `max`, and the one argument of `abs` is positional.
+
+`min` follows the bound rule of `max`: `range(min(a, b)) = min(La, Lb) through min(Ua, Ub)`. If both lower bounds are above `INT_MIN`, `synth` yields the anonymous bound with that range. Otherwise it yields `Int`, and only the exact range keeps the upper bound: `min(a: n, b: 3)` with `n: Int` is an `Int` with the range `INT_MIN through 3`.
+
+`abs` always has type `Int at least 0`. With `a` and `b` in `0 through 100`, the exact range of `abs(a - b)` is `0 through 100`, so it adopts `Int in 0 through 100`. `abs(INT_MIN)` does not fit and is `L040`: at compile time if the exact range of the operand is `{INT_MIN}`, otherwise at run time.
 
 #### `int_in` and `int_at_least`
 
@@ -840,6 +855,11 @@ any other / or % ⇒ Int
 
 Γ ⊢ max(a: e1, b: e2) ⇒ Anonymous(max(L1,L2)..max(U1,U2))
    with singleton ranges for literals
+
+Γ ⊢ min(a: e1, b: e2) ⇒ Anonymous(min(L1,L2)..min(U1,U2))    if L1 > INT_MIN and L2 > INT_MIN
+Γ ⊢ min(a: e1, b: e2) ⇒ Int                                  otherwise
+
+Γ ⊢ abs(e) ⇒ Anonymous(0..INT_MAX)
 
 Γ ⊢ e1 ⇒ T1 [A]    Γ ⊢ e2 ⇒ T2 [B]    R = clip(A op B) ≠ ∅
 Γ ⊢ e1 op e2 ⇒ the type above [R]
@@ -1071,7 +1091,7 @@ fault L040: arithmetic overflow
    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
-A zero divisor uses the same block with the header `fault L076: division by zero`. An empty `split` separator at run time uses it with the header `fault L046: split on an empty separator`, and the caret covers the `split` call.
+A zero divisor uses the same block with the header `fault L076: division by zero`. An empty `split` separator or an empty `old` of `replace` at run time uses it with the header `fault L046: split on an empty separator, or replace of an empty old`, and the caret covers the call.
 
 Two faults in the native binary come from its own limits. Stack exhaustion is `fault L077: stack overflow`, and the caret covers the header of the function whose call did not fit, `fn` through the return type:
 
@@ -1645,6 +1665,14 @@ Ambient in every module. Not imported. Not exported by user modules.
 | `split` | `(text: Text, separator: Text) -> List<Text>` | `pure` | both parameters are `Text`, so **named**. Empty separator is `L046` (compile-time if the argument is the literal `""`, otherwise at run time). `split(text: "percent:10", separator: ":")` is `["percent", "10"]`. `split(text: "bogof", separator: ":")` is `["bogof"]`. `split(text: "a::b", separator: ":")` is `["a", "", "b"]`. `split(text: "", separator: ":")` is `[""]`. Leading and trailing separators produce empty strings |
 | `join` | `(left: List<T>, right: List<T>) -> List<T>` | `pure` | list concatenation, **not** text join. Same element type. Named arguments |
 | `max` | `(a: Int, b: Int) -> Int` | `pure` | plus the bound rule. Named arguments |
+| `min` | `(a: Int, b: Int) -> Int` | `pure` | the smaller, plus the bound rule. Named arguments |
+| `abs` | `(n: Int) -> Int at least 0` | `pure` | plus the range rule. `abs(INT_MIN)` is `L040` |
+| `contains` | `(text: Text, part: Text) -> Bool` | `pure` | whether `part` occurs in `text`. An empty `part` is `true`. Named arguments |
+| `starts_with` | `(text: Text, prefix: Text) -> Bool` | `pure` | an empty `prefix` is `true`. Named arguments |
+| `ends_with` | `(text: Text, suffix: Text) -> Bool` | `pure` | an empty `suffix` is `true`. Named arguments |
+| `replace` | `(text: Text, old: Text, new: Text) -> Text` | `pure` | every non-overlapping `old`, found left to right, becomes `new`. The result is not searched again. An empty `old` is `L046` (compile-time if the argument is the literal `""`, otherwise at run time). Named arguments |
+| `chars` | `(text: Text) -> List<Text>` | `pure` | one element per Unicode scalar, not per grapheme cluster: `e` and a combining accent are two. `chars("")` is `[]` |
+| `bytes` | `(text: Text) -> List<Int in 0 through 255>` | `pure` | the UTF-8 bytes. `length(bytes(t))` is the byte length. `List` is invariant, so this is not a `List<Int>`; each element still eliminates to `Int` |
 | `length` | `(list: List<T>) -> Int at least 0` | `pure` | function, not a method |
 | `log` | `(message: Text) -> Nothing` | ambient | legal in any effect |
 | `int_in` | special form | `pure` | |
@@ -1800,13 +1828,13 @@ L031: match on Discount is missing a variant
 | `L033` | Unreachable pattern |
 | `L034` | Operator does not apply, or comparison across nominal types |
 | `L035` | `+=` on a non-integer `var` |
-| `L040` | Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
+| `L040` | Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
 | `L041` | Example script exhausted |
 | `L042` | Fuel exceeded (100_000) in an example, const, provider, or macro. Fault header, not an exception. Interpreter only. Still sorted and counted toward the cap. The native binary has no fuel cap |
 | `L043` | Example value mismatch, including `-> Err(...)` versus a different value |
 | `L044` | Example missing a parameter or resource binding |
 | `L045` | Example binds a name that is not a parameter or the effect resource |
-| `L046` | `split` on an empty separator. Compile-time if the separator is the literal `""`, otherwise a fault in an example, a comptime root, or the native binary |
+| `L046` | `split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `""`, otherwise a fault in an example, a comptime root, or the native binary |
 | `L047` | Implementation limit (file size, depth, heap, list length, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span |
 | `L049` | `primitive` is not the allowlisted `money.percent` signature |
 | `L050` | `lingua.toml` `version` is not `lingua1`, or the file contains a key other than `version`, `[db] url`, and `[net] allow_non_public` |

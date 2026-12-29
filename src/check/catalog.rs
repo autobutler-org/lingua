@@ -82,7 +82,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L035", "`+=` on a non-integer `var`"),
     (
         "L040",
-        "Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
+        "Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
     ),
     ("L041", "Example script exhausted"),
     (
@@ -100,7 +100,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L046",
-        "`split` on an empty separator. Compile-time if the separator is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
+        "`split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
     ),
     (
         "L047",

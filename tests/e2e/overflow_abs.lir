@@ -1,0 +1,52 @@
+fn overflow_abs.main params=0 vregs=27 stack=site.0
+b0:
+  v0 = const -9223372036854775807
+  v1 = const 1
+  v2 = sub v0, v1
+  v3 = move v2
+  v4 = const 1
+  v5 = add.chk v3, v4 @site.1
+  v6 = const 0
+  v8 = ge v5, v6
+  branch v8, b1, b2
+b1:
+  v7 = move v5
+  jump b3
+b2:
+  v9 = sub v6, v5
+  v7 = move v9
+  jump b3
+b3:
+  v10 = call rt.int_to_text(v7)
+  v11 = const 16
+  v12 = call rt.alloc(v11)
+  v13 = const 1
+  store v12, 0, v13
+  store v12, 8, v10
+  v14 = call rt.text_concat(v12)
+  v15 = call rt.log(v14)
+  v16 = const 0
+  v18 = ge v3, v16
+  branch v18, b4, b5
+b4:
+  v17 = move v3
+  jump b6
+b5:
+  v19 = neg.chk v3 @site.2
+  v17 = move v19
+  jump b6
+b6:
+  v20 = call rt.int_to_text(v17)
+  v21 = const 16
+  v22 = call rt.alloc(v21)
+  v23 = const 1
+  store v22, 0, v23
+  store v22, 8, v20
+  v24 = call rt.text_concat(v22)
+  v25 = call rt.log(v24)
+  v26 = const 0
+  ret v26
+
+site.0 fault L077 overflow_abs.lf:1:1
+site.1 fault L040 overflow_abs.lf:5:13
+site.2 fault L040 overflow_abs.lf:6:9

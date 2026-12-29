@@ -1,0 +1,123 @@
+(program
+  (main "main")
+  (module "contains" "contains.lf"
+    (functions
+      (fn "show"
+        (params (param "b" bool))
+        text
+        pure
+        (examples
+          (example "yes" function
+            (inputs (input "b" (bool true : bool)))
+            (value (text "yes" : text))))
+        (statements
+          (if (local "b" : bool) (then (return (text "yes" : text))) (else))
+          (return (text "no" : text))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (call "show"
+                (call "contains"
+                  (text "héllo 日本" : text)
+                  (text "日" : text)
+                  :
+                  bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains"
+                  (text "héllo 日本" : text)
+                  (text "本" : text)
+                  :
+                  bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains"
+                  (text "héllo" : text)
+                  (text "é" : text)
+                  :
+                  bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains"
+                  (text "héllo" : text)
+                  (text "è" : text)
+                  :
+                  bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains" (text "aab" : text) (text "ab" : text) : bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains" (text "ab" : text) (text "abc" : text) : bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains" (text "abc" : text) (text "" : text) : bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains" (text "" : text) (text "" : text) : bool)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "contains" (text "" : text) (text "a" : text) : bool)
+                :
+                text)
+              :
+              nothing))
+          (let "word" (text "本" : text))
+          (expr
+            (log
+              (call "show"
+                (call "contains"
+                  (text "日本語" : text)
+                  (local "word" : text)
+                  :
+                  bool)
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

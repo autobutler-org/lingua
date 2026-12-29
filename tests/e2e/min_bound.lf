@@ -1,0 +1,24 @@
+type Small = Int in 1 through 10
+
+fn capped(n: Int at least 1) -> Small
+  pure
+  example "over the cap"
+    n: 50
+    -> 10
+  end
+
+  return min(a: n, b: 10)
+end fn capped
+
+fn main() -> Nothing
+  pure
+
+  log("{capped(3)} {capped(10)} {capped(11)}")
+  let low: Int = -5
+  let high: Int = 7
+  log("{min(a: low, b: high)} {min(b: low, a: high)} {min(a: low, b: low)}")
+  let top: Int = 9223372036854775807
+  let bottom: Int = -9223372036854775807 - 1
+  log("{min(a: top, b: bottom)} {min(a: top, b: 0)} {max(a: 0, b: min(a: high, b: 3))}")
+  return nothing
+end fn main
