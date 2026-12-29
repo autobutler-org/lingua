@@ -8,8 +8,8 @@
         pure
         (examples)
         (statements
-          (let "limit" (int 3 : int))
+          (let "limit" (range 3 3) (int 3 : int))
           (assert
-            (cmp gt (local "limit" : int) (int 3 : int) : bool)
+            (cmp gt (local "limit" : int (range 3 3)) (int 3 : int) : bool)
             "limit is too low")
           (return (int 7 : (bound 0 255))))))))
