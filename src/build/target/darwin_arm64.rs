@@ -39,6 +39,8 @@ pub const IMPORTS: [&str; 8] = [
 
 /// What the shims of `runtime::host` call besides [`IMPORTS`].
 pub const HOST_IMPORTS: [&str; 5] = ["_read", "_open", "_close", "_signal", ERRNO];
+/// What the shims of a program with a host adapter call besides those.
+pub const ADAPTER_IMPORTS: [&str; 1] = ["_exit"];
 const ERRNO: &str = "___error";
 
 /// `Process.os` and `Process.arch`, and the `sysctl` name of the CPU count.

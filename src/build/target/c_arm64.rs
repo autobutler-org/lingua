@@ -3,12 +3,13 @@
 //! is AAPCS64, which both systems follow for these non-variadic functions; the caller supplies
 //! the symbol names and constants.
 
-use super::linux_amd64::{CLOCK_REALTIME, PROT_READ_WRITE, SIG_IGN, SIGPIPE};
+use super::linux_amd64::{ADAPTER_STACK, CLOCK_REALTIME, PROT_READ_WRITE, SIG_IGN, SIGPIPE};
 use crate::build::arch::arm64::{
-    ASR, BNE, CMN, LSL, MOVD, MOVWU, RSP, SUB, X0, X1, X2, X3, X4, X5, X16, X19, X30, load_word,
+    ASR, BLO, BNE, CMN, CMP, LSL, MOVD, MOVWU, RSP, SUB, X0, X1, X2, X3, X4, X5, X9, X10, X16, X19,
+    X30, load_word,
 };
 use crate::build::link::slot;
-use crate::build::prog::{Addr, As, CALL, LABEL, Prog, RET, Reg, TEXT};
+use crate::build::prog::{Addr, As, CALL, JMP, LABEL, Prog, RET, Reg, TEXT};
 
 // `BL` pushes nothing, so a callee with no frame finds argument `i` at `8i(RSP)`
 pub(super) fn sp(off: i32) -> Addr {
@@ -182,4 +183,36 @@ pub fn common_shims(prefix: &str, map_flags: i64, errno: Option<&str>) -> Vec<Ve
         ]);
     }
     shims
+}
+
+/// The shims of a program with a host adapter, as linux/amd64's. `prefix` is the C symbol prefix.
+#[must_use]
+pub fn adapter_shims(prefix: &str) -> Vec<Vec<Prog>> {
+    let mut call = vec![Prog::new(TEXT, Addr::sym("rt.host_call"), Addr::None)];
+    call.extend(load_word("rt.stack_limit", X9));
+    call.extend([
+        op3(SUB, Addr::Imm(ADAPTER_STACK), RSP, X10),
+        op(CMP, reg(X9), reg(X10)),
+        Prog::new(BLO, Addr::None, Addr::Label(0)),
+        mov(sp(0), reg(X16)),
+        mov(Addr::Mem { base: X16, off: 0 }, reg(X16)),
+        mov(sp(8), reg(X0)),
+        mov(sp(16), reg(X1)),
+        mov(reg(X30), reg(X19)),
+        op(CALL, Addr::None, reg(X16)),
+        mov(reg(X19), reg(X30)),
+        ret(),
+        label(0),
+        mov(sp(24), reg(X9)),
+        op(JMP, Addr::None, Addr::sym("rt.fault")),
+    ]);
+    vec![
+        call,
+        c_shim(
+            "rt.host_exit",
+            &format!("{prefix}exit"),
+            &[sp(0)],
+            vec![ret()],
+        ),
+    ]
 }

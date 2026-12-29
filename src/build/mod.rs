@@ -35,10 +35,10 @@ pub use adapter::Adapter;
 use arch::{Arch, Encoded, amd64, arm64};
 pub use cache::Stats;
 pub use job::{Input, Job, Link, Outcome, Profile, Stage, Target, compile_jobs};
-use link::{Objects, elf, macho, wasm};
+use link::{Library, Objects, elf, macho, wasm};
 use lir::{Abi, LirProgram};
 pub use runner::Runner;
-use target::{darwin_arm64, linux_amd64, linux_arm64};
+use target::{c_arm64, darwin_arm64, linux_amd64, linux_arm64};
 
 /// Why a build wrote nothing.
 #[derive(Debug, PartialEq)]
@@ -237,14 +237,14 @@ pub fn build_target(
     })
 }
 
-/// [`build_target`] with the host adapters `libraries`, from [`adapter::libraries`], and with
+/// [`build_target`] with the host adapters' `libraries`, from [`adapter::libraries`], and with
 /// `encode` for the user and runtime functions, for the standing runner's cache.
 fn build_with(
     program: &TirProgram,
     target: Target,
     link: Link,
     profile: Profile,
-    libraries: &[String],
+    libraries: &[Library],
     encode: impl Fn(&lir::LirFn) -> Result<Encoded, String>,
 ) -> Result<Vec<u8>, Error> {
     if target == Target::Wasm32 {
@@ -262,9 +262,10 @@ fn build_with(
             let files: Vec<&str> = program.modules.iter().map(|m| m.path.as_str()).collect();
             let debug = (profile == Profile::Debug).then_some(&files[..]);
             let arch = target.arch();
-            elf::link(arch, &functions, &rodata, &bss, &imports, libraries, debug)
+            let names: Vec<String> = libraries.iter().map(|l| l.name.clone()).collect();
+            elf::link(arch, &functions, &rodata, &bss, &imports, &names, debug)
         }
-        Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports),
+        Target::DarwinArm64 => macho::link(&functions, &rodata, &bss, &imports, libraries),
         Target::Wasm32 => Err(NO_PROGS.to_owned()),
     }
     .map_err(Error::Internal)
@@ -275,6 +276,19 @@ fn open_flags(target: Target) -> &'static runtime::host::OpenFlags {
     match target {
         Target::DarwinArm64 => &darwin_arm64::OPEN_FLAGS,
         _ => &linux_amd64::OPEN_FLAGS,
+    }
+}
+
+// The shims of a program with a host adapter, and what they import
+fn adapter_calls(target: Target, abi: Abi) -> (Vec<Vec<prog::Prog>>, &'static [&'static str]) {
+    match target {
+        Target::LinuxAmd64 => (
+            linux_amd64::adapter_shims(abi),
+            &linux_amd64::ADAPTER_IMPORTS,
+        ),
+        Target::LinuxArm64 => (c_arm64::adapter_shims(""), &linux_amd64::ADAPTER_IMPORTS),
+        Target::DarwinArm64 => (c_arm64::adapter_shims("_"), &darwin_arm64::ADAPTER_IMPORTS),
+        Target::Wasm32 => (Vec::new(), &[]),
     }
 }
 
@@ -290,7 +304,6 @@ fn objects(
     let abi = target.arch().abi(profile);
     let program = lower_with(program, profile, abi)?;
     let host = program.host.is_some();
-    // Only a linux `--dynamic` build has any
     let adapters = !program.imports.is_empty();
     let (encode_arch, rt0, fault, shims, target_rodata): (EncodeArch, _, _, _, _) = match target {
         Target::LinuxAmd64 => (
@@ -326,10 +339,10 @@ fn objects(
     if host {
         runtime.extend(runtime::host::functions(profile, open_flags(target)));
     }
-    let adapter_shims = match target {
-        Target::LinuxAmd64 if adapters => linux_amd64::adapter_shims(abi),
-        Target::LinuxArm64 if adapters => linux_arm64::adapter_shims(),
-        _ => Vec::new(),
+    let (adapter_shims, adapter_imports) = if adapters {
+        adapter_calls(target, abi)
+    } else {
+        (Vec::new(), [].as_slice())
     };
     // Layout order: rt0, user functions, runtime, the fault stub, shims
     let functions = std::iter::once(encode_arch(&rt0))
@@ -365,10 +378,8 @@ fn objects(
     if host {
         imports.extend(more.iter().map(|&name| name.to_owned()));
     }
-    if adapters {
-        imports.extend(linux_amd64::ADAPTER_IMPORTS.map(str::to_owned));
-        imports.extend(program.imports);
-    }
+    imports.extend(adapter_imports.iter().map(|&name| name.to_owned()));
+    imports.extend(program.imports);
     let mut bss = runtime::bss(profile);
     if host {
         bss.extend(runtime::host::BSS.map(str::to_owned));

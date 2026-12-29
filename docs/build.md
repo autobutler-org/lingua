@@ -590,7 +590,7 @@ All bindings are immediate. There is no PLT, no lazy-binding stub, and no `__stu
 
 The binary holds an adapter's file name and not its path, so output stays reproducible and has no host path in it. The adapter ships in the same directory as the executable. On Linux, `LD_LIBRARY_PATH` overrides that. `libc.so.6` is first so that an adapter that exports a symbol called `write` does not replace the runtime's. An adapter's own dependencies are its own `DT_NEEDED` entries.
 
-The linker reads the library's symbol table to give `L081` before anything runs: `.dynsym` in ELF64, `LC_SYMTAB` in Mach-O. The reader only reads. It copies no code.
+The linker reads what the library exports to give `L081` before anything runs: `.dynsym` in ELF64, the exports trie (`LC_DYLD_EXPORTS_TRIE` or `LC_DYLD_INFO_ONLY`) in Mach-O. The trie is what `dyld` binds from, and `strip` can empty `LC_SYMTAB` of a library that still loads. Of a universal Mach-O file the linker reads the arm64 slice. The reader only reads. It copies no code.
 
 #### What is not settled
 
@@ -1014,7 +1014,7 @@ src/build/target/         rt0, raw shims per os/arch, C shims per arch
 src/build/link/mod.rs     import slot names, layout and relocation shared by ELF and Mach-O
 src/build/link/elf.rs     ELF64 writer, static and --dynamic; the symbols of an adapter
 src/build/link/dwarf.rs   .debug_line of a debug ELF image
-src/build/link/macho.rs   Mach-O writer, bind opcodes, code signature
+src/build/link/macho.rs   Mach-O writer, bind opcodes, code signature; the exports of an adapter
 src/sha256.rs             SHA-256
 ```
 
@@ -1032,7 +1032,7 @@ src/sha256.rs             SHA-256
 | Deep recursion hits the 64 MiB stack | Low | `fault L077` with the function's span |
 | Binary output drifts from interpreter output | Low | Reports are rendered by the interpreter's own function at build time. Parity fixtures |
 | Misaligned `SP` at a `libSystem` call on arm64 | Low | Frames are multiples of 16 by construction. Container and end-to-end tests on darwin |
-| The C library misbehaves for an adapter in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64 and arm64. Details in [Risks](runtime-resources.md#risks) |
+| The C library misbehaves for an adapter in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64 and arm64, and on macOS 26. Details in [Risks](runtime-resources.md#risks) |
 | `percent` 64-bit identity is wrong | Low | Exhaustive test at `of = INT_MAX`, random tests against `u128` |
 
 ---

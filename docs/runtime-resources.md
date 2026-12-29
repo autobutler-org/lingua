@@ -401,12 +401,12 @@ lingua build [--dynamic] [--adapter MODULE.RESOURCE=PATH]... [PATH ...]
 | `MODULE.RESOURCE` is given twice | exit 2 |
 | `PATH` does not exist | exit 2 |
 | two different `PATH`s have the same file name | exit 2, because the executable finds an adapter by its file name. One library may implement several resources |
-| `--target wasm32`, or `darwin/arm64` until step 9 of the [plan](#implementation-plan) | exit 2 |
+| `--target wasm32` | exit 2 |
 | `PATH` is not a shared library for the target, or does not export both symbols | `L081` at the resource declaration. Help: the missing symbol, and `rebuild the adapter with the header from lingua header` |
 
 `L072` stays a scan of the whole link set, so building a directory that contains `fulfillment.lf` still needs an adapter when `main` never calls `open_orders`. `stdio` and `fs` are never `L072`.
 
-The linker reads the library's symbol table to give `L081` before anything runs: `.dynsym` in ELF64, `LC_SYMTAB` in Mach-O. The reader only reads. It copies no code.
+The linker reads what the library exports to give `L081` before anything runs: `.dynsym` in ELF64, the exports trie (`LC_DYLD_EXPORTS_TRIE` or `LC_DYLD_INFO_ONLY`) in Mach-O. The trie is what `dyld` binds from, and `strip` can empty `LC_SYMTAB` of a library that still loads. Of a universal Mach-O file the linker reads the arm64 slice. The reader only reads. It copies no code.
 
 | Container | Added by an adapter |
 |---|---|
@@ -414,7 +414,7 @@ The linker reads the library's symbol table to give `L081` before anything runs:
 | Mach-O | `LC_LOAD_DYLIB @executable_path/<basename>`, with the next library ordinal |
 | both | two import slots per operation, bound at load like every other |
 
-The binary holds the library's file name and not its path, so output stays reproducible and has no host path in it. The adapter ships in the same directory as the executable. On Linux, `LD_LIBRARY_PATH` overrides that. `libc.so.6` is first so that an adapter that exports a symbol called `write` does not replace the runtime's. An adapter's own dependencies are its own `DT_NEEDED` entries.
+The binary holds the library's file name and not its path, and on darwin the library's own install name does not matter, so output stays reproducible and has no host path in it. The adapter ships in the same directory as the executable. On Linux, `LD_LIBRARY_PATH` overrides that. `libc.so.6` is first so that an adapter that exports a symbol called `write` does not replace the runtime's. An adapter's own dependencies are its own `DT_NEEDED` entries.
 
 ### Runtime and LIR
 
@@ -729,7 +729,7 @@ order database unavailable
 exit 1
 ```
 
-On darwin the library is `cc -dynamiclib -o libshop_db.dylib shop_db.c`, and `--dynamic` is not needed.
+On darwin the library is `cc -dynamiclib -o libshop_db.dylib shop_db.c`, and `--dynamic` is not needed. An operation's symbol there has the leading underscore that every C name has.
 
 If `Order` later gains a field `total: Cents`, the fingerprint changes. The next `lingua build` with the old library is `L081`, and an old binary beside a new library stops in the loader with an undefined symbol. In neither case does `main` run.
 
@@ -769,7 +769,7 @@ If `Order` later gains a field `total: Cents`, the fingerprint changes. The next
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| The C library misbehaves in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64, with a hand-written entry, an `mmap`'d stack, and the adapter above: `malloc`, `getenv`, `pthread_create`, and buffered `printf` flushed by `exit` all worked. The same on arm64. `tests/build_adapter.rs` runs it in CI on amd64. Not checked on darwin or on older glibc |
+| The C library misbehaves in a process that skipped `__libc_start_main` | Medium | Checked on glibc 2.36, amd64, with a hand-written entry, an `mmap`'d stack, and the adapter above: `malloc`, `getenv`, `pthread_create`, and buffered `printf` flushed by `exit` all worked. The same on arm64. `tests/build_adapter.rs` runs it in CI on amd64. On macOS 26, arm64, the same test passes: there `dyld` calls the entry as it would call `main`, and an adapter's 960 KiB stack frame passes the compiler's stack probe on the `mmap`'d stack. Not checked on older glibc |
 | A library asks for the main thread's stack bounds and gets the system stack | Medium | Affects conservative garbage collectors, such as a Go or a Boehm runtime inside the adapter. Documented as unsupported in version 1 |
 | Models call `fs.read` in a function | Low | `L025` with help that names `fs.read_text` |
 | A result is copied, so a large one is in memory twice until `release` | Low | Resources return pages. A debug heap is never freed, so there the copy itself is the larger cost |
@@ -850,4 +850,4 @@ Each step is one child issue and one PR, test first. Steps 1 to 6 do not depend 
 6. **Runtime `fs`.** The grammar, the checker, the example model, `run`, and the native shims. Tests: `trim_file`, a missing file, a refused file, a directory, a path with U+0000, and `fs.read` on a function with its new help.
 7. **`lingua header`.** Layout, fingerprint, and names. Tests: a golden header for `fulfillment.lf` with the fingerprint above, a recursive type, and a self-containing product. CI compiles the header with `cc -std=c11 -Wall -Wextra -Werror -pedantic`.
 8. **`--adapter` on Linux.** The stub, validation, `L080`, the ELF symbol reader, `L081`, and `DT_RUNPATH`. The adapter above and one deliberately broken adapter per row of the validation table run in CI, where `cc` is available. A counter in the test adapter checks that each call is released once.
-9. **darwin.** The Mach-O reader, `LC_LOAD_DYLIB`, and the variadic `open` shim, after the `darwin/arm64` target exists. Steps 5, 6, and 8 rerun there.
+9. **darwin.** The Mach-O reader, `LC_LOAD_DYLIB`, and the variadic `open` shim, after the `darwin/arm64` target exists. Steps 5, 6, and 8 rerun there, on a developer's machine, because CI has no macOS host.
