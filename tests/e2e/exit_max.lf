@@ -1,0 +1,9 @@
+fn main(process: Process) -> Int in 0 through 255
+  pure
+
+  for arg in process.args
+    log("unexpected arg {arg}")
+    return 1
+  end
+  return 255
+end fn main

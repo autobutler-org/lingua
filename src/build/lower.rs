@@ -1186,8 +1186,9 @@ fn lower_fn<'a>(
     })
 }
 
-// rt.entry: `Process` if `main` takes it, `main` (padded to `width`), then exit 0
-fn entry(main: &str, takes_process: bool, width: u32) -> LirFn {
+// rt.entry: `Process` if `main` takes it, `main` (padded to `width`), then exit with its integer,
+// or 0 when it returns `Nothing`
+fn entry(main: &str, takes_process: bool, exits: bool, width: u32) -> LirFn {
     let mut b = FnBuilder::new("rt.entry", 0, None);
     let mut args = if takes_process {
         vec![b.call("rt.process", &[])]
@@ -1198,9 +1199,13 @@ fn entry(main: &str, takes_process: bool, width: u32) -> LirFn {
         let pad = b.konst(0);
         args.resize(width as usize, pad);
     }
-    b.call_void(main, &args);
-    let zero = b.konst(0);
-    b.call_void("rt.sys_exit", &[zero]);
+    let code = if exits {
+        b.call(main, &args)
+    } else {
+        b.call_void(main, &args);
+        b.konst(0)
+    };
+    b.call_void("rt.sys_exit", &[code]);
     b.ret(None);
     b.finish()
 }
@@ -1305,6 +1310,7 @@ fn lower_with(
     let entry = entry(
         &function_symbol(lowerer.symbol(program.main)?),
         main.params.len() == 1,
+        main.ret != Type::Nothing,
         lowerer.width(program.main)?,
     );
     let mut rodata: Vec<RoData> = lowerer

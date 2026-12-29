@@ -177,7 +177,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L075",
-        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing`. The compile program's `main` takes no parameter. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
+        "A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing` and not an integer type inside `0 through 255`. The compile program's `main` takes no parameter and returns `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074`",
     ),
     (
         "L076",

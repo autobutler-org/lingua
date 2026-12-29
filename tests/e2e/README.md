@@ -115,6 +115,10 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `split_multichar` | multi-scalar separators, no match, non-ASCII separator |
 | `text_equality` | `==`/`!=` on text, case sensitivity, no Unicode normalization |
 | `process_fields` | `main(process: Process)`: `os`, `arch`, no `args`, `program` base name, `thread.name`, `pid`, `thread.id`, `parallelism` |
+| `exit_zero` | `main` returns 0 from `Int in 0 through 255` |
+| `exit_seven` | `main` returns a nominal `ExitCode`, tail called from a helper: exit 7 |
+| `exit_max` | `main(process: Process)` returns 255 |
+| `exit_exception` | an exception in a `main` that returns an integer still exits 1 |
 | `main_param_name` | the `Process` parameter can have any name |
 | `comptime_const` | file-level consts folded at check time and emitted as literals (`Int`, `Text`, `List<Int>`, a record, a `Result`), an inner `const`, a `comptime` call, a `comptime` bound. `comptime_const.expanded` is the `lingua expand` golden: each fold as a literal, checked by `tests/providers_cli.rs` |
 | `splice` | macros (functions that return `Expr`) spliced into `main` with `comptime`: a statement splice (`assert`), an expression splice (`twice`), and a quoted `for` spliced twice, whose binder is fresh beside the caller's `i`. An argument is the caller's AST (`d - i`), not its value. The failing spliced `assert` reports at the `comptime` call site. `splice.expanded` is the `lingua expand` golden, checked by `tests/providers_cli.rs` |

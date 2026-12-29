@@ -451,7 +451,8 @@ fn every_e2e_program_is_valid_and_prints_its_expected_stderr() {
             .replace("os linux\narch x86_64\n", "os unknown\narch wasm32\n")
             .replace("linux/x86_64\n", "unknown/wasm32\n")
             .replace("program lingua-out\n", "program \n");
-        let exit = expected("exit").map_or(0, |code| code.trim().parse().unwrap());
+        // No import carries `main`'s exit code, so only an exception or a fault is not 0
+        let exit = i64::from(expected("exit").is_ok_and(|code| code.trim() == "1"));
         for profile in PROFILES {
             let name = source.file_stem().unwrap().to_string_lossy();
             let name = format!("{name}-{}", profile.output_name());

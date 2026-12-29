@@ -1050,7 +1050,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 ## Open Questions
 
-**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. An adapter for this target is `L081`, because it has no shared libraries.
+**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. Until they are, a `main` that returns an integer compiles, and the module drops the value. An adapter for this target is `L081`, because it has no shared libraries.
 
 **`L077` versus reusing `L047`.** `L047` is the implementation-limit code and already covers heap. Stack exhaustion could be `L047` with summary "stack overflow" instead of a new code. A new code keeps one meaning per code, which is the catalog's stated rule.
 
