@@ -77,14 +77,14 @@ This is interval arithmetic, not refinement types: a type carries a lower and an
 
 ### A declared effect lattice
 
-Each function declares exactly one effect, and calls may only go down the lattice. There is no effect inference.
+Each function declares exactly one effect, except `main`, which may declare several, and calls may only go down the lattice. There is no effect inference.
 
 ```text
 pure  ->  reads R  ->  writes R
 pure  ->  reads clock
 ```
 
-`reads R` and `reads clock` are incomparable. `log` is the one ambient exemption. Crossing the lattice is `L025`. See [Effects](lingua1.md#effects).
+`R` is a user resource, `stdio`, or `fs`. Different resources, and `reads clock`, are incomparable. `log` is the one ambient exemption. Crossing the lattice is `L025`. See [Effects](lingua1.md#effects).
 
 ## Where it lives
 

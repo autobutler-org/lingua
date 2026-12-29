@@ -94,3 +94,75 @@ fn links_and_anchors_resolve() {
     let broken: Vec<String> = pages.iter().flat_map(|page| broken(page)).collect();
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
 }
+
+fn doc(name: &str) -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fs::read_to_string(root.join("docs").join(name)).unwrap()
+}
+
+// Every `L` and three digits in `text`, in order
+fn codes(text: &str) -> Vec<&str> {
+    text.match_indices('L')
+        .filter_map(|(at, _)| text.get(at..at + 4))
+        .filter(|code| code[1..].bytes().all(|b| b.is_ascii_digit()))
+        .collect()
+}
+
+#[test]
+fn runtime_resource_codes_are_in_the_catalog() {
+    let spec = doc("lingua1.md");
+    let mut missing: Vec<String> = Vec::new();
+    for name in ["lingua1.md", "build.md", "runtime-resources.md"] {
+        let text = doc(name);
+        for code in codes(&text) {
+            let row = format!("\n| `{code}` | ");
+            let reserved = ["L019", "L036", "L039", "L048", "L051", "L054", "L070"];
+            if !spec.contains(&row) && !reserved.contains(&code) {
+                missing.push(format!("{name}: {code}"));
+            }
+        }
+    }
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "no catalog row:\n{}",
+        missing.join("\n")
+    );
+}
+
+// Goals, Key Decisions, and Diagnostics each list the codes that have `help:`
+#[test]
+fn help_lists_agree() {
+    let spec = doc("lingua1.md");
+    let lists: Vec<Vec<&str>> = [
+        "and `help:` on ",
+        "span, and `help:` on ",
+        "`help:` is required for ",
+    ]
+    .iter()
+    .map(|lead| {
+        let (_, rest) = spec.split_once(lead).unwrap();
+        codes(rest.split_once(". ").unwrap().0)
+    })
+    .collect();
+    assert!(lists[0].contains(&"L072") && lists[0].contains(&"L081"));
+    assert_eq!(lists[0], lists[1]);
+    assert_eq!(lists[0], lists[2]);
+}
+
+// The host ABI fixture: the header's symbols end in the FNV-1a hash of the text shown under it
+#[test]
+fn host_abi_fingerprint_matches_its_text() {
+    let text = doc("runtime-resources.md");
+    let (_, rest) = text.split_once("The text under the fingerprint `").unwrap();
+    let (expected, rest) = rest.split_once('`').unwrap();
+    let (_, rest) = rest.split_once("```text\n").unwrap();
+    let (hashed, _) = rest.split_once("```").unwrap();
+    let hash = hashed
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(format!("{hash:016x}"), expected);
+    assert_eq!(text.matches(&format!("open_orders_{expected}")).count(), 2);
+}
