@@ -5,10 +5,10 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Nothing here is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed. Only step 1 of the [plan](#implementation-plan) is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
-The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so it does not check as `Int in 0 through 100`. Every open-ended loop declares a dummy `type Loop` and writes `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
+The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
 
 ---
 
