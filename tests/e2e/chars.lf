@@ -1,0 +1,12 @@
+fn main() -> Nothing
+  pure
+
+  for text in ["", "abc", "aé日🎉z", "é"]
+    var shown = "{length(chars(text))}"
+    for c in chars(text)
+      set shown = "{shown} [{c}]"
+    end
+    log(shown)
+  end
+  return nothing
+end fn main

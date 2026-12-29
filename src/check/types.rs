@@ -255,6 +255,25 @@ pub fn max(a: Range, b: Range) -> Range {
     }
 }
 
+pub fn min(a: Range, b: Range) -> Range {
+    Range {
+        lo: a.lo.min(b.lo),
+        hi: a.hi.min(b.hi),
+    }
+}
+
+/// The results of `abs` before the overflow check.
+pub fn magnitude(a: Range) -> Interval {
+    let (lo, hi) = (i128::from(a.lo), i128::from(a.hi));
+    if lo >= 0 {
+        (lo, hi)
+    } else if hi <= 0 {
+        (-hi, -lo)
+    } else {
+        (0, hi.max(-lo))
+    }
+}
+
 /// The range of `i` in `for i in low until high`; `None` if the body never runs.
 pub fn binder(low: Range, high: Range) -> Option<Range> {
     (low.lo < high.hi).then(|| Range {
@@ -369,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn every_small_negation_and_max_is_in_its_interval() {
+    fn every_small_negation_abs_max_and_min_is_in_its_interval() {
         for a in small_ranges() {
             let survivors = || (a.lo..=a.hi).map(|v| -v).filter(|v| *v <= SMALL.hi);
             let want = survivors().min().zip(survivors().max());
@@ -377,15 +396,26 @@ mod tests {
                 clip(negated(a), SMALL),
                 want.map(|(lo, hi)| Range { lo, hi })
             );
+            let magnitudes = || {
+                (a.lo..=a.hi)
+                    .map(i64::abs)
+                    .filter(|v| (0..=SMALL.hi).contains(v))
+            };
+            let want = magnitudes().min().zip(magnitudes().max());
+            assert_eq!(
+                clip(magnitude(a), SMALL),
+                want.map(|(lo, hi)| Range { lo, hi }),
+                "abs {a:?}"
+            );
             for b in small_ranges() {
-                let all = || (a.lo..=a.hi).flat_map(|x| (b.lo..=b.hi).map(move |y| x.max(y)));
-                assert_eq!(
-                    Some(max(a, b)),
-                    all()
-                        .min()
-                        .zip(all().max())
-                        .map(|(lo, hi)| Range { lo, hi })
-                );
+                for (range, op) in [
+                    (max(a, b), i64::max as fn(i64, i64) -> i64),
+                    (min(a, b), i64::min),
+                ] {
+                    let all = || (a.lo..=a.hi).flat_map(|x| (b.lo..=b.hi).map(move |y| op(x, y)));
+                    let want = all().min().zip(all().max());
+                    assert_eq!(Some(range), want.map(|(lo, hi)| Range { lo, hi }));
+                }
             }
         }
     }

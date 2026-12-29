@@ -1,0 +1,16 @@
+fn main() -> Nothing
+  pure
+
+  for text in ["", "az", "é日🎉"]
+    var shown = "{length(bytes(text))}"
+    var sum: Int = 0
+    for b in bytes(text)
+      set shown = "{shown} {b}"
+      set sum += b
+    end
+    log("{shown} = {sum}")
+  end
+  let first: Int in 0 through 255 = bytes("A")[0] or fail "no byte"
+  log("{first}")
+  return nothing
+end fn main

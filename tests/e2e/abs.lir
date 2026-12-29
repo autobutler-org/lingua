@@ -1,0 +1,133 @@
+fn abs.distance params=2 vregs=7 stack=site.0
+b0:
+  v2 = sub v0, v1
+  v3 = const 0
+  v5 = ge v2, v3
+  branch v5, b1, b2
+b1:
+  v4 = move v2
+  jump b3
+b2:
+  v6 = sub v3, v2
+  v4 = move v6
+  jump b3
+b3:
+  ret v4
+
+fn abs.main params=0 vregs=64 stack=site.1
+b0:
+  v0 = const 3
+  v1 = const 10
+  v2 = call abs.distance(v0, v1)
+  v3 = call rt.int_to_text(v2)
+  v4 = addr str.0
+  v5 = const 10
+  v6 = const 3
+  v7 = call abs.distance(v5, v6)
+  v8 = call rt.int_to_text(v7)
+  v9 = addr str.0
+  v10 = const 5
+  v11 = const 5
+  v12 = call abs.distance(v10, v11)
+  v13 = call rt.int_to_text(v12)
+  v14 = const 48
+  v15 = call rt.alloc(v14)
+  v16 = const 5
+  store v15, 0, v16
+  store v15, 8, v3
+  store v15, 16, v4
+  store v15, 24, v8
+  store v15, 32, v9
+  store v15, 40, v13
+  v17 = call rt.text_concat(v15)
+  v18 = call rt.log(v17)
+  v19 = const -9223372036854775807
+  v20 = move v19
+  v21 = const 0
+  v23 = ge v20, v21
+  branch v23, b1, b2
+b1:
+  v22 = move v20
+  jump b3
+b2:
+  v24 = neg.chk v20 @site.2
+  v22 = move v24
+  jump b3
+b3:
+  v25 = call rt.int_to_text(v22)
+  v26 = addr str.0
+  v27 = const 0
+  v28 = sub.chk v27, v20 @site.3
+  v29 = const 0
+  v31 = ge v28, v29
+  branch v31, b4, b5
+b4:
+  v30 = move v28
+  jump b6
+b5:
+  v32 = sub v29, v28
+  v30 = move v32
+  jump b6
+b6:
+  v33 = call rt.int_to_text(v30)
+  v34 = addr str.0
+  v35 = const 9223372036854775807
+  v36 = add.chk v20, v35 @site.4
+  v37 = const 0
+  v39 = ge v36, v37
+  branch v39, b7, b8
+b7:
+  v38 = move v36
+  jump b9
+b8:
+  v40 = sub v37, v36
+  v38 = move v40
+  jump b9
+b9:
+  v41 = call rt.int_to_text(v38)
+  v42 = const 48
+  v43 = call rt.alloc(v42)
+  v44 = const 5
+  store v43, 0, v44
+  store v43, 8, v25
+  store v43, 16, v26
+  store v43, 24, v33
+  store v43, 32, v34
+  store v43, 40, v41
+  v45 = call rt.text_concat(v43)
+  v46 = call rt.log(v45)
+  v47 = const 4
+  v48 = move v47
+  v49 = call rt.int_to_text(v48)
+  v50 = addr str.0
+  v51 = const 0
+  v52 = sub v51, v48
+  v53 = const 0
+  v55 = ge v52, v53
+  branch v55, b10, b11
+b10:
+  v54 = move v52
+  jump b12
+b11:
+  v56 = sub v53, v52
+  v54 = move v56
+  jump b12
+b12:
+  v57 = call rt.int_to_text(v54)
+  v58 = const 32
+  v59 = call rt.alloc(v58)
+  v60 = const 3
+  store v59, 0, v60
+  store v59, 8, v49
+  store v59, 16, v50
+  store v59, 24, v57
+  v61 = call rt.text_concat(v59)
+  v62 = call rt.log(v61)
+  v63 = const 0
+  ret v63
+
+site.0 fault L077 abs.lf:1:1
+site.1 fault L077 abs.lf:12:1
+site.2 fault L040 abs.lf:17:9
+site.3 fault L040 abs.lf:17:22
+site.4 fault L040 abs.lf:17:35

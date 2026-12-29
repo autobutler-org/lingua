@@ -85,6 +85,12 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         trim(),
         lower(),
         split(),
+        contains(),
+        starts_with(),
+        ends_with(),
+        replace(),
+        chars(),
+        bytes(),
         result("rt.ok", 0),
         result("rt.err", 1),
         list_index("rt.list_index", false),
@@ -875,11 +881,7 @@ fn split() -> LirFn {
     let one = b.konst(1);
     let count = var(&mut b, one);
     each_sep(&mut b, text_len, sep_len, |b, _| b.add_imm(count, 1));
-    let three = b.konst(3);
-    let words = b.bin(BinOp::Shl, count, three);
-    let size = add_n(&mut b, words, 8);
-    let list = b.call("rt.alloc", &[size]);
-    b.store(list, 0, count);
+    let list = list_new(&mut b, count);
     let zero = b.konst(0);
     let k = var(&mut b, zero);
     let start = var(&mut b, zero);
@@ -896,6 +898,158 @@ fn split() -> LirFn {
         b.mov(start, next);
     });
     piece(&mut b, text_len);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.contains(text, part) -> 0/1
+fn contains() -> LirFn {
+    let mut b = FnBuilder::new("rt.contains", 2, None);
+    let text_len = b.load(0, 0);
+    let part_len = b.load(1, 0);
+    let last = sub(&mut b, text_len, part_len);
+    let zero = b.konst(0);
+    let i = var(&mut b, zero);
+    b.while_(
+        |b| b.cmp(CmpOp::Le, i, last),
+        |b| {
+            let hit = sep_at(b, 0, 1, part_len, i);
+            b.if_(hit, |b| {
+                let one = b.konst(1);
+                b.ret(Some(one));
+            });
+            b.add_imm(i, 1);
+        },
+    );
+    b.ret(Some(zero));
+    b.finish()
+}
+
+// `part` matches `text` at byte `at(text_len - part_len)`, if it is no longer than `text`
+fn matches_at(name: &str, at: impl FnOnce(&mut FnBuilder, VReg) -> VReg) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    let text_len = b.load(0, 0);
+    let part_len = b.load(1, 0);
+    let longer = b.cmp(CmpOp::Lt, text_len, part_len);
+    b.if_(longer, |b| {
+        let zero = b.konst(0);
+        b.ret(Some(zero));
+    });
+    let rest = sub(&mut b, text_len, part_len);
+    let i = at(&mut b, rest);
+    let equal = sep_at(&mut b, 0, 1, part_len, i);
+    b.ret(Some(equal));
+    b.finish()
+}
+
+// rt.starts_with(text, prefix) -> 0/1
+fn starts_with() -> LirFn {
+    matches_at("rt.starts_with", |b, _| b.konst(0))
+}
+
+// rt.ends_with(text, suffix) -> 0/1
+fn ends_with() -> LirFn {
+    matches_at("rt.ends_with", |_, rest| rest)
+}
+
+// rt.replace(text, old, new, report) -> text; an empty `old` dies with `report` (L046)
+fn replace() -> LirFn {
+    let mut b = FnBuilder::new("rt.replace", 4, None);
+    let old_len = b.load(1, 0);
+    let empty = b.cmp_imm(CmpOp::Eq, old_len, 0);
+    b.if_(empty, |b| b.call_void("rt.die", &[3]));
+    let text_len = b.load(0, 0);
+    let new_len = b.load(2, 0);
+    let growth = sub(&mut b, new_len, old_len);
+    let total = var(&mut b, text_len);
+    each_sep(&mut b, text_len, old_len, |b, _| {
+        b.bin_into(total, BinOp::Add, total, growth);
+        // The product of two lengths can pass `INT_MAX`; one step cannot wrap past 0
+        let wrapped = b.cmp_imm(CmpOp::Lt, total, 0);
+        b.if_(wrapped, |b| {
+            let oom = b.addr(OOM);
+            b.call_void("rt.die", &[oom]);
+        });
+    });
+    let out = b.call("rt.text_new", &[total]);
+    let start = add_n(&mut b, out, 8);
+    let to = var(&mut b, start);
+    let zero = b.konst(0);
+    let from = var(&mut b, zero);
+    // text[from..end]
+    let keep = |b: &mut FnBuilder, end: VReg| {
+        let n = sub(b, end, from);
+        let at = add(b, 0, from);
+        let at = add_n(b, at, 8);
+        b.call_void("rt.copy", &[to, at, n]);
+        b.bin_into(to, BinOp::Add, to, n);
+    };
+    each_sep(&mut b, text_len, old_len, |b, i| {
+        keep(b, i);
+        let new = add_n(b, 2, 8);
+        b.call_void("rt.copy", &[to, new, new_len]);
+        b.bin_into(to, BinOp::Add, to, new_len);
+        let next = add(b, i, old_len);
+        b.mov(from, next);
+    });
+    keep(&mut b, text_len);
+    b.ret(Some(out));
+    b.finish()
+}
+
+// A list of `count` elements, which are left to the caller
+fn list_new(b: &mut FnBuilder, count: VReg) -> VReg {
+    let three = b.konst(3);
+    let words = b.bin(BinOp::Shl, count, three);
+    let size = add_n(b, words, 8);
+    let list = b.call("rt.alloc", &[size]);
+    b.store(list, 0, count);
+    list
+}
+
+// rt.chars(text) -> List<Text>, one for each scalar. A `Text` is valid UTF-8, so a lead byte
+// gives the length of its sequence.
+fn chars() -> LirFn {
+    let mut b = FnBuilder::new("rt.chars", 1, None);
+    let len = b.load(0, 0);
+    let zero = b.konst(0);
+    let count = var(&mut b, zero);
+    for_each(&mut b, len, |b, i| {
+        let byte = byte_at(b, 0, i);
+        let mask = b.konst(0xc0);
+        let high = b.bin(BinOp::And, byte, mask);
+        let lead = b.cmp_imm(CmpOp::Ne, high, 0x80);
+        b.bin_into(count, BinOp::Add, count, lead);
+    });
+    let list = list_new(&mut b, count);
+    let start = var(&mut b, zero);
+    for_each(&mut b, count, |b, k| {
+        let lead = byte_at(b, 0, start);
+        let one = b.konst(1);
+        let width = var(b, one);
+        for least in [0xc0, 0xe0, 0xf0] {
+            let longer = b.cmp_imm(CmpOp::Ge, lead, least);
+            b.bin_into(width, BinOp::Add, width, longer);
+        }
+        let text = b.call("rt.substr", &[0, start, width]);
+        let at = elem_addr(b, list, k);
+        b.store(at, 0, text);
+        b.bin_into(start, BinOp::Add, start, width);
+    });
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.bytes(text) -> List<Int in 0 through 255>
+fn bytes() -> LirFn {
+    let mut b = FnBuilder::new("rt.bytes", 1, None);
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, len);
+    for_each(&mut b, len, |b, i| {
+        let byte = byte_at(b, 0, i);
+        let at = elem_addr(b, list, i);
+        b.store(at, 0, byte);
+    });
     b.ret(Some(list));
     b.finish()
 }
