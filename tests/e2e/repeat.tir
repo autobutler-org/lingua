@@ -1,0 +1,151 @@
+(program
+  (main "main")
+  (module "repeat" "repeat.lf"
+    (types (type "Cents" (newtype int (range 0 int-max))))
+    (functions
+      (fn "total"
+        (params (param "xs" (list (nominal "Cents"))))
+        int
+        pure
+        (examples
+          (example "two" function
+            (inputs
+              (input "xs"
+                (list
+                  (int 1 : (nominal "Cents"))
+                  (int 2 : (nominal "Cents"))
+                  :
+                  (list (nominal "Cents")))))
+            (value (int 3 : int))))
+        (statements
+          (let "sum" (int 0 : int))
+          (for-list "x"
+            (local "xs" : (list (nominal "Cents")))
+            (statements
+              (set "sum"
+                (add (local "sum" : int) (local "x" : (nominal "Cents")) : int))))
+          (return (local "sum" : int))))
+      (fn "padded"
+        (params (param "count" int))
+        (list (nominal "Cents"))
+        pure
+        (examples
+          (example "negative" function
+            (inputs (input "count" (int -1 : int)))
+            (value (list : (list (nominal "Cents"))))))
+        (statements
+          (let "price" (int 7 : (nominal "Cents")))
+          (return
+            (call "repeat"
+              (local "price" : (nominal "Cents"))
+              (call "max"
+                (int 0 : int)
+                (local "count" : int)
+                :
+                (bound 0 int-max))
+              :
+              (list (nominal "Cents"))))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "label" (concat (int 1 : int) (text "é" : text) : text))
+          (for-list "copy"
+            (call "repeat"
+              (local "label" : text)
+              (int 3 : (bound 0 int-max))
+              :
+              (list text))
+            (statements (expr (log (local "copy" : text) : nothing))))
+          (expr (log (local "label" : text) : nothing))
+          (expr
+            (log
+              (concat
+                (call "length"
+                  (call "repeat"
+                    (local "label" : text)
+                    (int 0 : (bound 0 int-max))
+                    :
+                    (list text))
+                  :
+                  (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (call "length"
+                  (call "padded" (int -5 : int) : (list (nominal "Cents")))
+                  :
+                  (bound 0 int-max))
+                (text " " : text)
+                (call "length"
+                  (call "padded" (int 4 : int) : (list (nominal "Cents")))
+                  :
+                  (bound 0 int-max))
+                (text " " : text)
+                (call "total"
+                  (call "padded" (int 1000 : int) : (list (nominal "Cents")))
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (let "grid"
+            (call "repeat"
+              (call "repeat"
+                (concat (int 2 : int) : text)
+                (int 2 : (bound 0 int-max))
+                :
+                (list text))
+              (int 3 : (bound 0 int-max))
+              :
+              (list (list text))))
+          (for-list "row"
+            (local "grid" : (list (list text)))
+            (statements
+              (let "last"
+                (match
+                  (index
+                    (local "row" : (list text))
+                    (int 1 : int)
+                    true
+                    :
+                    (result text (nominal "BoundsError")))
+                  (arms
+                    (arm (variant "Ok" (bind "ok")) (expr (local "ok" : text)))
+                    (arm
+                      (variant "Err" wild)
+                      (statements (fail "two elements"))))
+                  :
+                  text))
+              (expr
+                (log
+                  (concat
+                    (call "length"
+                      (local "row" : (list text))
+                      :
+                      (bound 0 int-max))
+                    (text " " : text)
+                    (local "last" : text)
+                    :
+                    text)
+                  :
+                  nothing))))
+          (for-list "flag"
+            (call "repeat"
+              (bool false : bool)
+              (int 2 : (bound 0 int-max))
+              :
+              (list bool))
+            (statements
+              (if
+                (local "flag" : bool)
+                (then (expr (log (text "true" : text) : nothing)))
+                (else (expr (log (text "false" : text) : nothing))))))
+          (return (nothing : nothing)))))))

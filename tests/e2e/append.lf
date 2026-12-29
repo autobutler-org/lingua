@@ -1,0 +1,43 @@
+type Cents = Int at least 0
+
+fn show(xs: List<Text>) -> Text
+  pure
+  example "two"
+    xs: ["a", "b"]
+    -> "2 [a] [b]"
+  end
+
+  var shown = "{length(xs)}"
+  for x in xs
+    set shown = "{shown} [{x}]"
+  end
+  return shown
+end fn show
+
+fn main() -> Nothing
+  pure
+
+  var xs: List<Text> = []
+  for i in 0 until 4
+    let before = xs
+    set xs = append(xs, "{i}")
+    log("{show(before)} then {show(xs)}")
+  end
+  let two = append(xs, "é")
+  let other = append(item: "è", list: xs)
+  log(show(two))
+  log(show(other))
+  log(show(append([], "{5}")))
+  let prices: List<Cents> = [100]
+  var total: Int = 0
+  for price in append(prices, 250)
+    set total += price
+  end
+  log("{total}")
+  let grid = append([[1, 2]], [])
+  let wider = append(grid, append([3], 4))
+  for row in wider
+    log("row {length(row)}")
+  end
+  return nothing
+end fn main

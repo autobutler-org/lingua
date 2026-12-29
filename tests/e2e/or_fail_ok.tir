@@ -17,8 +17,8 @@
                 (result (bound 0 int-max) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#66"))
-                  (expr (local "ok#66" : (bound 0 int-max))))
+                  (variant "Ok" (bind "ok#71"))
+                  (expr (local "ok#71" : (bound 0 int-max))))
                 (arm (variant "Err" wild) (statements (fail "not a count"))))
               :
               (bound 0 int-max)))
@@ -42,8 +42,8 @@
                 (result text (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#69"))
-                  (expr (local "ok#69" : text)))
+                  (variant "Ok" (bind "ok#74"))
+                  (expr (local "ok#74" : text)))
                 (arm (variant "Err" wild) (statements (fail "no second item"))))
               :
               text))

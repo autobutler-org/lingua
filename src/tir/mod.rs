@@ -293,7 +293,7 @@ pub enum TirKind {
     Variant(SymbolId, Option<Box<TirExpr>>),
     /// A user function or a prelude function (`trim`, `lower`, `split`, `join`, `length`,
     /// `max`, `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`,
-    /// `bytes`), arguments in parameter order.
+    /// `bytes`, `slice`, `reverse`, `append`, `put`, `repeat`), arguments in parameter order.
     Call(SymbolId, Vec<TirExpr>),
     /// Field index in declaration order.
     Field(Box<TirExpr>, u32),
@@ -441,8 +441,13 @@ pub mod prelude {
     pub const IO_FAILED: SymbolId = 61;
     /// For examples. Its fields, `stdin` and `stdout`, follow it.
     pub const STDIO_SCRIPT: SymbolId = 62;
+    pub const SLICE: SymbolId = 65;
+    pub const REVERSE: SymbolId = 66;
+    pub const APPEND: SymbolId = 67;
+    pub const PUT: SymbolId = 68;
+    pub const REPEAT: SymbolId = 69;
     /// The first id after the prelude.
-    pub const END: SymbolId = 65;
+    pub const END: SymbolId = 70;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -643,6 +648,11 @@ pub mod prelude {
             ),
             field("stdin", STDIO_SCRIPT, 0, Type::Text),
             field("stdout", STDIO_SCRIPT, 1, Type::Text),
+            function("slice"),
+            function("reverse"),
+            function("append"),
+            function("put"),
+            function("repeat"),
         ]);
         symbols
     }
@@ -669,7 +679,12 @@ pub mod prelude {
                     ENDS_WITH,
                     REPLACE,
                     CHARS,
-                    BYTES
+                    BYTES,
+                    SLICE,
+                    REVERSE,
+                    APPEND,
+                    PUT,
+                    REPEAT
                 ]
                 .map(name),
                 [
@@ -680,7 +695,12 @@ pub mod prelude {
                     "ends_with",
                     "replace",
                     "chars",
-                    "bytes"
+                    "bytes",
+                    "slice",
+                    "reverse",
+                    "append",
+                    "put",
+                    "repeat"
                 ]
             );
             assert_eq!(name(PROCESS_FIELD + 6), "parallelism");

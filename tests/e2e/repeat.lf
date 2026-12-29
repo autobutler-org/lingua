@@ -1,0 +1,51 @@
+type Cents = Int at least 0
+
+fn total(xs: List<Cents>) -> Int
+  pure
+  example "two"
+    xs: [1, 2]
+    -> 3
+  end
+
+  var sum: Int = 0
+  for x in xs
+    set sum += x
+  end
+  return sum
+end fn total
+
+fn padded(count: Int) -> List<Cents>
+  pure
+  example "negative"
+    count: -1
+    -> []
+  end
+
+  let price: Cents = 7
+  return repeat(item: price, count: max(a: 0, b: count))
+end fn padded
+
+fn main() -> Nothing
+  pure
+
+  let label = "{1}é"
+  for copy in repeat(count: 3, item: label)
+    log(copy)
+  end
+  log(label)
+  log("{length(repeat(item: label, count: 0))}")
+  log("{length(padded(-5))} {length(padded(4))} {total(padded(1000))}")
+  let grid = repeat(item: repeat(item: "{2}", count: 2), count: 3)
+  for row in grid
+    let last = row[1] or fail "two elements"
+    log("{length(row)} {last}")
+  end
+  for flag in repeat(item: false, count: 2)
+    if flag
+      log("true")
+    else
+      log("false")
+    end
+  end
+  return nothing
+end fn main

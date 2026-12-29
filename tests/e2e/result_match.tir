@@ -7,33 +7,33 @@
       (variant "TooLong" "NameError" 1 int))
     (functions
       (fn "check_name"
-        (params (param "raw#72" text))
+        (params (param "raw#77" text))
         (result text (nominal "NameError"))
         pure
         (examples
           (example "trimmed" function
-            (inputs (input "raw#72" (text "  ada  " : text)))
+            (inputs (input "raw#77" (text "  ada  " : text)))
             (value
               (variant "Ok"
                 (text "ada" : text)
                 :
                 (result text (nominal "NameError")))))
           (example "empty" function
-            (inputs (input "raw#72" (text "" : text)))
+            (inputs (input "raw#77" (text "" : text)))
             (value
               (variant "Err"
                 (variant "Empty" : (nominal "NameError"))
                 :
                 (result text (nominal "NameError")))))
           (example "too long" function
-            (inputs (input "raw#72" (text "a b c" : text)))
+            (inputs (input "raw#77" (text "a b c" : text)))
             (value
               (variant "Err"
                 (variant "TooLong" (int 3 : int) : (nominal "NameError"))
                 :
                 (result text (nominal "NameError"))))))
         (statements
-          (let "cleaned" (call "trim" (local "raw#72" : text) : text))
+          (let "cleaned" (call "trim" (local "raw#77" : text) : text))
           (if
             (cmp eq (local "cleaned" : text) (text "" : text) : bool)
             (then
@@ -74,18 +74,18 @@
               :
               (result text (nominal "NameError"))))))
       (fn "explain"
-        (params (param "problem#73" (nominal "NameError")))
+        (params (param "problem#78" (nominal "NameError")))
         text
         pure
         (examples
           (example "empty" function
             (inputs
-              (input "problem#73" (variant "Empty" : (nominal "NameError"))))
+              (input "problem#78" (variant "Empty" : (nominal "NameError"))))
             (value (text "error: empty" : text))))
         (statements
           (return
             (match
-              (local "problem#73" : (nominal "NameError"))
+              (local "problem#78" : (nominal "NameError"))
               (arms
                 (arm (variant "Empty") (expr (text "error: empty" : text)))
                 (arm
@@ -100,18 +100,18 @@
               :
               text))))
       (fn "report"
-        (params (param "raw#74" text))
+        (params (param "raw#79" text))
         text
         pure
         (examples
           (example "ok" function
-            (inputs (input "raw#74" (text " ada " : text)))
+            (inputs (input "raw#79" (text " ada " : text)))
             (value (text "ok ada" : text))))
         (statements
           (return
             (match
               (call "check_name"
-                (local "raw#74" : text)
+                (local "raw#79" : text)
                 :
                 (result text (nominal "NameError")))
               (arms
@@ -120,10 +120,10 @@
                   (expr
                     (concat (text "ok " : text) (local "name" : text) : text)))
                 (arm
-                  (variant "Err" (bind "problem#79"))
+                  (variant "Err" (bind "problem#84"))
                   (expr
                     (call "explain"
-                      (local "problem#79" : (nominal "NameError"))
+                      (local "problem#84" : (nominal "NameError"))
                       :
                       text))))
               :
