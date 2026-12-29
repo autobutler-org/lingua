@@ -4,7 +4,7 @@
 
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::query::Refers;
-use super::types::{self, comptime_only, contains};
+use super::types::{self, Fault, comptime_only, contains};
 use crate::ast::print::{self, op_text};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
@@ -961,13 +961,9 @@ impl Checker<'_> {
             self.expr_range(&left)?,
             self.expr_range(&right)?,
         );
-        let range = types::exact(
-            BinOp::Add,
-            self.exact_range(&left)?,
-            self.exact_range(&right)?,
-        );
+        let range = self.surviving(cx.m, BinOp::Add, &left, &right, value.span())?;
         let sum = TirExpr {
-            range,
+            range: Some(range),
             ..tx(result, value.span(), TirKind::Add(bx(left), bx(right)))
         };
         self.coerce(cx, sum, ty, value.span(), Some(false))
@@ -1562,9 +1558,12 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let range = self
-                    .exact_range(&a)
-                    .and_then(|r| types::clip(types::negated(r), types::FULL));
+                let interval = types::negated(self.exact_range(&a)?);
+                let range = types::clip(interval, types::FULL);
+                if range.is_none() {
+                    self.always_overflows(m, *span, "-", interval);
+                    return None;
+                }
                 Some(TirExpr {
                     range,
                     ..tx(Type::Int, *span, TirKind::Neg(bx(a)))
@@ -2469,7 +2468,7 @@ impl Checker<'_> {
                 let args = self.checked_args(cx, &matched, &params)?;
                 let magnitude = types::magnitude(self.exact_range(&args[0])?);
                 let Some(range) = types::clip(magnitude, types::FULL) else {
-                    self.report(m, "L040", span, "arithmetic overflow".into());
+                    self.always_overflows(m, span, "abs", magnitude);
                     return None;
                 };
                 let ty = Type::Bound {
@@ -2841,12 +2840,8 @@ impl Checker<'_> {
             self.report(m, "L034", span, summary);
             return None;
         };
-        if matches!(op, BinOp::Div | BinOp::Rem) && literal_int(b) == Some(0) {
-            self.report(m, "L076", b.span(), "division by zero".into());
-            return None;
-        }
         let ty = types::arith(op, rx, ry);
-        let range = types::exact(op, self.exact_range(&x)?, self.exact_range(&y)?);
+        let range = self.surviving(m, op, &x, &y, span)?;
         let kind = match op {
             BinOp::Add => TirKind::Add(bx(x), bx(y)),
             BinOp::Sub => TirKind::Sub(bx(x), bx(y)),
@@ -2855,9 +2850,41 @@ impl Checker<'_> {
             _ => TirKind::Rem(bx(x), bx(y)),
         };
         Some(TirExpr {
-            range,
+            range: Some(range),
             ..tx(ty, span, kind)
         })
+    }
+
+    // The exact range of `left op right`, where `op` is arithmetic. `None` after a diagnostic if it
+    // faults for every pair of operands (docs/lingua1.md, Guaranteed faults)
+    fn surviving(
+        &mut self,
+        m: usize,
+        op: BinOp,
+        left: &TirExpr,
+        right: &TirExpr,
+        span: Span,
+    ) -> Option<Range> {
+        let (a, b) = (self.exact_range(left)?, self.exact_range(right)?);
+        match types::exact(op, a, b, types::FULL) {
+            Ok(range) => return Some(range),
+            Err(Fault::ZeroDivisor) => {
+                self.report(m, "L076", right.span, "division by zero".into());
+            }
+            Err(Fault::Overflow(interval)) => self.always_overflows(m, span, op_text(op), interval),
+        }
+        None
+    }
+
+    fn always_overflows(&mut self, m: usize, span: Span, op: &str, (lo, hi): types::Interval) {
+        let what = if op == "%" { "quotient" } else { "result" };
+        let through = if lo == hi {
+            String::new()
+        } else {
+            format!(" through {hi}")
+        };
+        let summary = format!("`{op}` always overflows: the {what} is {lo}{through}");
+        self.report(m, "L040", span, summary);
     }
 
     #[allow(clippy::many_single_char_names)]

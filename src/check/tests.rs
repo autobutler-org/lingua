@@ -1264,6 +1264,120 @@ fn l076_literal_zero_divisor() {
     rejects(&main("  let n = 1\n  let q = n / 0"), "L076");
 }
 
+// The one diagnostic of `f`, whose body is `body` after an `Int` parameter `n`, and the text its
+// span covers. `f` is never called, and its example returns before `body`.
+#[track_caller]
+fn guaranteed_fault(body: &str) -> (String, String) {
+    let source = format!(
+        "type Small = Int in 1 through 10\n\nconst zero = 0\nconst top = 9223372036854775807\n\nfn f(n: Int, a: Small) -> Int\n  pure\n  example \"one\"\n    n: 1\n    a: 1\n    -> 0\n  end\n\n  if n == 1\n    return 0\n  end\n{body}\n  return 0\nend fn f\n\n{}",
+        main("")
+    );
+    let root = package(&[("m.lf", &source)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.len(), 1, "{body}\n{d:?}");
+    let text = d[0].to_string();
+    // The line under the source line marks the span
+    let lines: Vec<&str> = text.lines().collect();
+    let carets = lines.iter().find(|l| l.contains('^')).unwrap();
+    let start = carets.find('^').unwrap();
+    let shown = lines[lines.iter().position(|l| l == carets).unwrap() - 1];
+    let covered = &shown[start..=carets.rfind('^').unwrap()];
+    (lines[0].to_owned(), covered.to_owned())
+}
+
+#[test]
+fn l040_an_operation_that_always_overflows() {
+    for (body, header, span) in [
+        (
+            "  let last = 9223372036854775807\n  let x = last + 1",
+            "`+` always overflows: the result is 9223372036854775808",
+            "last + 1",
+        ),
+        (
+            "  let x = top + a",
+            "`+` always overflows: the result is 9223372036854775808 through 9223372036854775817",
+            "top + a",
+        ),
+        (
+            "  let x = -top - 1 - a",
+            "`-` always overflows: the result is -9223372036854775818 through -9223372036854775809",
+            "-top - 1 - a",
+        ),
+        (
+            "  let x = top * -2",
+            "`*` always overflows: the result is -18446744073709551614",
+            "top * -2",
+        ),
+        (
+            "  let bottom = -top - 1\n  let x = -bottom",
+            "`-` always overflows: the result is 9223372036854775808",
+            "-bottom",
+        ),
+        (
+            "  let bottom = -top - 1\n  let x = abs(bottom)",
+            "`abs` always overflows: the result is 9223372036854775808",
+            "abs(bottom)",
+        ),
+        (
+            "  let bottom = -top - 1\n  let x = bottom / -1",
+            "`/` always overflows: the result is 9223372036854775808",
+            "bottom / -1",
+        ),
+        (
+            "  let bottom = -top - 1\n  let x = bottom % -1",
+            "`%` always overflows: the quotient is 9223372036854775808",
+            "bottom % -1",
+        ),
+        (
+            "  var x: Int at least 1 = 1\n  set x += 9223372036854775807",
+            "`+` always overflows: the result is 9223372036854775808 through 18446744073709551614",
+            "9223372036854775807",
+        ),
+    ] {
+        let want = (format!("L040: {header}"), span.to_owned());
+        assert_eq!(guaranteed_fault(body), want, "{body}");
+    }
+}
+
+#[test]
+fn l076_a_divisor_that_is_always_zero() {
+    for (body, span) in [
+        ("  let x = n / zero", "zero"),
+        ("  let x = n % zero", "zero"),
+        ("  let z = 0\n  let x = n / z", "z"),
+        ("  let x = n % (zero * a)", "zero * a"),
+        ("  let x = n / -0", "-0"),
+    ] {
+        let want = ("L076: division by zero".to_owned(), span.to_owned());
+        assert_eq!(guaranteed_fault(body), want, "{body}");
+    }
+}
+
+#[test]
+fn a_guaranteed_fault_is_the_only_report() {
+    // Nothing around the expression reports: not the bound, the operators, or a later use
+    let (header, _) = guaranteed_fault(
+        "  let x: Small = max(a: (top + 1) * 2 / zero, b: 3)\n  let y: Small = x + 1",
+    );
+    assert!(header.starts_with("L040: `+`"), "{header}");
+    let (header, _) = guaranteed_fault("  let x = -(n / zero)\n  let y: Small = x");
+    assert!(header.starts_with("L076"), "{header}");
+    // A comptime root is not also evaluated
+    for (root, code) in [("9223372036854775807 + 1", "L040"), ("1 / 0", "L076")] {
+        rejects(&with(&format!("const x = {root}\n\n"), ""), code);
+        rejects(&main(&format!("  let x = comptime({root})")), code);
+    }
+}
+
+#[test]
+fn an_operation_that_may_succeed_is_accepted() {
+    accepts(&ranged("  let x = n + 1\n  let y = n / d\n  let z = -n"));
+    // An annotation or a `var` says not to reason from the value
+    accepts(&ranged(
+        "  if n == 0\n    let last: Int = 9223372036854775807\n    let x = last + 1\n    var zero = 0\n    let y = n / zero\n  end",
+    ));
+}
+
 // A pure function the comptime tests fold: `double(n)` is `n + n`
 const DOUBLE: &str = "fn double(n: Int) -> Int\n  pure\n  example \"two\"\n    n: 2\n    -> 4\n  end\n\n  return n + n\nend fn double\n\n";
 
@@ -3125,11 +3239,6 @@ fn exact_ranges_show_in_the_tir_beside_unchanged_types() {
             "  var y = a + a\n  let x = y",
             r#"(let "x" (local "y" : (bound 0 int-max)))"#,
         ),
-        // No value survives, so nothing is known beyond the type
-        (
-            "  if n > 1\n    let y = 9223372036854775807\n    let x = y + 1\n    log(\"{x}\")\n  end",
-            r#"(let "x" (add (local "y" : int (range int-max int-max)) (int 1 : int) : int))"#,
-        ),
     ] {
         let got = dump_from_let_x(&format!(
             "type Small = Int in 1 through 10\n\nconst limit = 50\n\nfn f(a: Small, n: Int) -> Int\n  pure\n  example \"one\"\n    a: 1\n    n: 1\n    -> 0\n  end\n\n{body}\n  return 0\nend fn f\n\n{}",
@@ -3259,8 +3368,6 @@ fn an_exact_range_decides_in_every_checking_position() {
         "  let y: Cents = int_in(n, 1 through 10) or return 0",
         // A `const` is a name
         "  let y: Cents = limit",
-        // No value survives, so the type's range decides
-        "  let x: Small = 9223372036854775807 + 1",
     ] {
         rejects(&ranged(body), "L023");
     }

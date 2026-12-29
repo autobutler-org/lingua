@@ -85,7 +85,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L035", "`+=` on a non-integer `var`"),
     (
         "L040",
-        "Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
+        "Arithmetic overflow. Compile-time if every value in the operand ranges overflows, as an ordinary diagnostic. Otherwise a fault in an example, a comptime root, or the native binary: fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
     ),
     ("L041", "Example script exhausted"),
     (
@@ -184,7 +184,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L076",
-        "Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap",
+        "Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor's range is `{0}`, as an ordinary diagnostic. Otherwise a fault in an example, a comptime root, or the native binary: fault header, not an exception. Still sorted and counted toward the cap",
     ),
     (
         "L077",
