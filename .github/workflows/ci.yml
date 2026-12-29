@@ -33,6 +33,9 @@ jobs:
       - name: Download dependencies
         run: make deps
 
+      - name: Install the C compiler for musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Build
         run: make build
 
@@ -49,6 +52,25 @@ jobs:
         run: |
           docker build -t lingua .
           docker run --rm -v "$PWD":/src -w /src lingua check tests/corpus/money.lf
+
+  deny:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check advisories, licenses, and sources of dependencies
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ""
+
+      - name: Check THIRD_PARTY_LICENSES
+        run: |
+          make licenses
+          git diff --exit-code -- THIRD_PARTY_LICENSES
 
   wasm:
     runs-on: ubuntu-latest

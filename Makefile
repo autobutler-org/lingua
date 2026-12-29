@@ -38,6 +38,10 @@ setup: ## Install rustup (if missing) and the pinned toolchain
 .PHONY: build
 build: ## Build codebase (a static musl binary for a release on Linux)
 	$(if $(TARGET),rustup target add $(TARGET))
+	if [ -n "$(TARGET)" ] && ! command -v musl-gcc >/dev/null; then \
+		echo "error: ring needs a C compiler for musl; run \`apt-get install musl-tools\`, or build with PROFILE=debug" >&2; \
+		exit 1; \
+	fi
 	$(CARGO) build --locked $(CARGO_FLAGS) $(if $(TARGET),--target $(TARGET))
 
 .PHONY: wasm
@@ -89,6 +93,10 @@ deps: ## Download dependencies
 .PHONY: upgrade
 upgrade: ## Upgrade dependencies
 	$(CARGO) update
+
+.PHONY: licenses
+licenses: deps ## Regenerate THIRD_PARTY_LICENSES from the crates in a release binary
+	./licenses.sh > THIRD_PARTY_LICENSES
 
 ##@ Code Quality
 
