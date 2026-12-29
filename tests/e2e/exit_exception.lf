@@ -1,0 +1,7 @@
+fn main() -> Int in 0 through 255
+  pure
+
+  let limit = 3
+  assert limit > 3, "limit is too low"
+  return 7
+end fn main

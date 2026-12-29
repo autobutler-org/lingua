@@ -1,0 +1,15 @@
+(program
+  (main "main")
+  (module "exit_exception" "exit_exception.lf"
+    (functions
+      (fn "main"
+        (params)
+        (bound 0 255)
+        pure
+        (examples)
+        (statements
+          (let "limit" (range 3 3) (int 3 : int))
+          (assert
+            (cmp gt (local "limit" : int (range 3 3)) (int 3 : int) : bool)
+            "limit is too low")
+          (return (int 7 : (bound 0 255))))))))

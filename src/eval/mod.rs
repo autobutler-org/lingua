@@ -970,8 +970,8 @@ pub struct RunConfig {
 
 /// Runs a linked program's `main` on the interpreter as `config` says, passing a `Process`
 /// built from the host when `main` takes one. Returns the stderr text not already streamed
-/// (the buffered logs, then the exception or fault report, then the trace) and the exit status: 0 when
-/// `main` returns, 1 on an exception or fault.
+/// (the buffered logs, then the exception or fault report, then the trace) and the exit status:
+/// `main`'s integer or 0 when it returns, 1 on an exception or fault.
 #[must_use]
 pub fn run(program: &crate::tir::TirProgram, config: &RunConfig) -> (String, u8) {
     let help = "`--fuel` stops `main` after this many steps; omit it to run without a cap, like a built binary";
@@ -1044,7 +1044,12 @@ fn interpret_main(
     machine.reset(fuel);
     machine.trace(config.trace);
     let result = machine.call(f.id, args);
-    let exit = u8::from(result.is_err());
+    let exit = match &result {
+        // The checker keeps `main`'s integer in `0 through 255` (`L075`)
+        Ok(Value::Int(code)) => u8::try_from(*code).unwrap_or(1),
+        Ok(_) => 0,
+        Err(_) => 1,
+    };
     let module = |at: At| &program.modules[at.module];
     let tail = match result {
         Ok(_) => String::new(),

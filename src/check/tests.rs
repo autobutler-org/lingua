@@ -304,6 +304,13 @@ fn the_compile_program_entry_rules() {
         ),
         ["L075"]
     );
+    // An exit code is only for a linked `main`
+    assert_eq!(
+        program(
+            "fn main() -> Int in 0 through 255\n  writes build\n\n  build.submit(Job([], Debug, Default, \"app\"))\n  return 1\nend fn main\n"
+        ),
+        ["L075"]
+    );
     assert_eq!(
         program("fn main() -> Nothing\n  pure\n\n  return nothing\nend fn main\n"),
         ["L025"]
@@ -870,6 +877,47 @@ fn l072_l074_l075_build_rules() {
         )]),
         ["L075"]
     );
+}
+
+#[test]
+fn main_returns_nothing_or_an_exit_code() {
+    let exits = |prefix: &str, ret: &str, value: &str| {
+        let source =
+            format!("{prefix}fn main() -> {ret}\n  pure\n\n  return {value}\nend fn main\n");
+        let root = package(&[("m.lf", &source)]);
+        diagnostics(link(&[root], &Options::default()).map(|_| ()))
+    };
+    let code = "type ExitCode = Int in 0 through 255\n\n";
+    for (prefix, ret, value) in [
+        ("", "Int in 0 through 255", "255"),
+        ("", "Int in 3 through 4", "3"),
+        (code, "ExitCode", "7"),
+    ] {
+        assert_eq!(exits(prefix, ret, value), [], "{ret}");
+    }
+    for (prefix, ret, value) in [
+        ("", "Int", "0"),
+        ("", "Text", "\"0\""),
+        ("", "Bool", "true"),
+        ("", "Int in 0 through 256", "0"),
+        ("", "Int in -1 through 255", "0"),
+        ("", "Int at least 0", "0"),
+        ("type Code = Int\n\n", "Code", "0"),
+    ] {
+        let found = exits(prefix, ret, value);
+        let codes: Vec<_> = found.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["L075"], "{ret}");
+        assert_eq!(
+            found[0].help.as_deref(),
+            Some("use Nothing or Int in 0 through 255"),
+            "{ret}"
+        );
+    }
+    let codes: Vec<_> = exits("", "Int in 0 through 255", "256")
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(codes, ["L024"]);
 }
 
 #[test]

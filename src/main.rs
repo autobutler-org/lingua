@@ -77,7 +77,8 @@ flags for probe:
 flags for run:
   --fuel N            stop `main` with `fault L042` after N steps; omitted, `run` has no cap
                       like a built binary. `log` writes stderr as it runs, `clock.now` reads
-                      the host clock, and an exception or fault is exit 1
+                      the host clock. The exit code is the integer `main` returns, 0 for
+                      `Nothing`, and 1 after an exception or fault
   --trace             after the program, print a table to stderr of each function's fuel,
                       calls, tail calls, bytes allocated, and peak live heap, most fuel first
 

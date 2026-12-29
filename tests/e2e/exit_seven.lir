@@ -1,0 +1,49 @@
+fn exit_seven.exit_code params=1 vregs=18 stack=site.0
+b0:
+  v1 = load v0, 0
+  v2 = const 0
+  v3 = eq v1, v2
+  branch v3, b3, b2
+b1:
+  v17 = const 0
+  ret v17
+b2:
+  v5 = load v0, 0
+  v6 = const 1
+  v7 = eq v5, v6
+  branch v7, b5, b4
+b3:
+  v4 = const 0
+  ret v4
+b4:
+  raise site.1
+b5:
+  v8 = load v0, 8
+  v9 = move v8
+  v10 = addr str.0
+  v11 = const 24
+  v12 = call rt.alloc(v11)
+  v13 = const 2
+  store v12, 0, v13
+  store v12, 8, v10
+  store v12, 16, v9
+  v14 = call rt.text_concat(v12)
+  v15 = call rt.log(v14)
+  v16 = const 7
+  ret v16
+
+fn exit_seven.main params=1 vregs=6 stack=site.2
+b0:
+  v1 = addr str.1
+  v2 = const 1
+  v3 = const 16
+  v4 = call rt.alloc(v3)
+  store v4, 0, v2
+  store v4, 8, v1
+  v5 = move v4
+  v0 = move v5
+  tailcall exit_seven.exit_code
+
+site.0 fault L077 exit_seven.lf:8:1
+site.1 internal exit_seven.lf:19:9
+site.2 fault L077 exit_seven.lf:27:1

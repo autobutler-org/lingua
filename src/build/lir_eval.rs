@@ -436,8 +436,8 @@ pub struct Run {
     pub peak: usize,
 }
 
-/// Runs a lowered [`Profile::Debug`] program from `rt.entry` with `argv`: the exit code (0 when
-/// `main` returns) and stderr.
+/// Runs a lowered [`Profile::Debug`] program from `rt.entry` with `argv`: the exit code and
+/// stderr.
 #[must_use]
 pub fn run_program(program: &LirProgram, argv: &[&[u8]]) -> (i64, String) {
     let (_, stderr, code) = run_full(program, Profile::Debug, argv, 1000).output;

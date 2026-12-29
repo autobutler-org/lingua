@@ -1481,10 +1481,10 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
 pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnostic> {
     let module = &checked.modules[m];
     let main = &module.functions[i];
-    let at = |code, span, summary: &str| {
-        Diagnostic::new(code, summary, &module.path)
+    let at = |span, summary: &str, help: &str| {
+        Diagnostic::new("L075", summary, &module.path)
             .at(&module.source, span)
-            .help("use `fn main() -> Nothing` or `fn main(process: Process) -> Nothing`")
+            .help(help)
     };
     let mut out = Vec::new();
     let process = Type::Nominal(prelude::PROCESS);
@@ -1497,13 +1497,19 @@ pub(super) fn entry_rules(checked: &Checked, m: usize, i: usize) -> Vec<Diagnost
         [] => {}
         [p] if p.ty == process => {}
         [p, ..] => out.push(at(
-            "L075",
             p.span,
             "`main` must take no parameters or one `Process`",
+            "use `fn main()` or `fn main(process: Process)`",
         )),
     }
-    if main.ret != Type::Nothing {
-        out.push(at("L075", main.span, "`main` must return `Nothing`"));
+    let exit_code =
+        types::range(&checked.symbols, &main.ret).is_some_and(|r| r.lo >= 0 && r.hi <= 255);
+    if main.ret != Type::Nothing && !exit_code {
+        out.push(at(
+            main.span,
+            "`main` must return `Nothing` or an exit code",
+            "use Nothing or Int in 0 through 255",
+        ));
     }
     out
 }
