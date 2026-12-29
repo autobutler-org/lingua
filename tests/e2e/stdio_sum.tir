@@ -7,20 +7,20 @@
       (variant "InputFailed" "SumError" 1 nil))
     (functions
       (fn "add_line"
-        (params (param "total#71" int) (param "line#72" text))
+        (params (param "total#76" int) (param "line#77" text))
         (result int (nominal "SumError"))
         pure
         (examples
           (example "adds a number" function
             (inputs
-              (input "total#71" (int 3 : int))
-              (input "line#72" (text " 4" : text)))
+              (input "total#76" (int 3 : int))
+              (input "line#77" (text " 4" : text)))
             (value
               (variant "Ok" (int 7 : int) : (result int (nominal "SumError")))))
           (example "names a line that is not a number" function
             (inputs
-              (input "total#71" (int 3 : int))
-              (input "line#72" (text "four" : text)))
+              (input "total#76" (int 3 : int))
+              (input "line#77" (text "four" : text)))
             (value
               (variant "Err"
                 (variant "BadNumber"
@@ -30,7 +30,7 @@
                 :
                 (result int (nominal "SumError"))))))
         (statements
-          (let "text" (call "trim" (local "line#72" : text) : text))
+          (let "text" (call "trim" (local "line#77" : text) : text))
           (let "n"
             (match
               (int-in
@@ -41,8 +41,8 @@
                 (result (bound -1000000 1000000) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#74"))
-                  (expr (local "ok#74" : (bound -1000000 1000000))))
+                  (variant "Ok" (bind "ok#79"))
+                  (expr (local "ok#79" : (bound -1000000 1000000))))
                 (arm
                   (variant "Err" wild)
                   (statements
@@ -59,7 +59,7 @@
           (return
             (variant "Ok"
               (add
-                (local "total#71" : int)
+                (local "total#76" : int)
                 (local "n" : (bound -1000000 1000000))
                 :
                 int)
@@ -81,15 +81,15 @@
             (value
               (variant "Ok" (int 0 : int) : (result int (nominal "SumError"))))))
         (statements
-          (let "total#76" (int 0 : int))
+          (let "total#81" (int 0 : int))
           (let "next"
             (match
               (host-call stdio-read-line :
                 (result (nominal "StdinLine") (nominal "IoError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#77"))
-                  (expr (local "ok#77" : (nominal "StdinLine"))))
+                  (variant "Ok" (bind "ok#82"))
+                  (expr (local "ok#82" : (nominal "StdinLine"))))
                 (arm
                   (variant "Err" wild)
                   (statements
@@ -100,19 +100,19 @@
                         (result int (nominal "SumError")))))))
               :
               (nominal "StdinLine")))
-          (while-is "next" "NextLine" "line#79"
+          (while-is "next" "NextLine" "line#84"
             (statements
-              (set "total#76"
+              (set "total#81"
                 (match
                   (call "add_line"
-                    (local "total#76" : int)
-                    (local "line#79" : text)
+                    (local "total#81" : int)
+                    (local "line#84" : text)
                     :
                     (result int (nominal "SumError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#81"))
-                      (expr (local "ok#81" : int)))
+                      (variant "Ok" (bind "ok#86"))
+                      (expr (local "ok#86" : int)))
                     (arm
                       (variant "Err" (bind "err"))
                       (statements
@@ -129,8 +129,8 @@
                     (result (nominal "StdinLine") (nominal "IoError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#82"))
-                      (expr (local "ok#82" : (nominal "StdinLine"))))
+                      (variant "Ok" (bind "ok#87"))
+                      (expr (local "ok#87" : (nominal "StdinLine"))))
                     (arm
                       (variant "Err" wild)
                       (statements
@@ -143,7 +143,7 @@
                   (nominal "StdinLine")))))
           (return
             (variant "Ok"
-              (local "total#76" : int)
+              (local "total#81" : int)
               :
               (result int (nominal "SumError"))))))
       (fn "main"
@@ -176,13 +176,13 @@
             (call "sum_stdin" : (result int (nominal "SumError")))
             (arms
               (arm
-                (variant "Ok" (bind "total#83"))
+                (variant "Ok" (bind "total#88"))
                 (statements
                   (expr
                     (match
                       (host-call stdio-write-stdout
                         (concat
-                          (local "total#83" : int)
+                          (local "total#88" : int)
                           (text "\n" : text)
                           :
                           text)
@@ -190,8 +190,8 @@
                         (result nothing (nominal "IoError")))
                       (arms
                         (arm
-                          (variant "Ok" (bind "ok#84"))
-                          (expr (local "ok#84" : nothing)))
+                          (variant "Ok" (bind "ok#89"))
+                          (expr (local "ok#89" : nothing)))
                         (arm
                           (variant "Err" wild)
                           (statements (return (int 1 : (bound 0 255))))))
@@ -199,13 +199,13 @@
                       nothing))
                   (return (int 0 : (bound 0 255)))))
               (arm
-                (variant "Err" (variant "BadNumber" (bind "line#85")))
+                (variant "Err" (variant "BadNumber" (bind "line#90")))
                 (statements
                   (expr
                     (log
                       (concat
                         (text "not a number: " : text)
-                        (local "line#85" : text)
+                        (local "line#90" : text)
                         :
                         text)
                       :
