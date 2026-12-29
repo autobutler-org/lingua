@@ -4,25 +4,26 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::Profile;
 use super::lir::{
     Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, REGISTER_ARGS,
     Report, ReportKind, RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
 use super::prog::Loc;
 use super::runtime;
+use super::{Error, Profile};
 use crate::ast::{self, Span};
 use crate::check::types;
+use crate::check::{Diagnostic, NOT_YET};
 use crate::report;
 use crate::tir::{
     self, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind,
     TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude,
 };
 
-type Lowered<T> = Result<T, String>;
+type Lowered<T> = Result<T, Error>;
 
-fn internal(what: &str) -> String {
-    format!("internal error: {what}")
+fn internal(what: &str) -> Error {
+    Error::Internal(format!("internal error: {what}"))
 }
 
 /// The symbol name of a user function: `<module>.<name>`.
@@ -665,6 +666,16 @@ impl<'a> FnLowerer<'a, '_> {
             TirKind::Let(binds, body) => {
                 self.binds(binds)?;
                 self.expr(body)?
+            }
+            // ponytail: no runtime routines for `stdio` yet (step 5 of the plan in
+            // docs/runtime-resources.md)
+            TirKind::HostCall(..) => {
+                let summary = "`stdio` is not supported in a native binary yet";
+                return Err(Error::Diagnostics(vec![
+                    Diagnostic::new(NOT_YET, summary, &self.module.path)
+                        .at(&self.module.source, expr.span)
+                        .help("run it with `lingua run`"),
+                ]));
             }
             TirKind::FsRead(_)
             | TirKind::CatalogColumns(_)

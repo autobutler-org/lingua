@@ -14,7 +14,8 @@ use super::coverage::{BranchId, BranchKind, CoverageTracker};
 use super::{Ast, Functions, NOWHERE, Value};
 use crate::ast::{QuoteBody, Span};
 use crate::tir::{
-    CmpOp, SymbolId, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind, TirPat, TirStmt, prelude,
+    CmpOp, HostOp, SymbolId, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind, TirPat, TirStmt,
+    prelude,
 };
 
 /// No index: a function not compiled yet, or a fuel group that enters no expression.
@@ -95,6 +96,8 @@ pub(super) enum Op {
     /// The body of `fns[i]`, `money.percent`.
     Primitive(u32),
     Resource(SymbolId, u32),
+    /// The operand of `write_stdout`, if that is the operation, is on the stack.
+    Host(HostOp),
     /// A call of a function this run was not given.
     Missing(SymbolId),
     ClockNow,
@@ -455,6 +458,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             TirKind::IntIn(a, lo, hi) => self.int_in(a, *lo, *hi, span),
             TirKind::IntAtLeast(a, lo) => self.int_in(a, *lo, i64::MAX, span),
             TirKind::ClockNow => self.op(Op::ClockNow, span),
+            TirKind::HostCall(op, args) => {
+                self.exprs(args);
+                self.op(Op::Host(*op), span);
+            }
             TirKind::ResourceCall(op, args) => {
                 let n = self.exprs(args);
                 self.op(Op::Resource(*op, n), span);

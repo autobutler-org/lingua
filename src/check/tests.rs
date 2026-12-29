@@ -605,6 +605,139 @@ fn l030_while_paths_must_set_the_variable() {
     );
 }
 
+const WHILE: &str = "type S\n  Go\n  At(Int)\n  Stop\nend type S\n\nfn step() -> S\n  pure\n  example \"e\"\n    -> Stop\n  end\n\n  return Stop\nend fn step\n\n";
+
+// A `while s is {pattern}` whose body is `body`, each line indented by the caller
+fn while_is(pattern: &str, body: &str) -> String {
+    with(
+        WHILE,
+        &format!("  var s: S = step()\n  while s is {pattern}\n{body}\n  end"),
+    )
+}
+
+#[test]
+fn l083_set_to_the_value_already_held() {
+    rejects(&while_is("Go", "    set s = Go"), "L083");
+    rejects(&while_is("At(n)", "    set s = At(n)"), "L083");
+    for pattern in ["Go", "At(n)", "At(_)"] {
+        rejects(&while_is(pattern, "    set s = s"), "L083");
+    }
+    // `Ok` and `Err` are variants like any other
+    rejects(
+        &main(
+            "  var r: Result<Int, Text> = Ok(1)\n  while r is Ok(n)\n    set r = Ok(n)\n  end\n  while r is Err(e)\n    set r = Err(\"{e}!\")\n  end",
+        ),
+        "L083",
+    );
+
+    for (pattern, value) in [
+        ("Go", "Stop"),
+        ("Go", "step()"),
+        ("Go", "At(1)"),
+        ("At(n)", "At(n + 1)"),
+        ("At(n)", "At(1)"),
+        ("At(_)", "At(1)"),
+    ] {
+        accepts(&while_is(pattern, &format!("    set s = {value}")));
+    }
+}
+
+#[test]
+fn l083_text() {
+    let source = while_is("Go", "    set s = Go");
+    let root = package(&[("m.lf", &source)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    let text: String = d.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        "L083: `set s = Go` changes nothing: `s` is already `Go` here
+  --> m.lf:21:5
+   |
+21 |     set s = Go
+   |     ^^^^^^^^^^
+   |
+   = help: carry the loop's progress in the variant, or use `for ... until` with an early `return`
+"
+    );
+    let source = while_is("At(_)", "    set s = s");
+    let root = package(&[("m.lf", &source)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(
+        d[0].summary,
+        "`set s = s` changes nothing: `s` is already `At(_)` here"
+    );
+}
+
+#[test]
+fn l083_only_before_any_other_set() {
+    // The variable may have changed on some path to the second `set`
+    accepts(&while_is("Go", "    set s = step()\n    set s = Go"));
+    accepts(&while_is("Go", "    set s = step()\n    set s = s"));
+    accepts(&while_is(
+        "Go",
+        "    if 1 == 1\n      set s = step()\n    end\n    set s = Go",
+    ));
+    // An inner loop, or an earlier iteration of it, may have changed it
+    accepts(&while_is(
+        "Go",
+        "    for i in 0 until 3\n      set s = step()\n    end\n    set s = Go",
+    ));
+    accepts(&while_is(
+        "Go",
+        "    for i in 0 until 3\n      if i == 1\n        set s = Go\n      else\n        set s = Stop\n      end\n    end\n    set s = step()",
+    ));
+
+    // One vacuous branch is enough, and a branch that left does not count as a `set`
+    rejects(
+        &while_is(
+            "Go",
+            "    if 1 == 1\n      set s = step()\n    else\n      set s = Go\n    end",
+        ),
+        "L083",
+    );
+    rejects(
+        &while_is(
+            "Go",
+            "    if 1 == 1\n      set s = step()\n      return nothing\n    end\n    set s = Go",
+        ),
+        "L083",
+    );
+    // An inner loop whose `set` leaves the function runs it at most once
+    rejects(
+        &while_is(
+            "Go",
+            "    for i in 0 until 3\n      set s = Go\n      return nothing\n    end\n    set s = step()",
+        ),
+        "L083",
+    );
+}
+
+#[test]
+fn l083_nested_while() {
+    // Another variable's loop does not hide the outer one, and one `set` is one diagnostic
+    let inner = |body: &str| {
+        while_is(
+            "Go",
+            &format!(
+                "    var t: S = step()\n    while t is Go\n{body}\n    end\n    set s = step()"
+            ),
+        )
+    };
+    accepts(&inner("      set t = step()"));
+    rejects(&inner("      set t = Go"), "L083");
+    rejects(
+        &inner("      set s = Go\n      set t = step()\n      return nothing"),
+        "L083",
+    );
+    rejects(
+        &while_is(
+            "Go",
+            "    while s is Go\n      set s = s\n      return nothing\n    end\n    set s = step()",
+        ),
+        "L083",
+    );
+}
+
 #[test]
 fn l031_l032_l033_closed_and_open_matches() {
     let d = "type D\n  A\n  B(BoundsError)\nend type D\n\n";
@@ -890,6 +1023,104 @@ fn l060_runtime_bound() {
         &main("  let n = 1\n  let r = int_at_least(\"1\", n)"),
         "L060",
     );
+}
+
+#[test]
+fn l060_stdio_in_a_comptime_context() {
+    let read = "const c = stdio.read_all() or fail \"no input\"\n";
+    rejects(read, "L060");
+    rejects(&read.replace("const c", "const c: Text"), "L060");
+    let inner = "fn f() -> Nothing\n  reads stdio\n  example \"e\"\n    stdio: \"\"\n    -> nothing\n  end\n\n  const c = stdio.read_all() or fail \"no input\"\n  return nothing\nend fn f\n";
+    rejects(inner, "L060");
+}
+
+fn stdio_fn(effect: &str, script: &str, body: &str) -> String {
+    format!(
+        "fn f() -> Result<Nothing, IoError>\n  {effect}\n  example \"e\"\n{script}    -> Ok(nothing)\n  end\n\n{body}\n  return Ok(nothing)\nend fn f\n"
+    )
+}
+
+#[test]
+fn stdio_operations_need_their_effect() {
+    let read = "  let text = stdio.read_all() or return";
+    let write = "  stdio.write_stdout(\"\") or return";
+    let script = "    stdio: StdioScript(stdin: \"\", stdout: \"\")\n";
+    accepts(&stdio_fn("reads stdio", "    stdio: \"\"\n", read));
+    accepts(&stdio_fn(
+        "writes stdio",
+        script,
+        &format!("{read}\n{write}"),
+    ));
+    rejects(&stdio_fn("reads stdio", "    stdio: \"\"\n", write), "L025");
+    rejects(&stdio_fn("pure", "", read), "L025");
+    rejects(&stdio_fn("reads clock", "    clock: []\n", read), "L025");
+    // A failed write cannot be ignored
+    rejects(
+        &stdio_fn("writes stdio", script, "  stdio.write_stdout(\"\")"),
+        "L029",
+    );
+    // Each effect has its own script type
+    rejects(&stdio_fn("reads stdio", script, read), "L020");
+    rejects(&stdio_fn("writes stdio", "    stdio: \"\"\n", read), "L020");
+    rejects(&stdio_fn("reads stdio", "", read), "L044");
+    // Unknown operations and wrong arguments
+    let root = package(&[(
+        "m.lf",
+        &stdio_fn("writes stdio", script, "  stdio.print(\"\") or return"),
+    )]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d[0].code, "L011");
+    assert_eq!(
+        d[0].help.as_deref(),
+        Some("legal alternatives: read_line, read_all, write_stdout")
+    );
+    rejects(
+        &stdio_fn("writes stdio", script, "  stdio.write_stdout() or return"),
+        "L028",
+    );
+}
+
+#[test]
+fn stdio_is_one_resource_in_every_module() {
+    let helper = stdio_fn("reads stdio", "    stdio: \"\"\n", "");
+    let main = |effect: &str| {
+        format!(
+            "import f from \"helper\"\n\nfn main() -> Nothing\n  {effect}\n\n  let r = f()\n  return nothing\nend fn main\n"
+        )
+    };
+    let codes = |effect: &str| codes_of(&[("helper.lf", &helper), ("m.lf", &main(effect))]);
+    assert_eq!(codes("reads stdio"), [""; 0]);
+    assert_eq!(codes("writes stdio"), [""; 0]);
+    assert_eq!(codes("pure"), ["L025"]);
+    assert_eq!(codes("reads stdio\n  writes stdio"), ["L025"]);
+    // Never `L072`
+    let files = [("helper.lf", &*helper), ("m.lf", &*main("reads stdio"))];
+    assert_eq!(build_codes(&files), [""; 0]);
+}
+
+#[test]
+fn the_tir_dump_prints_a_host_call() {
+    let source = "fn main() -> Nothing\n  writes stdio\n\n  let r = stdio.write_stdout(\"a\")\n  return nothing\nend fn main\n";
+    let dump = crate::tir::dump(&super::link_source("m", source).unwrap());
+    let words: Vec<&str> = dump.split_whitespace().collect();
+    assert!(
+        words
+            .join(" ")
+            .contains("(host-call stdio-write-stdout (text \"a\""),
+        "{dump}"
+    );
+}
+
+#[test]
+fn l017_stdio_names_are_the_preludes() {
+    for name in ["StdinLine", "IoError", "StdioScript"] {
+        rejects(&format!("type {name} = Int\n"), "L017");
+    }
+    rejects(
+        "resource stdio\n  fn get() -> Int\n    reads\nend resource stdio\n",
+        "L017",
+    );
+    rejects(&main("  let stdio = 1"), "L013");
 }
 
 #[test]

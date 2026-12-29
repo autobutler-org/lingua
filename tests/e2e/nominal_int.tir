@@ -7,20 +7,20 @@
     (functions
       (fn "subtotal"
         (params
-          (param "price#58" (nominal "Cents"))
+          (param "price#70" (nominal "Cents"))
           (param "quantity" (nominal "Quantity")))
         (nominal "Cents")
         pure
         (examples
           (example "three at 250" function
             (inputs
-              (input "price#58" (int 250 : (nominal "Cents")))
+              (input "price#70" (int 250 : (nominal "Cents")))
               (input "quantity" (int 3 : (nominal "Quantity"))))
             (value (int 750 : (nominal "Cents")))))
         (statements
           (return
             (mul
-              (local "price#58" : (nominal "Cents"))
+              (local "price#70" : (nominal "Cents"))
               (local "quantity" : (nominal "Quantity"))
               :
               (nominal "Cents")))))
@@ -50,11 +50,11 @@
         pure
         (examples)
         (statements
-          (let "price#62" (int 250 : (nominal "Cents")))
+          (let "price#74" (int 250 : (nominal "Cents")))
           (let "qty" (int 3 : (nominal "Quantity")))
           (let "line"
             (call "subtotal"
-              (local "price#62" : (nominal "Cents"))
+              (local "price#74" : (nominal "Cents"))
               (local "qty" : (nominal "Quantity"))
               :
               (nominal "Cents")))
@@ -86,7 +86,7 @@
               (concat
                 (text "short " : text)
                 (call "change"
-                  (local "price#62" : (nominal "Cents"))
+                  (local "price#74" : (nominal "Cents"))
                   (local "line" : (nominal "Cents"))
                   :
                   int)
@@ -104,7 +104,7 @@
           (set "total"
             (add
               (local "total" : (nominal "Cents"))
-              (local "price#62" : (nominal "Cents"))
+              (local "price#74" : (nominal "Cents"))
               :
               (nominal "Cents")))
           (expr

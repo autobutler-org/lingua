@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use super::{
-    CmpOp, ExampleKind, Range, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody,
+    CmpOp, ExampleKind, HostOp, Range, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody,
     TirExample, TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirProgram, TirStmt, Type,
     TypeKind,
 };
@@ -423,6 +423,16 @@ impl Names<'_> {
                 std::iter::once(string(&crate::ast::print::quote_body(template)))
                     .chain(holes.iter().map(|hole| self.expr(hole)))
                     .collect(),
+            ),
+            TirKind::HostCall(op, args) => (
+                "host-call",
+                std::iter::once(atom(match op {
+                    HostOp::StdioReadLine => "stdio-read-line",
+                    HostOp::StdioReadAll => "stdio-read-all",
+                    HostOp::StdioWriteStdout => "stdio-write-stdout",
+                }))
+                .chain(args.iter().map(|arg| self.expr(arg)))
+                .collect(),
             ),
             TirKind::ResourceCall(op, args) => ("resource-call", self.named(*op, args)),
             TirKind::Log(message) => ("log", vec![self.expr(message)]),
