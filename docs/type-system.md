@@ -70,7 +70,7 @@ Int in 1 through 100  <:  Int at least 0  <:  Int
 
 - **Elimination**, toward a wider range or `Int`, is implicit.
 - **Introduction**, toward a range that the expression does not already prove, is never implicit. It goes through `int_in` or `int_at_least`, which return `Result<_, BoundsError>`.
-- **Arithmetic synthesizes ranges.** `+` and `*` of non-negative operands give `Int at least 0`. `-` always gives `Int`. `/` and `%` by a positive divisor can keep a bound. `max(a: 0, b: e)` restores a lower bound of `0`, which is how `order_total` returns `Cents` without a runtime check.
+- **Arithmetic synthesizes ranges.** `+` and `*` of non-negative operands give `Int at least 0`. `-` always gives `Int`. `/` and `%` by a positive divisor can keep a bound. `max(a: 0, b: e)` restores a lower bound of `0`, which is how `order_total` returns `Cents` without a runtime check. `min` keeps an upper bound the same way, and `abs` gives `Int at least 0`.
 - **An exact range travels beside the type.** `a + b` of two `Int in 1 through 10` has type `Int at least 0` and exact range `2 through 20`. The exact range decides whether an expected type accepts the expression, and never changes its type. An unannotated `let` keeps it; an annotation or a `var` resets it to the range of the type.
 - **Overflow** of the 64-bit implementation integer is a fault (`L040`), not wrap and not `Result`.
 

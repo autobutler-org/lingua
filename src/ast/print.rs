@@ -85,7 +85,7 @@ pub fn decl<'a>(decl: &Decl, spliced: Spliced<'a>, folded: Folded<'a>) -> Option
             name,
             params,
             ret,
-            effect,
+            effects,
             examples,
             body,
             ..
@@ -95,7 +95,9 @@ pub fn decl<'a>(decl: &Decl, spliced: Spliced<'a>, folded: Folded<'a>) -> Option
                 .map(|q| format!("{}: {}", q.name, p.ty(&q.ty)))
                 .collect();
             let mut out = format!("fn {name}({}) -> {}\n", params.join(", "), p.ty(ret));
-            let _ = writeln!(out, "  {}", effect_text(effect));
+            for effect in effects {
+                let _ = writeln!(out, "  {}", effect_text(effect));
+            }
             for ex in examples {
                 out += &p.example(ex, 1);
             }

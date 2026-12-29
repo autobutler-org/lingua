@@ -2,7 +2,7 @@
 //! frame stack, so Lingua recursion uses no Rust stack. `compile.rs` is the instruction set.
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::compile::{Code, NONE, Op, Pat};
@@ -38,7 +38,8 @@ pub(super) struct Machine<'a> {
     stack: Vec<Value>,
     /// The callers of the running frame.
     frames: Vec<Frame>,
-    pub script: VecDeque<Value>,
+    /// What is left of each script, by resource name or `clock`.
+    pub scripts: HashMap<&'a str, VecDeque<Value>>,
     pub logs: Vec<String>,
     /// The submit op and the values it received, in order. A call of that op records its
     /// argument instead of popping a script.
@@ -110,7 +111,7 @@ impl<'a> Machine<'a> {
             profile: None,
             stack: Vec::new(),
             frames: Vec::new(),
-            script: VecDeque::new(),
+            scripts: HashMap::new(),
             logs: Vec::new(),
             sink: None,
             module: 0,
@@ -130,7 +131,7 @@ impl<'a> Machine<'a> {
         self.fuel = fuel;
         self.live = Rc::default();
         self.profile = None;
-        self.script.clear();
+        self.scripts.clear();
         self.logs.clear();
     }
 
@@ -805,10 +806,13 @@ impl<'a> Machine<'a> {
 
     // The next script element, or `L041`
     fn unscript(&mut self, span: Span, resource: &str) -> Eval<Value> {
-        self.script.pop_front().ok_or_else(|| Stop::Script {
-            resource: resource.to_owned(),
-            at: self.at(span),
-        })
+        let script = self.scripts.get_mut(resource);
+        script
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| Stop::Script {
+                resource: resource.to_owned(),
+                at: self.at(span),
+            })
     }
 
     // A prelude function of `args`
@@ -837,11 +841,42 @@ impl<'a> Machine<'a> {
                     .collect::<Eval<Vec<_>>>()?;
                 self.list(span, parts)
             }
+            prelude::CONTAINS => Ok(Value::Bool(text(arg(0)?)?.contains(&*text(arg(1)?)?))),
+            prelude::STARTS_WITH => Ok(Value::Bool(text(arg(0)?)?.starts_with(&*text(arg(1)?)?))),
+            prelude::ENDS_WITH => Ok(Value::Bool(text(arg(0)?)?.ends_with(&*text(arg(1)?)?))),
+            prelude::REPLACE => {
+                let (t, old, new) = (text(arg(0)?)?, text(arg(1)?)?, text(arg(2)?)?);
+                if old.is_empty() {
+                    return Err(self.fault("L046", span));
+                }
+                // The result can be the product of two texts, so it is charged before it is built
+                let count = t.matches(&*old).count();
+                let len = (t.len() - count * old.len()).saturating_add(count * new.len());
+                let charge = self.charge(span, 8 + len.next_multiple_of(8))?;
+                Ok(Value::Text(Text::new(t.replace(&*old, &new), charge)))
+            }
+            prelude::CHARS => {
+                let t = text(arg(0)?)?;
+                let chars = t
+                    .chars()
+                    .map(|c| self.text(span, c.to_string()))
+                    .collect::<Eval<Vec<_>>>()?;
+                self.list(span, chars)
+            }
+            prelude::BYTES => {
+                let t = text(arg(0)?)?;
+                self.list(span, t.bytes().map(|b| Value::Int(b.into())).collect())
+            }
             prelude::JOIN => {
                 let (left, right) = (list(arg(0)?)?, list(arg(1)?)?);
                 self.list(span, left.iter().chain(right.iter()).cloned().collect())
             }
             prelude::MAX => Ok(Value::Int(int(arg(0)?)?.max(int(arg(1)?)?))),
+            prelude::MIN => Ok(Value::Int(int(arg(0)?)?.min(int(arg(1)?)?))),
+            prelude::ABS => {
+                let n = int(arg(0)?)?.checked_abs();
+                Ok(Value::Int(n.ok_or_else(|| self.fault("L040", span))?))
+            }
             prelude::LENGTH => Ok(Value::Int(
                 i64::try_from(list(arg(0)?)?.len()).unwrap_or(i64::MAX),
             )),

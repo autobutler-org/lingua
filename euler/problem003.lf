@@ -1,6 +1,14 @@
-import Loop from "helpers"
+type Trial
+  rest: Int
+  factor: Int
+end type Trial
 
-fn problem003(n: Int) -> Int
+type Search
+  Try(Trial)
+  Largest(Int)
+end type Search
+
+fn problem003(n: Int at least 2) -> Int
   pure
   example "the problem's small case"
     n: 13195
@@ -15,20 +23,20 @@ fn problem003(n: Int) -> Int
     -> 2
   end
 
-  var rest: Int = n
-  var factor: Int = 2
-  var state: Loop = Again
-  while state is Again
-    if factor * factor > rest
-      set state = Done
+  var next: Search = Try(Trial(rest: n, factor: 2))
+  while next is Try(t)
+    if t.factor * t.factor > t.rest
+      set next = Largest(t.rest)
     else
-      if rest % factor == 0
-        set rest = rest / factor
+      if t.rest % t.factor == 0
+        set next = Try(Trial(rest: t.rest / t.factor, factor: t.factor))
       else
-        set factor += 1
+        set next = Try(Trial(rest: t.rest, factor: t.factor + 1))
       end
-      set state = Again
     end
   end
-  return rest
+  return match next
+    Largest(p) -> p
+    Try(t) -> t.rest
+  end
 end fn problem003

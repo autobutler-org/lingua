@@ -1,12 +1,5 @@
 // Shared pieces for the Project Euler solutions.
 
-// The loop state for an open-ended `while`. A loop that only exits through
-// `return` still sets `Again` on every path that goes back to the condition.
-type Loop
-  Again
-  Done
-end type Loop
-
 fn triangle(n: Int) -> Int
   pure
   example "zero"
@@ -43,6 +36,10 @@ fn is_prime(n: Int) -> Bool
     n: 4
     -> false
   end
+  example "five has no odd factor to try"
+    n: 5
+    -> true
+  end
   example "nine is an odd square"
     n: 9
     -> false
@@ -65,17 +62,13 @@ fn is_prime(n: Int) -> Bool
   if n % 2 == 0
     return false
   end
-  var factor: Int = 3
-  var state: Loop = Again
-  while state is Again
+  for half in 1 until n
+    let factor = 2 * half + 1
     if factor * factor > n
-      set state = Done
-    else
-      if n % factor == 0
-        return false
-      end
-      set factor += 2
-      set state = Again
+      return true
+    end
+    if n % factor == 0
+      return false
     end
   end
   return true

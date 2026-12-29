@@ -1,0 +1,110 @@
+(program
+  (main "main")
+  (module "abs" "abs.lf"
+    (functions
+      (fn "distance"
+        (params (param "a" (bound 0 100)) (param "b" (bound 0 100)))
+        (bound 0 100)
+        pure
+        (examples
+          (example "backward" function
+            (inputs
+              (input "a" (int 3 : (bound 0 100)))
+              (input "b" (int 10 : (bound 0 100))))
+            (value (int 7 : (bound 0 100)))))
+        (statements
+          (return
+            (call "abs"
+              (sub
+                (local "a" : (bound 0 100))
+                (local "b" : (bound 0 100))
+                :
+                int
+                (range -100 100))
+              :
+              (bound 0 int-max)
+              (range 0 100)))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (call "distance"
+                  (int 3 : (bound 0 100))
+                  (int 10 : (bound 0 100))
+                  :
+                  (bound 0 100))
+                (text " " : text)
+                (call "distance"
+                  (int 10 : (bound 0 100))
+                  (int 3 : (bound 0 100))
+                  :
+                  (bound 0 100))
+                (text " " : text)
+                (call "distance"
+                  (int 5 : (bound 0 100))
+                  (int 5 : (bound 0 100))
+                  :
+                  (bound 0 100))
+                :
+                text)
+              :
+              nothing))
+          (let "n" (int -9223372036854775807 : int))
+          (expr
+            (log
+              (concat
+                (call "abs" (local "n" : int) : (bound 0 int-max))
+                (text " " : text)
+                (call "abs"
+                  (sub
+                    (int 0 : int)
+                    (local "n" : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max))
+                  :
+                  (bound 0 int-max))
+                (text " " : text)
+                (call "abs"
+                  (add
+                    (local "n" : int)
+                    (int int-max : int)
+                    :
+                    int
+                    (range -1 int-max))
+                  :
+                  (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (let "up" (int 4 : (bound 2 9)))
+          (expr
+            (log
+              (concat
+                (call "abs"
+                  (local "up" : (bound 2 9))
+                  :
+                  (bound 0 int-max)
+                  (range 2 9))
+                (text " " : text)
+                (call "abs"
+                  (sub
+                    (int 0 : int)
+                    (local "up" : (bound 2 9))
+                    :
+                    int
+                    (range -9 -2))
+                  :
+                  (bound 0 int-max)
+                  (range 2 9))
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

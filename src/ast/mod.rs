@@ -63,7 +63,8 @@ pub enum Decl {
         name: String,
         params: Vec<Param>,
         ret: TypeExpr,
-        effect: Effect,
+        /// One, except on `main`.
+        effects: Vec<Effect>,
         examples: Vec<Example>,
         body: FnBody,
     },

@@ -268,7 +268,7 @@ impl Checker<'_> {
             span: ex.span,
             kind: ExampleKind::Package,
             inputs: Vec::new(),
-            script: None,
+            scripts: Vec::new(),
             body,
             expect,
         })

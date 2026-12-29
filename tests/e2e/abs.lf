@@ -1,0 +1,21 @@
+fn distance(a: Int in 0 through 100, b: Int in 0 through 100) -> Int in 0 through 100
+  pure
+  example "backward"
+    a: 3
+    b: 10
+    -> 7
+  end
+
+  return abs(a - b)
+end fn distance
+
+fn main() -> Nothing
+  pure
+
+  log("{distance(a: 3, b: 10)} {distance(a: 10, b: 3)} {distance(a: 5, b: 5)}")
+  let n: Int = -9223372036854775807
+  log("{abs(n)} {abs(0 - n)} {abs(n + 9223372036854775807)}")
+  let up: Int in 2 through 9 = 4
+  log("{abs(up)} {abs(0 - up)}")
+  return nothing
+end fn main
