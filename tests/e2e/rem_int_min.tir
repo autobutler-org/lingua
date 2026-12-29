@@ -9,23 +9,43 @@
         (examples)
         (statements
           (let "bottom"
-            (sub (int -9223372036854775807 : int) (int 1 : int) : int))
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
           (let "two" (int 2 : int))
           (let "minus_one" (int -1 : int))
           (expr
             (log
               (concat
                 (text "before " : text)
-                (rem (local "bottom" : int) (local "two" : int) : int)
+                (rem
+                  (local "bottom" : int)
+                  (local "two" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
               nothing))
           (let "remainder"
-            (rem (local "bottom" : int) (local "minus_one" : int) : int))
+            (range -9223372036854775807 int-max)
+            (rem
+              (local "bottom" : int)
+              (local "minus_one" : int)
+              :
+              int
+              (range -9223372036854775807 int-max)))
           (expr
             (log
-              (concat (text "after " : text) (local "remainder" : int) : text)
+              (concat
+                (text "after " : text)
+                (local "remainder" : int (range -9223372036854775807 int-max))
+                :
+                text)
               :
               nothing))
           (return (nothing : nothing)))))))

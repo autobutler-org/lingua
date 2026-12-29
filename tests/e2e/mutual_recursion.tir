@@ -20,7 +20,12 @@
             (else))
           (return
             (call "is_odd"
-              (sub (local "n#53" : int) (int 1 : int) : int)
+              (sub
+                (local "n#53" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               :
               bool))))
       (fn "is_odd"
@@ -41,7 +46,12 @@
             (else))
           (return
             (call "is_even"
-              (sub (local "n#54" : int) (int 1 : int) : int)
+              (sub
+                (local "n#54" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               :
               bool))))
       (fn "down"
@@ -99,10 +109,26 @@
             (let
               (bindings
                 (binding "arg#63"
-                  (add (local "acc#60" : int) (int 1 : int) : int))
+                  (range -9223372036854775807 int-max)
+                  (add
+                    (local "acc#60" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max)))
                 (binding "arg#64"
-                  (sub (local "n#59" : int) (int 1 : int) : int)))
-              (call "again" (local "arg#64" : int) (local "arg#63" : int) : int)
+                  (range int-min 9223372036854775806)
+                  (sub
+                    (local "n#59" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range int-min 9223372036854775806))))
+              (call "again"
+                (local "arg#64" : int (range int-min 9223372036854775806))
+                (local "arg#63" : int (range -9223372036854775807 int-max))
+                :
+                int)
               :
               int))))
       (fn "again"

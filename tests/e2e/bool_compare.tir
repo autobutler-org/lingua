@@ -103,8 +103,16 @@
                 (text "-a < -b " : text)
                 (call "show"
                   (cmp lt
-                    (neg (local "a" : int) : int)
-                    (neg (local "b" : int) : int)
+                    (neg
+                      (local "a" : int)
+                      :
+                      int
+                      (range -9223372036854775807 int-max))
+                    (neg
+                      (local "b" : int)
+                      :
+                      int
+                      (range -9223372036854775807 int-max))
                     :
                     bool)
                   :
@@ -119,7 +127,12 @@
                 (text "a + 2 == b " : text)
                 (call "show"
                   (cmp eq
-                    (add (local "a" : int) (int 2 : int) : int)
+                    (add
+                      (local "a" : int)
+                      (int 2 : int)
+                      :
+                      int
+                      (range -9223372036854775806 int-max))
                     (local "b" : int)
                     :
                     bool)

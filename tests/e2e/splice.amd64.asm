@@ -27,19 +27,16 @@ LABEL L1
   MOVQ  -16(BP), AX
   MOVQ  -40(BP), CX
   SUBQ  CX, AX
-  JOS   L12
   MOVQ  AX, -48(BP)
   MOVQ  $1, AX
   MOVQ  AX, -56(BP)
   MOVQ  -16(BP), AX
   MOVQ  -56(BP), CX
   SUBQ  CX, AX
-  JOS   L13
   MOVQ  AX, -64(BP)
   MOVQ  -48(BP), AX
   MOVQ  -64(BP), CX
   ADDQ  CX, AX
-  JOS   L14
   MOVQ  AX, -72(BP)
   MOVQ  -72(BP), AX
   MOVQ  AX, -80(BP)
@@ -100,7 +97,6 @@ LABEL L4
   MOVQ  -16(BP), AX
   MOVQ  -168(BP), CX
   SUBQ  CX, AX
-  JOS   L15
   MOVQ  AX, -176(BP)
   MOVQ  -176(BP), AX
   MOVQ  AX, 0(SP)
@@ -145,7 +141,6 @@ LABEL L5
   MOVQ  -80(BP), AX
   MOVQ  -16(BP), CX
   SUBQ  CX, AX
-  JOS   L16
   MOVQ  AX, -248(BP)
   MOVQ  -248(BP), AX
   MOVQ  AX, -256(BP)
@@ -169,12 +164,10 @@ LABEL L7
   MOVQ  -80(BP), AX
   MOVQ  -16(BP), CX
   SUBQ  CX, AX
-  JOS   L17
   MOVQ  AX, -288(BP)
   MOVQ  -288(BP), AX
   MOVQ  -280(BP), CX
   SUBQ  CX, AX
-  JOS   L18
   MOVQ  AX, -296(BP)
   MOVQ  -296(BP), AX
   MOVQ  AX, 0(SP)
@@ -219,7 +212,6 @@ LABEL L8
   MOVQ  -80(BP), AX
   MOVQ  -360(BP), CX
   SUBQ  CX, AX
-  JOS   L19
   MOVQ  AX, -368(BP)
   MOVQ  $0, AX
   MOVQ  AX, -376(BP)
@@ -249,32 +241,8 @@ LABEL L9
   POPQ  BP
   RET
 LABEL L10
-  LEAQ  site.10(SB), AX
+  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
 LABEL L11
   LEAQ  site.0(SB), AX
-  JMP   rt.fault(SB)
-LABEL L12
-  LEAQ  site.2(SB), AX
-  JMP   rt.fault(SB)
-LABEL L13
-  LEAQ  site.3(SB), AX
-  JMP   rt.fault(SB)
-LABEL L14
-  LEAQ  site.4(SB), AX
-  JMP   rt.fault(SB)
-LABEL L15
-  LEAQ  site.5(SB), AX
-  JMP   rt.fault(SB)
-LABEL L16
-  LEAQ  site.6(SB), AX
-  JMP   rt.fault(SB)
-LABEL L17
-  LEAQ  site.7(SB), AX
-  JMP   rt.fault(SB)
-LABEL L18
-  LEAQ  site.8(SB), AX
-  JMP   rt.fault(SB)
-LABEL L19
-  LEAQ  site.9(SB), AX
   JMP   rt.fault(SB)

@@ -20,8 +20,24 @@
             (else))
           (return
             (add
-              (call "fib" (sub (local "n#48" : int) (int 1 : int) : int) : int)
-              (call "fib" (sub (local "n#48" : int) (int 2 : int) : int) : int)
+              (call "fib"
+                (sub
+                  (local "n#48" : int)
+                  (int 1 : int)
+                  :
+                  int
+                  (range int-min 9223372036854775806))
+                :
+                int)
+              (call "fib"
+                (sub
+                  (local "n#48" : int)
+                  (int 2 : int)
+                  :
+                  int
+                  (range int-min 9223372036854775805))
+                :
+                int)
               :
               int))))
       (fn "fib_loop"
@@ -39,6 +55,7 @@
           (let "prev" (int 0 : int))
           (let "curr" (int 1 : int))
           (for-range "step"
+            (range 0 9223372036854775806)
             (int 0 : int)
             (local "n#49" : (bound 0 int-max))
             (statements

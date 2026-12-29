@@ -32,7 +32,6 @@ TEXT nominal_int.change(SB)
   MOVQ  16(BP), AX
   MOVQ  24(BP), CX
   SUBQ  CX, AX
-  JOS   L2
   MOVQ  AX, -8(BP)
   MOVQ  -8(BP), AX
   MOVQ  AX, 32(BP)
@@ -41,9 +40,6 @@ TEXT nominal_int.change(SB)
   RET
 LABEL L1
   LEAQ  site.2(SB), AX
-  JMP   rt.fault(SB)
-LABEL L2
-  LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)
 
 TEXT nominal_int.main(SB)
@@ -333,14 +329,14 @@ TEXT nominal_int.main(SB)
   POPQ  BP
   RET
 LABEL L1
-  LEAQ  site.4(SB), AX
+  LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)
 LABEL L2
-  LEAQ  site.5(SB), AX
+  LEAQ  site.4(SB), AX
   JMP   rt.fault(SB)
 LABEL L3
-  LEAQ  site.6(SB), AX
+  LEAQ  site.5(SB), AX
   JMP   rt.fault(SB)
 LABEL L4
-  LEAQ  site.7(SB), AX
+  LEAQ  site.6(SB), AX
   JMP   rt.fault(SB)

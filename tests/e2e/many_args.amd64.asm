@@ -846,12 +846,11 @@ LABEL L2
   MOVQ  -504(BP), AX
   MOVQ  -424(BP), CX
   IMULQ CX, AX
-  JOS   L6
   MOVQ  AX, -512(BP)
   MOVQ  -496(BP), AX
   MOVQ  -512(BP), CX
   SUBQ  CX, AX
-  JOS   L7
+  JOS   L6
   MOVQ  AX, -520(BP)
   MOVQ  -520(BP), AX
   MOVQ  AX, -376(BP)
@@ -908,7 +907,4 @@ LABEL L5
   JMP   rt.fault(SB)
 LABEL L6
   LEAQ  site.32(SB), AX
-  JMP   rt.fault(SB)
-LABEL L7
-  LEAQ  site.33(SB), AX
   JMP   rt.fault(SB)

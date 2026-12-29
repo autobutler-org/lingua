@@ -14,15 +14,31 @@
             (log
               (concat
                 (text "before " : text)
-                (rem (local "zero" : int) (local "ten" : int) : int)
+                (rem
+                  (local "zero" : int)
+                  (local "ten" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
               nothing))
-          (let "remainder" (rem (local "ten" : int) (local "zero" : int) : int))
+          (let "remainder"
+            (range -9223372036854775807 int-max)
+            (rem
+              (local "ten" : int)
+              (local "zero" : int)
+              :
+              int
+              (range -9223372036854775807 int-max)))
           (expr
             (log
-              (concat (text "after " : text) (local "remainder" : int) : text)
+              (concat
+                (text "after " : text)
+                (local "remainder" : int (range -9223372036854775807 int-max))
+                :
+                text)
               :
               nothing))
           (return (nothing : nothing)))))))

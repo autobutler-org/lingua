@@ -246,8 +246,8 @@ b2:
   v60 = move v59
   v61 = add.chk v46, v60 @site.31
   v62 = const 9
-  v63 = mul.chk v62, v52 @site.32
-  v64 = sub.chk v61, v63 @site.33
+  v63 = mul v62, v52
+  v64 = sub.chk v61, v63 @site.32
   v46 = move v64
   v65 = const 1
   v50 = add v50, v65
@@ -296,5 +296,4 @@ site.28 fault L040 many_args.lf:105:33
 site.29 fault L040 many_args.lf:105:33
 site.30 fault L077 many_args.lf:108:1
 site.31 fault L040 many_args.lf:118:17
-site.32 fault L040 many_args.lf:118:32
-site.33 fault L040 many_args.lf:118:17
+site.32 fault L040 many_args.lf:118:17

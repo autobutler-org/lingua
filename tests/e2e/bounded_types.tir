@@ -64,7 +64,12 @@
             (value (int 21 : int))))
         (statements
           (return
-            (mul (local "x" : (bound 0 100)) (int 3 : int) : (bound 0 int-max)))))
+            (mul
+              (local "x" : (bound 0 100))
+              (int 3 : int)
+              :
+              (bound 0 int-max)
+              (range 0 300)))))
       (fn "main"
         (params)
         nothing
@@ -138,7 +143,12 @@
             (log
               (concat
                 (text "as int " : text)
-                (sub (local "as_int" : int) (int 100 : int) : int)
+                (sub
+                  (local "as_int" : int)
+                  (int 100 : int)
+                  :
+                  int
+                  (range int-min 9223372036854775707))
                 :
                 text)
               :

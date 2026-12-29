@@ -47,7 +47,12 @@
           (expr
             (log
               (concat
-                (rem (local "seven" : int) (local "two" : int) : int)
+                (rem
+                  (local "seven" : int)
+                  (local "two" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -55,7 +60,12 @@
           (expr
             (log
               (concat
-                (rem (local "neg_seven" : int) (local "two" : int) : int)
+                (rem
+                  (local "neg_seven" : int)
+                  (local "two" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -63,7 +73,12 @@
           (expr
             (log
               (concat
-                (rem (local "seven" : int) (local "neg_two" : int) : int)
+                (rem
+                  (local "seven" : int)
+                  (local "neg_two" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -71,7 +86,12 @@
           (expr
             (log
               (concat
-                (rem (local "neg_seven" : int) (local "neg_two" : int) : int)
+                (rem
+                  (local "neg_seven" : int)
+                  (local "neg_two" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -85,7 +105,12 @@
                     (local "two" : int)
                     :
                     int)
-                  (rem (local "neg_seven" : int) (local "two" : int) : int)
+                  (rem
+                    (local "neg_seven" : int)
+                    (local "two" : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max))
                   :
                   int)
                 :
@@ -94,19 +119,30 @@
               nothing))
           (expr
             (log
-              (concat (div (int 0 : int) (local "seven" : int) : int) : text)
+              (concat
+                (div (int 0 : int) (local "seven" : int) : int (range 0 0))
+                :
+                text)
               :
               nothing))
           (expr
             (log
-              (concat (div (int 1 : int) (local "seven" : int) : int) : text)
+              (concat
+                (div (int 1 : int) (local "seven" : int) : int (range -1 1))
+                :
+                text)
               :
               nothing))
           (expr
             (log
               (concat
                 (mul
-                  (div (int 100 : int) (local "seven" : int) : int)
+                  (div
+                    (int 100 : int)
+                    (local "seven" : int)
+                    :
+                    int
+                    (range -100 100))
                   (local "seven" : int)
                   :
                   int)
@@ -118,10 +154,16 @@
             (log
               (concat
                 (rem
-                  (rem (int 100 : int) (local "seven" : int) : int)
+                  (rem
+                    (int 100 : int)
+                    (local "seven" : int)
+                    :
+                    int
+                    (range 0 100))
                   (int 4 : int)
                   :
-                  (bound -3 3))
+                  (bound -3 3)
+                  (range 0 3))
                 :
                 text)
               :
@@ -131,9 +173,15 @@
               (concat
                 (add
                   (int 2 : int)
-                  (div (int 100 : int) (local "seven" : int) : int)
+                  (div
+                    (int 100 : int)
+                    (local "seven" : int)
+                    :
+                    int
+                    (range -100 100))
                   :
-                  int)
+                  int
+                  (range -98 102))
                 :
                 text)
               :

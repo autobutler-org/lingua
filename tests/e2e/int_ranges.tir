@@ -1,0 +1,213 @@
+(program
+  (main "main")
+  (module "int_ranges" "int_ranges.lf"
+    (types (type "Percent" (newtype int (range 0 100))))
+    (functions
+      (fn "mean"
+        (params (param "a#51" (bound 1 10)) (param "b" (bound 1 10)))
+        int
+        pure
+        (examples
+          (example "rounds down" function
+            (inputs
+              (input "a#51" (int 3 : (bound 1 10)))
+              (input "b" (int 8 : (bound 1 10))))
+            (value (int 5 : int))))
+        (statements
+          (let "total#57"
+            (range 2 20)
+            (add
+              (local "a#51" : (bound 1 10))
+              (local "b" : (bound 1 10))
+              :
+              (bound 0 int-max)
+              (range 2 20)))
+          (return
+            (div
+              (local "total#57" : (bound 0 int-max) (range 2 20))
+              (int 2 : int)
+              :
+              (bound 0 4611686018427387903)
+              (range 1 10)))))
+      (fn "left"
+        (params (param "p" (nominal "Percent")))
+        int
+        pure
+        (examples
+          (example "thirty used" function
+            (inputs (input "p" (int 30 : (nominal "Percent"))))
+            (value (int 70 : int))))
+        (statements
+          (let "all" (range 100 100) (int 100 : int))
+          (return
+            (sub
+              (local "all" : int (range 100 100))
+              (local "p" : (nominal "Percent"))
+              :
+              int
+              (range 0 100)))))
+      (fn "wide"
+        (params (param "a#54" (bound 1 10)))
+        int
+        pure
+        (examples
+          (example "an annotation resets the range" function
+            (inputs (input "a#54" (int 2 : (bound 1 10))))
+            (value (int 6 : int))))
+        (statements
+          (let "total#59"
+            (add
+              (local "a#54" : (bound 1 10))
+              (int 1 : int)
+              :
+              (bound 0 int-max)
+              (range 2 11)))
+          (return (add (local "total#59" : int) (local "total#59" : int) : int))))
+      (fn "spread"
+        (params (param "n" (bound -4 4)) (param "d" (bound -3 3)))
+        int
+        pure
+        (examples
+          (example "all operators" function
+            (inputs
+              (input "n" (int 4 : (bound -4 4)))
+              (input "d" (int -3 : (bound -3 3))))
+            (value (int -8 : int))))
+        (statements
+          (let "product"
+            (range -12 12)
+            (mul
+              (local "n" : (bound -4 4))
+              (local "d" : (bound -3 3))
+              :
+              int
+              (range -12 12)))
+          (let "rest"
+            (range -12 12)
+            (rem
+              (local "product" : int (range -12 12))
+              (int 100 : int)
+              :
+              (bound -99 99)
+              (range -12 12)))
+          (let "greatest"
+            (range -4 12)
+            (call "max"
+              (local "rest" : (bound -99 99) (range -12 12))
+              (neg (local "n" : (bound -4 4)) : int (range -4 4))
+              :
+              (bound -99 int-max)
+              (range -4 12)))
+          (return
+            (mul
+              (local "greatest" : (bound -99 int-max) (range -4 12))
+              (int 2 : int)
+              :
+              int
+              (range -8 24)))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (expr
+            (log
+              (concat
+                (text "mean " : text)
+                (call "mean"
+                  (int 1 : (bound 1 10))
+                  (int 10 : (bound 1 10))
+                  :
+                  int)
+                (text " " : text)
+                (call "mean"
+                  (int 10 : (bound 1 10))
+                  (int 10 : (bound 1 10))
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "left " : text)
+                (call "left" (int 100 : (nominal "Percent")) : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "wide " : text)
+                (call "wide" (int 10 : (bound 1 10)) : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (text "spread " : text)
+                (call "spread"
+                  (int -4 : (bound -4 4))
+                  (int 3 : (bound -3 3))
+                  :
+                  int)
+                (text " " : text)
+                (call "spread"
+                  (int 4 : (bound -4 4))
+                  (int 3 : (bound -3 3))
+                  :
+                  int)
+                :
+                text)
+              :
+              nothing))
+          (let "count" (int 3 : (bound 0 5)))
+          (for-range "i"
+            (range 1 4)
+            (int 1 : int)
+            (local "count" : (bound 0 5))
+            (statements
+              (expr
+                (log
+                  (concat
+                    (text "next " : text)
+                    (add
+                      (local "i" : (bound 1 int-max) (range 1 4))
+                      (int 1 : int)
+                      :
+                      (bound 0 int-max)
+                      (range 2 5))
+                    :
+                    text)
+                  :
+                  nothing))))
+          (let "sum"
+            (add (int 1 : int) (int 1 : int) : (bound 0 int-max) (range 2 2)))
+          (set "sum"
+            (add
+              (local "sum" : (bound 0 int-max))
+              (int 1 : int)
+              :
+              (bound 0 int-max)
+              (range 1 int-max)))
+          (expr
+            (log
+              (concat
+                (text "sum " : text)
+                (add
+                  (local "sum" : (bound 0 int-max))
+                  (int 1 : int)
+                  :
+                  (bound 0 int-max)
+                  (range 1 int-max))
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

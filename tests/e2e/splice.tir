@@ -8,52 +8,83 @@
         pure
         (examples)
         (statements
-          (let "i" (int 3 : int))
+          (let "i" (range 3 3) (int 3 : int))
           (assert
-            (cmp gt (local "i" : int) (int 0 : int) : bool)
+            (cmp gt (local "i" : int (range 3 3)) (int 0 : int) : bool)
             "not positive")
           (let "d"
+            (range 4 4)
             (add
-              (sub (local "i" : int) (int 1 : int) : int)
-              (sub (local "i" : int) (int 1 : int) : int)
+              (sub
+                (local "i" : int (range 3 3))
+                (int 1 : int)
+                :
+                int
+                (range 2 2))
+              (sub
+                (local "i" : int (range 3 3))
+                (int 1 : int)
+                :
+                int
+                (range 2 2))
               :
-              int))
-          (expr (log (concat (local "d" : int) : text) : nothing))
+              int
+              (range 4 4)))
+          (expr (log (concat (local "d" : int (range 4 4)) : text) : nothing))
           (for-range "i2"
+            (range 0 2)
             (int 0 : int)
-            (local "i" : int)
+            (local "i" : int (range 3 3))
             (statements
               (expr
                 (log
                   (concat
                     (sub
-                      (local "i" : int)
-                      (local "i2" : (bound 0 int-max))
+                      (local "i" : int (range 3 3))
+                      (local "i2" : (bound 0 int-max) (range 0 2))
                       :
-                      int)
+                      int
+                      (range 1 3))
                     :
                     text)
                   :
                   nothing))))
           (for-range "i3"
+            (range 0 0)
             (int 0 : int)
-            (sub (local "d" : int) (local "i" : int) : int)
+            (sub
+              (local "d" : int (range 4 4))
+              (local "i" : int (range 3 3))
+              :
+              int
+              (range 1 1))
             (statements
               (expr
                 (log
                   (concat
                     (sub
-                      (sub (local "d" : int) (local "i" : int) : int)
-                      (local "i3" : (bound 0 int-max))
+                      (sub
+                        (local "d" : int (range 4 4))
+                        (local "i" : int (range 3 3))
+                        :
+                        int
+                        (range 1 1))
+                      (local "i3" : (bound 0 int-max) (range 0 0))
                       :
-                      int)
+                      int
+                      (range 1 1))
                     :
                     text)
                   :
                   nothing))))
           (assert
             (cmp gt
-              (sub (local "d" : int) (int 7 : int) : int)
+              (sub
+                (local "d" : int (range 4 4))
+                (int 7 : int)
+                :
+                int
+                (range -3 -3))
               (int 0 : int)
               :
               bool)

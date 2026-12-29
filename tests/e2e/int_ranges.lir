@@ -1,0 +1,171 @@
+fn int_ranges.mean params=2 vregs=6 stack=site.0
+b0:
+  v2 = add v0, v1
+  v3 = move v2
+  v4 = const 2
+  v5 = div.chk v3, v4 @site.1
+  ret v5
+
+fn int_ranges.left params=1 vregs=4 stack=site.2
+b0:
+  v1 = const 100
+  v2 = move v1
+  v3 = sub v2, v0
+  ret v3
+
+fn int_ranges.wide params=1 vregs=5 stack=site.3
+b0:
+  v1 = const 1
+  v2 = add v0, v1
+  v3 = move v2
+  v4 = add.chk v3, v3 @site.4
+  ret v4
+
+fn int_ranges.spread params=2 vregs=13 stack=site.5
+b0:
+  v2 = mul v0, v1
+  v3 = move v2
+  v4 = const 100
+  v5 = rem.chk v3, v4 @site.6
+  v6 = move v5
+  v7 = neg.chk v0 @site.7
+  v9 = ge v6, v7
+  branch v9, b1, b2
+b1:
+  v8 = move v6
+  jump b3
+b2:
+  v8 = move v7
+  jump b3
+b3:
+  v10 = move v8
+  v11 = const 2
+  v12 = mul v10, v11
+  ret v12
+
+fn int_ranges.main params=0 vregs=81 stack=site.8
+b0:
+  v0 = addr str.0
+  v1 = const 1
+  v2 = const 10
+  v3 = call int_ranges.mean(v1, v2)
+  v4 = call rt.int_to_text(v3)
+  v5 = addr str.1
+  v6 = const 10
+  v7 = const 10
+  v8 = call int_ranges.mean(v6, v7)
+  v9 = call rt.int_to_text(v8)
+  v10 = const 40
+  v11 = call rt.alloc(v10)
+  v12 = const 4
+  store v11, 0, v12
+  store v11, 8, v0
+  store v11, 16, v4
+  store v11, 24, v5
+  store v11, 32, v9
+  v13 = call rt.text_concat(v11)
+  v14 = call rt.log(v13)
+  v15 = addr str.2
+  v16 = const 100
+  v17 = call int_ranges.left(v16)
+  v18 = call rt.int_to_text(v17)
+  v19 = const 24
+  v20 = call rt.alloc(v19)
+  v21 = const 2
+  store v20, 0, v21
+  store v20, 8, v15
+  store v20, 16, v18
+  v22 = call rt.text_concat(v20)
+  v23 = call rt.log(v22)
+  v24 = addr str.3
+  v25 = const 10
+  v26 = call int_ranges.wide(v25)
+  v27 = call rt.int_to_text(v26)
+  v28 = const 24
+  v29 = call rt.alloc(v28)
+  v30 = const 2
+  store v29, 0, v30
+  store v29, 8, v24
+  store v29, 16, v27
+  v31 = call rt.text_concat(v29)
+  v32 = call rt.log(v31)
+  v33 = addr str.4
+  v34 = const -4
+  v35 = const 3
+  v36 = call int_ranges.spread(v34, v35)
+  v37 = call rt.int_to_text(v36)
+  v38 = addr str.1
+  v39 = const 4
+  v40 = const 3
+  v41 = call int_ranges.spread(v39, v40)
+  v42 = call rt.int_to_text(v41)
+  v43 = const 40
+  v44 = call rt.alloc(v43)
+  v45 = const 4
+  store v44, 0, v45
+  store v44, 8, v33
+  store v44, 16, v37
+  store v44, 24, v38
+  store v44, 32, v42
+  v46 = call rt.text_concat(v44)
+  v47 = call rt.log(v46)
+  v48 = const 3
+  v49 = move v48
+  v50 = const 1
+  v51 = move v49
+  v52 = move v50
+  jump b1
+b1:
+  v53 = lt v52, v51
+  branch v53, b2, b3
+b2:
+  v54 = move v52
+  v55 = addr str.5
+  v56 = const 1
+  v57 = add v54, v56
+  v58 = call rt.int_to_text(v57)
+  v59 = const 24
+  v60 = call rt.alloc(v59)
+  v61 = const 2
+  store v60, 0, v61
+  store v60, 8, v55
+  store v60, 16, v58
+  v62 = call rt.text_concat(v60)
+  v63 = call rt.log(v62)
+  v64 = const 1
+  v52 = add v52, v64
+  jump b1
+b3:
+  v65 = const 1
+  v66 = const 1
+  v67 = add v65, v66
+  v68 = move v67
+  v69 = const 1
+  v70 = add.chk v68, v69 @site.9
+  v68 = move v70
+  v71 = addr str.6
+  v72 = const 1
+  v73 = add.chk v68, v72 @site.10
+  v74 = call rt.int_to_text(v73)
+  v75 = const 24
+  v76 = call rt.alloc(v75)
+  v77 = const 2
+  store v76, 0, v77
+  store v76, 8, v71
+  store v76, 16, v74
+  v78 = call rt.text_concat(v76)
+  v79 = call rt.log(v78)
+  v80 = const 0
+  ret v80
+
+site.0 fault L077 int_ranges.lf:3:1
+site.1 fault L076 fault L040 int_ranges.lf:12:10
+site.2 fault L077 int_ranges.lf:15:1
+site.3 fault L077 int_ranges.lf:26:1
+site.4 fault L040 int_ranges.lf:34:10
+site.5 fault L077 int_ranges.lf:37:1
+site.6 fault L076 fault L040 int_ranges.lf:46:14
+site.7 fault L040 int_ranges.lf:47:34
+site.8 fault L077 int_ranges.lf:51:1
+site.9 fault L040 int_ranges.lf:63:14
+site.10 fault L040 int_ranges.lf:64:13

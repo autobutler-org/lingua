@@ -651,7 +651,6 @@ LABEL L52
   MOVQ  -880(BP), AX
   MOVQ  -896(BP), CX
   ADDQ  CX, AX
-  JOS   L53
   MOVQ  AX, -904(BP)
   MOVQ  -904(BP), AX
   MOVQ  AX, 0(SP)
@@ -797,7 +796,4 @@ LABEL L50
   JMP   rt.fault(SB)
 LABEL L51
   LEAQ  site.19.1(SB), AX
-  JMP   rt.fault(SB)
-LABEL L53
-  LEAQ  site.20(SB), AX
   JMP   rt.fault(SB)

@@ -9,21 +9,40 @@
         (examples)
         (statements
           (let "bottom"
-            (sub (int -9223372036854775807 : int) (int 1 : int) : int))
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
           (let "top" (int int-max : int))
           (expr
             (log
               (concat
                 (text "before " : text)
-                (neg (local "top" : int) : int)
+                (neg
+                  (local "top" : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
               nothing))
-          (let "flipped" (neg (local "bottom" : int) : int))
+          (let "flipped"
+            (range -9223372036854775807 int-max)
+            (neg
+              (local "bottom" : int)
+              :
+              int
+              (range -9223372036854775807 int-max)))
           (expr
             (log
-              (concat (text "after " : text) (local "flipped" : int) : text)
+              (concat
+                (text "after " : text)
+                (local "flipped" : int (range -9223372036854775807 int-max))
+                :
+                text)
               :
               nothing))
           (return (nothing : nothing)))))))

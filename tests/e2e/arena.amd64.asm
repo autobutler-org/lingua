@@ -149,7 +149,7 @@ LABEL L3
   POPQ  BP
   RET
 LABEL L4
-  LEAQ  site.4(SB), AX
+  LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)
 LABEL L5
   MOVQ  -160(BP), AX
@@ -178,7 +178,6 @@ LABEL L9
   MOVQ  -256(BP), AX
   MOVQ  -264(BP), CX
   SUBQ  CX, AX
-  JOS   L10
   MOVQ  AX, -272(BP)
   MOVQ  -248(BP), AX
   MOVQ  AX, -280(BP)
@@ -199,9 +198,6 @@ LABEL L7
   JMP   rt.fault(SB)
 LABEL L8
   LEAQ  site.2.1(SB), AX
-  JMP   rt.fault(SB)
-LABEL L10
-  LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.digits_from(SB)
@@ -301,16 +297,16 @@ LABEL L7
   MOVQ  AX, 24(BP)
   JMP   L0
 LABEL L4
-  LEAQ  site.5(SB), AX
+  LEAQ  site.4(SB), AX
   JMP   rt.fault(SB)
 LABEL L5
-  LEAQ  site.6(SB), AX
+  LEAQ  site.5(SB), AX
   JMP   rt.fault(SB)
 LABEL L6
-  LEAQ  site.6.1(SB), AX
+  LEAQ  site.5.1(SB), AX
   JMP   rt.fault(SB)
 LABEL L8
-  LEAQ  site.7(SB), AX
+  LEAQ  site.6(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.same(SB)
@@ -351,7 +347,7 @@ TEXT arena.same(SB)
   POPQ  BP
   RET
 LABEL L1
-  LEAQ  site.8(SB), AX
+  LEAQ  site.7(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.price(SB)
@@ -446,7 +442,7 @@ LABEL L6
   POPQ  BP
   RET
 LABEL L7
-  LEAQ  site.10(SB), AX
+  LEAQ  site.9(SB), AX
   JMP   rt.fault(SB)
 LABEL L8
   MOVQ  -24(BP), AX
@@ -460,7 +456,7 @@ LABEL L8
   POPQ  BP
   RET
 LABEL L9
-  LEAQ  site.9(SB), AX
+  LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.report(SB)
@@ -513,7 +509,7 @@ TEXT arena.report(SB)
   POPQ  BP
   RET
 LABEL L1
-  LEAQ  site.11(SB), AX
+  LEAQ  site.10(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.label(SB)
@@ -564,7 +560,7 @@ TEXT arena.label(SB)
   POPQ  BP
   RET
 LABEL L1
-  LEAQ  site.12(SB), AX
+  LEAQ  site.11(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.pair(SB)
@@ -610,10 +606,10 @@ TEXT arena.pair(SB)
   POPQ  BP
   RET
 LABEL L1
-  LEAQ  site.13(SB), AX
+  LEAQ  site.12(SB), AX
   JMP   rt.fault(SB)
 LABEL L2
-  LEAQ  site.14(SB), AX
+  LEAQ  site.13(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.priced(SB)
@@ -719,10 +715,10 @@ LABEL L6
   MOVQ  AX, -40(BP)
   JMP   L1
 LABEL L7
-  LEAQ  site.15(SB), AX
+  LEAQ  site.14(SB), AX
   JMP   rt.fault(SB)
 LABEL L8
-  LEAQ  site.16(SB), AX
+  LEAQ  site.15(SB), AX
   JMP   rt.fault(SB)
 
 TEXT arena.main(SB)
@@ -985,11 +981,11 @@ LABEL L9
   POPQ  BP
   RET
 LABEL L10
-  LEAQ  site.17(SB), AX
+  LEAQ  site.16(SB), AX
   JMP   rt.fault(SB)
 LABEL L11
-  LEAQ  site.18(SB), AX
+  LEAQ  site.17(SB), AX
   JMP   rt.fault(SB)
 LABEL L12
-  LEAQ  site.19(SB), AX
+  LEAQ  site.18(SB), AX
   JMP   rt.fault(SB)

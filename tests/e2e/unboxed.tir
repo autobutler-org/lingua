@@ -236,7 +236,12 @@
                 (else
                   (set "state"
                     (variant "At"
-                      (sub (local "n#77" : int) (int 1 : int) : int)
+                      (sub
+                        (local "n#77" : int)
+                        (int 1 : int)
+                        :
+                        int
+                        (range int-min 9223372036854775806))
                       :
                       (nominal "Walk")))))))
           (expr
@@ -279,7 +284,12 @@
                 (else
                   (set "seen"
                     (variant "At"
-                      (add (local "n#80" : int) (int 1 : int) : int)
+                      (add
+                        (local "n#80" : int)
+                        (int 1 : int)
+                        :
+                        int
+                        (range -9223372036854775807 int-max))
                       :
                       (nominal "Walk")))))))
           (expr

@@ -1,7 +1,7 @@
 //! Interval analysis over LIR, and the overflow and division checks it makes redundant.
 //!
 //! A forward abstract interpretation gives every register an inclusive range at every point.
-//! Facts come from constants, parameter types (`LirFn.param_ranges`), the operand types of
+//! Facts come from constants, parameter types (`LirFn.param_ranges`), the operand ranges of
 //! checked arithmetic (`Site.operands`), the ops themselves, and the comparison a branch
 //! tests. A block the analysis finds unreachable is left as it is.
 
