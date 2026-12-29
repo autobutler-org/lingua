@@ -741,7 +741,7 @@ If `Order` later gains a field `total: Cents`, the fingerprint changes. The next
 | `L072` narrowed, `L080` and `L081` added | no | no | toolchain |
 
 - The toolchain rows are compatible with `lingua1` whenever they land.
-- The language rows are proposed for `lingua1`, on the condition that they land before the first release that calls itself `lingua1`. This is the basis on which `TypeExpr` and the other prelude names joined it.
+- The language rows go into `lingua1`, by decision of the maintainers, on the condition that they land before the first release that calls itself `lingua1`. This is the basis on which `TypeExpr` and the other prelude names joined it.
 - If that release comes first, all four language rows move to `lingua2` together. The reserved names are the only part that can break a program that works today.
 - A user resource can be built only from a `main` that may write `reads db`, so the Host ABI has no use without the second row.
 
@@ -828,7 +828,7 @@ Each decision above names what it rejected. These are the larger ones.
 
 Each step is one child issue and one PR, test first. Steps 1 to 6 do not depend on the Host ABI, and steps 7 to 9 need only steps 1 and 3.
 
-1. **Spec.** Apply both lists of amendments, with the fixtures above as normative inputs and outputs. Decide `lingua1` or `lingua2` by [Compatibility](#compatibility).
+1. **Spec.** Apply both lists of amendments, with the fixtures above as normative inputs and outputs. The changes go into `lingua1`; see [Compatibility](#compatibility).
 2. **Exit codes.** `main` returns an integer. Tests: `L075` for `Int`, `Text`, and `Int in 0 through 256`; a nominal `ExitCode`; `lingua run` and an e2e fixture that exit 0, 7, and 255; an exception that still exits 1.
 3. **Effect lines on `main`.** Parser, AST, `.ast` form, formatter round trip, and the call rule. Tests: `L001` on another function, `L025` for a redundant line and for `pure` beside another, and a `main` that calls helpers of two effects.
 4. **`stdio` in the checker and the interpreter.** Prelude names, scope, `HostCall`, the example model with output comparison, and `lingua run`. Tests: `sum.lf`, a blank line against the end of input, a last line with no newline, input that is not UTF-8, and `L060` in a `const`.

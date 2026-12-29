@@ -33,8 +33,8 @@ This is `L023` today. Under this design `total` has range `2 through 20`, `total
 - Every integer expression has a type, as today, and an exact **range** inside that type. The range decides what is accepted. It never changes a type.
 - Because types do not change, no program that checks today is rejected by the range rules themselves.
 - An operation that cannot succeed for any value in its operand ranges is `L040` or `L076` at compile time.
-- An `if` or a `for` with statements that can never run is `L080`.
-- A `set` that gives a `while` variable the value it already holds is `L081`. There is no new loop form: a bounded `for` or a payload-carrying variant replaces the dummy sum, and both are legal `lingua1` today.
+- An `if` or a `for` with statements that can never run is `L082`.
+- A `set` that gives a `while` variable the value it already holds is `L083`. There is no new loop form: a bounded `for` or a payload-carrying variant replaces the dummy sum, and both are legal `lingua1` today.
 - The prelude gains `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, `bytes`, `slice`, `reverse`, `append`, `put`, and `repeat`. `set xs = append(xs, e)` is amortized O(1).
 
 ---
@@ -68,14 +68,14 @@ The [Rollout Plan](lingua1.md#rollout-plan) calls a change breaking, and require
 |---|---|---|
 | [Exact ranges](#exact-ranges) in adoption and elimination | `lingua2` | Accepts programs that are `L023` today |
 | Compile-time `L040`, and `L076` for a divisor range of `{0}` | `lingua2` | Rejects a program whose faulting line no example reaches |
-| `L080` | `lingua2` | Rejects accepted programs |
-| `L081` | `lingua2` | Rejects accepted programs. lingua1.md says `next = next` typechecks |
+| `L082` | `lingua2` | Rejects accepted programs |
+| `L083` | `lingua2` | Rejects accepted programs. lingua1.md says `next = next` typechecks |
 | New prelude names | `lingua2` | A program that declares `min` becomes `L017`, and one that binds `bytes` becomes `L013` |
 | [Loop idioms](#loop-idioms) | `lingua1` | Already legal. A documentation and `euler/` change |
 | Dropping an overflow check that ranges prove unnecessary | `lingua1` | No observable change |
 | Ranges in the `.tir` dump | `lingua1` | A dump, not the language |
 
-`lingua1` has not shipped a release, and its Rollout Plan uses that to put later prelude names into the initial prelude. Maintainers may do the same here. Until they decide, `lingua2` is the target. See [Open Questions](#open-questions).
+`lingua1` has not shipped a release, and its Rollout Plan uses that to put later prelude names into the initial prelude. The maintainers decided to do the same here: every change in this table goes into `lingua1`, before its first release. The Class column records what each change would be after that release.
 
 ---
 
@@ -98,9 +98,9 @@ So the type an expression synthesizes stays exactly what lingua1 says, and a ran
 
 **Guaranteed faults reuse `L040` and `L076`.** `L076` already covers both a literal `0` divisor at compile time and a fault at run time, so `L040` follows it: one code per condition, two times of detection. The compile-time form uses the ordinary diagnostic shape, not the `fault` header. Rejected: a new code for "always overflows". `--explain L040` would then describe half of the condition. Touches: [Implementation integer and overflow](lingua1.md#implementation-integer-and-overflow), [Diagnostics](lingua1.md#diagnostics).
 
-**A dead branch is `L080`, and only when statements are dead.** An always-true `if` with no `else` and nothing dead after it is redundant, not dead, and is legal. A condition made only of constants is configuration, such as `if debug_level > 1`, and is exempt. Rejected: folding this into `L018`. `L018` depends on control flow alone, and its fix is to delete the statement; the usual fix for `L080` is to correct the condition or the bound.
+**A dead branch is `L082`, and only when statements are dead.** An always-true `if` with no `else` and nothing dead after it is redundant, not dead, and is legal. A condition made only of constants is configuration, such as `if debug_level > 1`, and is exempt. Rejected: folding this into `L018`. `L018` depends on control flow alone, and its fix is to delete the statement; the usual fix for `L082` is to correct the condition or the bound.
 
-**Diagnose the vacuous `set`; add no loop form.** The dummy sum exists because a loop with no exit condition is not in the language, and `L030` was meant to stop a loop that forgets to advance. A `set state = Again` inside `while state is Again` advances nothing. `L081` rejects it. Two idioms already cover the loops that wrote it, so neither `loop ... end` nor `while cond` is added: either one would be an open loop with no rail, which is what `while name is Variant` was chosen over. Rejected: `L081` alone in `lingua1` as a warning. Lingua has no warnings. Touches: [`while` definite assignment](lingua1.md#if-bindings-loops).
+**Diagnose the vacuous `set`; add no loop form.** The dummy sum exists because a loop with no exit condition is not in the language, and `L030` was meant to stop a loop that forgets to advance. A `set state = Again` inside `while state is Again` advances nothing. `L083` rejects it. Two idioms already cover the loops that wrote it, so neither `loop ... end` nor `while cond` is added: either one would be an open loop with no rail, which is what `while name is Variant` was chosen over. Rejected: `L083` alone in `lingua1` as a warning. Lingua has no warnings. Touches: [`while` definite assignment](lingua1.md#if-bindings-loops).
 
 **Lists stay values; the compiler reuses the buffer.** `append` and `put` are pure functions on lists. When a `var` updates itself, `set xs = append(xs, e)`, and no other name can see its buffer, the update happens in place. The rule is local to one function and one hidden word, so there is no ownership in the type system. Rejected: `set xs[i] = e`, a new statement whose meaning is the same `put` with an implicit fault. Rejected: a mutable `Buffer<T>`, which needs a uniqueness rule to stay pure. Rejected: reference counts, which put a header on every block for this one case. Touches: [Lists, indexing, `length`, `join`](lingua1.md#lists-indexing-length-join), [Memory](build.md#memory).
 
@@ -177,7 +177,7 @@ For `for i in low until high`, `i` has the type lingua1 gives it. Its range star
 R(i) = lower(R(low)) through upper(R(high)) - 1
 ```
 
-The body runs only while `low <= i < high`, so both ends hold. If `upper(R(high)) <= lower(R(low))`, the interval is empty, the body never runs, and [`L080`](#dead-branches) applies. Where `L080` is exempt, the range is `range(T)`. With `n: Int in 1 through 50`, `for i in 0 until n` gives `i` the type `Int at least 0` and the range `0 through 49`.
+The body runs only while `low <= i < high`, so both ends hold. If `upper(R(high)) <= lower(R(low))`, the interval is empty, the body never runs, and [`L082`](#dead-branches) applies. Where `L082` is exempt, the range is `range(T)`. With `n: Int in 1 through 50`, `for i in 0 until n` gives `i` the type `Int at least 0` and the range `0 through 49`.
 
 #### `min`, `max`, and `abs`
 
@@ -257,7 +257,7 @@ A comparison is **decided** when the operand ranges give it one answer:
 | `a > b`, `a >= b` | as `b < a`, `b <= a` | as `b < a`, `b <= a` |
 | `a != b` | `a == b` is always false | `a == b` is always true |
 
-**`L080`** is reported, at the condition, when a decided `if` leaves written statements that cannot run:
+**`L082`** is reported, at the condition, when a decided `if` leaves written statements that cannot run:
 
 - the condition is always false (the `then` block is dead);
 - the condition is always true and there is an `else`;
@@ -290,7 +290,7 @@ end fn discount
 ```
 
 ```text
-L080: `percent > 100` is always false, so this block never runs
+L082: `percent > 100` is always false, so this block never runs
   --> discount.lf:8:6
    |
  8 |   if percent > 100
@@ -303,7 +303,7 @@ Without the dead block the function checks: `100 - percent` is `0 through 99`. T
 
 ### The `while` rail
 
-`L030` is unchanged. **`L081`** is new: a `set` that gives the variable of an enclosing `while` the value it already holds. It is reported at the `set`. In the body of `while name is Variant(...)`, the statement is vacuous when `name` is not yet assigned on any path from the top of the body to it, and it is one of:
+`L030` is unchanged. **`L083`** is new: a `set` that gives the variable of an enclosing `while` the value it already holds. It is reported at the `set`. In the body of `while name is Variant(...)`, the statement is vacuous when `name` is not yet assigned on any path from the top of the body to it, and it is one of:
 
 | Loop | Vacuous `set` |
 |---|---|
@@ -313,10 +313,10 @@ Without the dead block the function checks: `100 - percent` is `0 through 99`. T
 
 In each case `name` provably holds that value already. The check is the definite-assignment walk of `L030` with one more question per `set`. "Not yet assigned on any path" is stricter than `L030`'s "not assigned on some path", so the walk keeps both marks. A `set` after an earlier `set` is not diagnosed, because the variable may have changed.
 
-`set state = Done` in one branch and `set state = step(state)` in another stay legal. `L081` is still not a termination proof: `set next = More(first)` can repeat forever, and fuel stops it.
+`set state = Done` in one branch and `set state = step(state)` in another stay legal. `L083` is still not a termination proof: `set next = More(first)` can repeat forever, and fuel stops it.
 
 ```text
-L081: `set state = Again` changes nothing: `state` is already `Again` here
+L083: `set state = Again` changes nothing: `state` is already `Again` here
   --> helpers.lf:78:7
    |
 78 |       set state = Again
@@ -325,7 +325,7 @@ L081: `set state = Again` changes nothing: `state` is already `Again` here
    = help: carry the loop's progress in the variant, or use `for ... until` with an early `return`
 ```
 
-`L080` and `L081` have `help:`.
+`L082` and `L083` have `help:`.
 
 ### Loop idioms
 
@@ -507,8 +507,8 @@ Two new codes, the next free ones after `L079`:
 
 | Code | Meaning |
 |---|---|
-| `L080` | Statements that never run, because integer ranges decide an `if` condition or empty a `for` range. `help:` gives the range that decided it |
-| `L081` | `set` in a `while` body gives the scrutinee the value it already holds. `help:` names the two loop idioms |
+| `L082` | Statements that never run, because integer ranges decide an `if` condition or empty a `for` range. `help:` gives the range that decided it |
+| `L083` | `set` in a `while` body gives the scrutinee the value it already holds. `help:` names the two loop idioms |
 
 Three rows widen. `L040`: "Compile-time if every value in the operand ranges overflows, otherwise a fault". `L076`: "Compile-time if the divisor's range is `{0}`". `L046`: "`split` on an empty separator, or `replace` of an empty `old`".
 
@@ -614,12 +614,12 @@ None is applied by this document. Each lands with its step in the [Implementatio
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
-3. **`if`, bindings, loops.** An unannotated `let` keeps its range. Add the `for` binder range. Replace the sentence that says `next = next` typechecks with `L081`.
+3. **`if`, bindings, loops.** An unannotated `let` keeps its range. Add the `for` binder range. Replace the sentence that says `next = next` typechecks with `L083`.
 4. **Lists, indexing, `length`, `join`.** State that the literal-index rule reads types, so "there is no constant propagation through `let`" stays true for it. Add `slice`, `reverse`, `append`, `put`, `repeat`, and the self-update cost guarantee.
 5. **`max`.** Add `min` and `abs` beside it.
 6. **Implementation integer and overflow.** Add compile-time `L040`, and `L076` for the divisor range `{0}`.
 7. **Prelude.** Add the thirteen rows above.
-8. **Diagnostics.** Add `L080` and `L081`, with `help:`, to the catalog and to the `help:` lists in Goals, Key Decisions, and Diagnostics. Widen `L040`, `L046`, and `L076`.
+8. **Diagnostics.** Add `L082` and `L083`, with `help:`, to the catalog and to the `help:` lists in Goals, Key Decisions, and Diagnostics. Widen `L040`, `L046`, and `L076`.
 9. **Risks.** The `while`-assignment row: a `set` must change the value, and fuel is still the backstop.
 10. **Rollout Plan.** Say which version these belong to.
 
@@ -629,11 +629,9 @@ None is applied by this document. Each lands with its step in the [Implementatio
 
 ## Open Questions
 
-**`lingua1` or `lingua2`.** By the letter of the Rollout Plan every language change here is `lingua2`. No `lingua1` release exists, and [types-as-values.md](types-as-values.md) changed the prelude and the checker under the same circumstances. Folding these changes into `lingua1` before its first release avoids a version switch in the checker. This document recommends that. Waiting past the first release makes the table in [Compatibility](#compatibility) binding.
-
 **Flow-sensitive narrowing.** If real programs show repeated `int_at_least` calls on values an `if` already tested, the rule that fits is: inside a branch, a comparison refines `R(x)` when `x` is an immutable name; the type of `x` does not change; and a refinement holds after the `if` when the other branch diverges. It needs no invalidation, because a `var` is never refined.
 
-**The `const` exemption in `L080`.** It treats every all-constant condition as configuration, so `if page_cap > 200` with a wrong constant is silent. The stricter rule would reject a program each time a constant is changed.
+**The `const` exemption in `L082`.** It treats every all-constant condition as configuration, so `if page_cap > 200` with a wrong constant is silent. The stricter rule would reject a program each time a constant is changed.
 
 **Text building.** `chars` and `slice` take text apart. Joining a `List<Text>` still means repeated interpolation, which is O(N²). A `concat(parts: List<Text>) -> Text` over the existing `rt.text_concat` is the likely answer and is left out because no `euler/` program needs it.
 
@@ -641,14 +639,14 @@ None is applied by this document. Each lands with its step in the [Implementatio
 
 ## Implementation Plan
 
-Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and can start now. The rest wait for the version decision above.
+Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and can start now. The rest are `lingua1` too, by the decision in [Compatibility](#compatibility).
 
 1. **Loop idioms in `euler/`.** Rewrite the `Loop` loops with the two [idioms](#loop-idioms) and delete `type Loop`. The existing examples and `tests/euler.rs` are the tests.
 2. **Range arithmetic, no language change.** The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering.
 3. **Ranges decide acceptance.** Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
 4. **Guaranteed faults.** Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
-5. **`L080`.** A test per row of the decided-condition table, per reported case, and per exemption.
-6. **`L081`.** After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
+5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.
+6. **`L083`.** After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.
 8. **List functions.** `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.
 9. **In-place updates.** The capacity word in lowering and in the interpreter. Tests alias the list before an update through each kind of read in the [table](#in-place-list-updates), and a test bounds the heap that N appends use. Then `problem008` and `problem010` move to the versions above.
