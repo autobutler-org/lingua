@@ -1,5 +1,3 @@
-import Loop from "helpers"
-
 fn reverse_digits(n: Int) -> Int
   pure
   example "one digit"
@@ -14,18 +12,20 @@ fn reverse_digits(n: Int) -> Int
     n: 9009
     -> 9009
   end
+  example "as many digits as an integer can have"
+    n: 1000000000000000002
+    -> 2000000000000000001
+  end
 
   var rest: Int = n
   var reversed: Int = 0
-  var state: Loop = Again
-  while state is Again
+  // The largest `Int` has 19 digits
+  for index in 0 until 19
     if rest == 0
-      set state = Done
-    else
-      set reversed = reversed * 10 + rest % 10
-      set rest = rest / 10
-      set state = Again
+      return reversed
     end
+    set reversed = reversed * 10 + rest % 10
+    set rest = rest / 10
   end
   return reversed
 end fn reverse_digits
@@ -60,13 +60,15 @@ fn best_palindrome_with(factor: Int, low: Int, best: Int) -> Int
     best: 9009
     -> 9009
   end
+  example "no palindrome down to the lowest partner"
+    factor: 13
+    low: 12
+    best: 0
+    -> 0
+  end
 
-  var partner: Int = factor
-  var state: Loop = Again
-  while state is Again
-    if partner < low
-      return best
-    end
+  for offset in 0 until factor - low + 1
+    let partner = factor - offset
     let product = factor * partner
     if product <= best
       return best
@@ -74,8 +76,6 @@ fn best_palindrome_with(factor: Int, low: Int, best: Int) -> Int
     if is_palindrome(product)
       return product
     end
-    set partner = partner - 1
-    set state = Again
   end
   return best
 end fn best_palindrome_with

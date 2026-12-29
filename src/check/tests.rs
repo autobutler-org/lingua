@@ -410,6 +410,138 @@ fn l024_literals_and_static_bounds() {
     rejects(&main("  let x = [1, 2][2]"), "L024");
 }
 
+// Two resources, a helper of each effect, and `main` with the effect lines `effects` and the
+// body `body` (both indented by the caller)
+fn two_resources(effects: &str, body: &str) -> String {
+    format!(
+        "resource db
+  fn count(table: Text) -> Int
+    reads
+end resource db
+
+resource outbox
+  fn send(body: Text) -> Nothing
+    writes
+end resource outbox
+
+fn orders() -> Int
+  reads db
+  example \"e\"
+    db: [1]
+    -> 1
+  end
+
+  return db.count(\"orders\")
+end fn orders
+
+fn notify(n: Int) -> Nothing
+  writes outbox
+  example \"e\"
+    outbox: [nothing]
+    n: 1
+    -> nothing
+  end
+
+  outbox.send(\"{{n}}\")
+  return nothing
+end fn notify
+
+fn main() -> Nothing
+{effects}
+{body}
+  return nothing
+end fn main
+"
+    )
+}
+
+#[test]
+fn main_calls_helpers_of_each_of_its_effects() {
+    let body = "\n  notify(orders())\n  log(\"{clock.now()}\")";
+    accepts(&two_resources(
+        "  reads db\n  writes outbox\n  reads clock",
+        body,
+    ));
+    // `writes R` still allows `reads R`
+    accepts(&two_resources(
+        "  writes db\n  writes outbox",
+        "\n  notify(orders())",
+    ));
+    let missing = two_resources("  reads db\n  reads clock", body);
+    let root = package(&[("m.lf", &missing)]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L025"]);
+    assert_eq!(
+        d[0].summary,
+        "a `reads db` and `reads clock` function cannot call `notify`, which is `writes outbox`"
+    );
+}
+
+#[test]
+fn an_example_of_main_binds_each_resource() {
+    let effects = |clock: &str| {
+        format!(
+            "  reads db\n  writes outbox\n  reads clock\n  example \"e\"\n    outbox: [nothing]\n{clock}    db: [2]\n    -> nothing\n  end\n"
+        )
+    };
+    let body = "  notify(orders() + clock.now())";
+    accepts(&two_resources(&effects("    clock: [7]\n"), body));
+    rejects(&two_resources(&effects(""), body), "L044");
+    // Each effect pops its own script: the spare `db` and `outbox` elements are no help
+    rejects(&two_resources(&effects("    clock: []\n"), body), "L041");
+}
+
+#[test]
+fn l025_redundant_effect_lines_of_main() {
+    for (effects, line, summary, help) in [
+        (
+            "  reads db\n  writes db",
+            34,
+            "`reads db` is redundant: `writes db` already covers it",
+            "delete the line `reads db`",
+        ),
+        (
+            "  writes outbox\n  pure",
+            35,
+            "`pure` is redundant: `writes outbox` already covers it",
+            "delete the line `pure`",
+        ),
+        (
+            "  reads clock\n  reads clock",
+            35,
+            "`reads clock` is redundant: `reads clock` already covers it",
+            "delete the line `reads clock`",
+        ),
+    ] {
+        let root = package(&[("m.lf", &two_resources(effects, ""))]);
+        let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+        assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["L025"]);
+        assert_eq!(d[0].summary, summary);
+        assert_eq!(d[0].help.as_deref(), Some(help));
+        assert_eq!(d[0].span.unwrap().start.line, line);
+    }
+    // The compile program's `main` is `writes build` and nothing else
+    let program = compile("fn main() -> Nothing\n  writes build\n  reads clock");
+    assert_eq!(
+        codes_of(&[("build.lf", &program), ("main.lf", &main(""))]),
+        ["L025"]
+    );
+}
+
+#[test]
+fn the_entry_may_have_any_function_effects() {
+    let both = "  reads db\n  writes outbox";
+    let calls = two_resources(both, "\n  notify(orders())");
+    // One `L072` per operation called, and no `L025` for the lines
+    assert_eq!(build_codes(&[("m.lf", &calls)]), ["L072", "L072"]);
+    let clocks = "fn main() -> Nothing\n  reads clock\n  writes db\n\n  log(\"{clock.now()}\")\n  return nothing\nend fn main\n";
+    let db = "resource db\n  fn put(n: Int) -> Nothing\n    writes\nend resource db\n\n";
+    assert_eq!(
+        build_codes(&[("m.lf", &format!("{db}{clocks}"))]),
+        Vec::<&str>::new()
+    );
+}
+
 #[test]
 fn l025_effects() {
     let reads = "fn now() -> Int\n  reads clock\n  example \"e\"\n    clock: [1]\n    -> 1\n  end\n\n  return clock.now()\nend fn now\n\n";

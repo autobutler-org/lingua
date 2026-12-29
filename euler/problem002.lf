@@ -1,5 +1,3 @@
-import Loop from "helpers"
-
 fn problem002(limit: Int) -> Int
   pure
   example "the first ten terms"
@@ -10,23 +8,25 @@ fn problem002(limit: Int) -> Int
     limit: 1
     -> 0
   end
+  example "the limit itself is included"
+    limit: 2
+    -> 2
+  end
 
   var total: Int = 0
   var current: Int = 1
   var next: Int = 2
-  var state: Loop = Again
-  while state is Again
+  // The terms start at 1 and increase, so at most `limit` of them are in range
+  for index in 0 until limit
     if current > limit
-      set state = Done
-    else
-      if current % 2 == 0
-        set total += current
-      end
-      let sum = current + next
-      set current = next
-      set next = sum
-      set state = Again
+      return total
     end
+    if current % 2 == 0
+      set total += current
+    end
+    let sum = current + next
+    set current = next
+    set next = sum
   end
   return total
 end fn problem002

@@ -317,7 +317,7 @@ impl Checker<'_> {
         let sig = self.sigs.get(&id)?.clone();
         let matched = self.match_args(cx, *span, &name, &sig.params, args)?;
         let mut root = cx.comptime();
-        if !self.effect_check(&root, callee.span(), &name, &sig.effect, sig.module) {
+        if !self.effect_check(&root, callee.span(), &name, &sig.effects, sig.module) {
             return None;
         }
         let args: Vec<Option<TirExpr>> = matched

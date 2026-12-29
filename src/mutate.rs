@@ -59,10 +59,9 @@ fn comptime(symbols: &[Symbol], f: &TirFn) -> bool {
         || f.params
             .iter()
             .any(|p| types::comptime_only(&symbols[*p as usize].ty))
-        || matches!(
-            f.effect,
-            Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog
-        )
+        || f.effects
+            .iter()
+            .any(|e| matches!(e, Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog))
 }
 
 fn function(
@@ -98,7 +97,7 @@ fn function(
         let mutant = TirFn {
             id: f.id,
             span: f.span,
-            effect: f.effect.clone(),
+            effects: f.effects.clone(),
             params: f.params.clone(),
             ret: f.ret.clone(),
             body: TirBody::Stmts(mutant),

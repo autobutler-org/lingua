@@ -1,6 +1,6 @@
-import is_prime, Loop from "helpers"
+import is_prime from "helpers"
 
-fn problem007(target: Int) -> Int
+fn problem007(target: Int at least 1) -> Int
   pure
   example "first prime"
     target: 1
@@ -12,17 +12,14 @@ fn problem007(target: Int) -> Int
   end
 
   var count: Int = 0
-  var candidate: Int = 1
-  var state: Loop = Again
-  while state is Again
-    set candidate += 1
+  // The nth prime is at most n squared plus one
+  for candidate in 2 until target * target + 2
     if is_prime(candidate)
       set count += 1
       if count == target
         return candidate
       end
     end
-    set state = Again
   end
-  return candidate
+  fail "the nth prime is at most n squared plus one"
 end fn problem007

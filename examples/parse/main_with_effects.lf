@@ -1,0 +1,24 @@
+resource db
+  fn count(table: Text) -> Int
+    reads
+end resource db
+
+resource outbox
+  fn send(body: Text) -> Nothing
+    writes
+end resource outbox
+
+fn main() -> Nothing
+  reads clock // when
+  reads db
+  writes outbox
+  example "one of each"
+    clock: [1]
+    db: [2]
+    outbox: [nothing]
+    -> nothing
+  end
+
+  outbox.send("{clock.now()} {db.count("orders")}")
+  return nothing
+end fn main
