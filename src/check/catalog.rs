@@ -198,6 +198,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L079",
         "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
     ),
+    (
+        "L083",
+        "`set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. Help names the two loop idioms",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
@@ -218,6 +222,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Non-exhaustive match")
         );
+        assert!(super::explain("L083").unwrap().starts_with("`set`"));
         assert_eq!(super::explain("L019"), None);
         assert_eq!(super::explain("L999"), None);
     }

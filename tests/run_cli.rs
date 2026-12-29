@@ -31,15 +31,15 @@ fn manifest() -> &'static Path {
 }
 
 const SPIN: &str = "type Loop
-  Go
+  Go(Int)
 end type Loop
 
 fn main() -> Nothing
   pure
 
-  var state: Loop = Go
-  while state is Go
-    set state = Go
+  var state: Loop = Go(1)
+  while state is Go(_)
+    set state = Go(1)
   end
   return nothing
 end fn main

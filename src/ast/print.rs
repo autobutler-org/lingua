@@ -140,7 +140,15 @@ fn string(text: &str) -> String {
     out + "\""
 }
 
-fn pattern(p: &Pattern) -> String {
+/// An expression as source.
+#[must_use]
+pub fn expr(e: &Expr) -> String {
+    PLAIN.expr(e, 0)
+}
+
+/// A pattern as source.
+#[must_use]
+pub fn pattern(p: &Pattern) -> String {
     match p {
         Pattern::Wild(_) => "_".into(),
         Pattern::LitInt(_, n) => n.to_string(),

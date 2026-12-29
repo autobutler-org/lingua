@@ -291,8 +291,8 @@ fn spin(n: Int) -> Int
   end
 
   var next: Step = More(n)
-  while next is More(k)
-    set next = More(k)
+  while next is More(_)
+    set next = More(n)
   end
   return n
 end fn spin
@@ -629,15 +629,15 @@ fn the_interpreter_matches_the_e2e_fixtures() {
 #[test]
 fn main_fuel_names_the_budget_it_was_given() {
     let source = "type Loop
-  Go
+  Go(Int)
 end type Loop
 
 fn main() -> Nothing
   pure
 
-  var state: Loop = Go
-  while state is Go
-    set state = Go
+  var state: Loop = Go(1)
+  while state is Go(_)
+    set state = Go(1)
   end
   return nothing
 end fn main
@@ -978,8 +978,8 @@ fn spin(n: Int) -> Int
   if n == 0
     set next = Done
   end
-  while next is More(k)
-    set next = More(k)
+  while next is More(_)
+    set next = More(n)
   end
   return n
 end fn spin
@@ -1128,15 +1128,15 @@ end fn main
 #[test]
 fn run_fuel_names_its_flag() {
     let source = "type Loop
-  Go
+  Go(Int)
 end type Loop
 
 fn main() -> Nothing
   pure
 
-  var state: Loop = Go
-  while state is Go
-    set state = Go
+  var state: Loop = Go(1)
+  while state is Go(_)
+    set state = Go(1)
   end
   return nothing
 end fn main
