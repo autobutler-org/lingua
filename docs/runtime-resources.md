@@ -251,7 +251,7 @@ The model cannot produce `AccessDenied`, `NotUtf8`, or `IoFailed`. A function th
 
 ### `lingua run` and the playground
 
-`run` performs `stdio` and `fs` on the host with the Rust standard library, under the rules above. It rejects a user resource with `L072`, always. Loading a library needs `unsafe`, which the crate forbids. The help is `lingua run cannot load a host adapter; use lingua build --adapter`.
+`run` performs `stdio` and `fs` on the host with the Rust standard library, under the rules above. The interpreter's heap is 64 MiB, so there `fault L047` comes at that size, for input as for any other value. It rejects a user resource with `L072`, always. Loading a library needs `unsafe`, which the crate forbids. The help is `lingua run cannot load a host adapter; use lingua build --adapter`.
 
 The playground has no host. Its stdin is empty, `write_stdout` appends to the output it shows, and both `fs` operations return `Err(AccessDenied(path))`.
 

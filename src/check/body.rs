@@ -12,8 +12,8 @@ use crate::ast::{
 };
 use crate::lex::Location;
 use crate::tir::{
-    CmpOp, ExampleKind, Range, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExample,
-    TirExpect, TirExpr, TirFn, TirKind, TirPat, TirStmt, Type, TypeKind, prelude,
+    CmpOp, ExampleKind, HostOp, Range, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody,
+    TirExample, TirExpect, TirExpr, TirFn, TirKind, TirPat, TirStmt, Type, TypeKind, prelude,
 };
 
 /// The enclosing function, and the local scopes from outermost to innermost.
@@ -157,12 +157,18 @@ fn effects_text(effects: &[Effect]) -> String {
     all.join("` and `")
 }
 
-// The effect lattice: pure < reads R < writes R; pure < reads clock. Resources are per module.
+/// The prelude resource, which is one resource in every module.
+pub(super) const STDIO: &str = "stdio";
+
+// The effect lattice: pure < reads R < writes R; pure < reads clock. A user's resources are per
+// module.
 pub(super) fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module: usize) -> bool {
     match (to, from) {
         (Effect::Pure, _) | (Effect::ReadsClock, Effect::ReadsClock) => true,
         (Effect::Reads(r), Effect::Reads(c) | Effect::Writes(c))
-        | (Effect::Writes(r), Effect::Writes(c)) => r == c && from_module == to_module,
+        | (Effect::Writes(r), Effect::Writes(c)) => {
+            r == c && (from_module == to_module || r == STDIO)
+        }
         _ => false,
     }
 }
@@ -531,11 +537,16 @@ impl Checker<'_> {
         })
     }
 
-    // The script is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
+    // `stdio`'s script is a model of the host: `Text`, or a `StdioScript` when it may write. Any
+    // other is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
     // wrapped in `Ok`
     fn script(&mut self, cx: &mut FnCx, effect: &Effect, value: &Expr) -> Option<TirExpr> {
         let ret = match effect {
             Effect::ReadsClock => Type::Int,
+            Effect::Reads(r) if r == STDIO => return self.check(cx, value, &Type::Text),
+            Effect::Writes(r) if r == STDIO => {
+                return self.check(cx, value, &Type::Nominal(prelude::STDIO_SCRIPT));
+            }
             _ => self
                 .resource_ops
                 .values()
@@ -2132,6 +2143,9 @@ impl Checker<'_> {
             && let Expr::Name(rspan, r) = base.as_ref()
             && let Some(Binding::Resource(rid)) = self.resolve_name(cx, r)
         {
+            if rid == prelude::STDIO {
+                return self.stdio_call(cx, span, *rspan, op, args);
+            }
             if let Some(&id) = self.resource_ops.get(&rid) {
                 let at = last_word(callee.span(), op);
                 self.note(m, at, &self.sym_ty(id), Some(Refers::Symbol(id)));
@@ -2288,6 +2302,49 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    fn stdio_call(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        rspan: Span,
+        op: &str,
+        args: &[Arg],
+    ) -> Option<TirExpr> {
+        let reads = Effect::Reads(STDIO.to_owned());
+        let text = ("text".to_owned(), Type::Text);
+        let (host, effect, params, ok) = match op {
+            "read_line" => {
+                let line = Type::Nominal(prelude::STDIN_LINE);
+                (HostOp::StdioReadLine, reads, vec![], line)
+            }
+            "read_all" => (HostOp::StdioReadAll, reads, vec![], Type::Text),
+            "write_stdout" => {
+                let writes = Effect::Writes(STDIO.to_owned());
+                (HostOp::StdioWriteStdout, writes, vec![text], Type::Nothing)
+            }
+            _ => {
+                let summary = format!("resource `stdio` has no operation `{op}`");
+                let help = alternatives(&["read_line", "read_all", "write_stdout"]);
+                self.report_help(cx.m, "L011", span, summary, help);
+                return None;
+            }
+        };
+        let what = format!("stdio.{op}");
+        // `L060` even where no effect line could allow it, such as a file-level `const`
+        if cx.comptime && !cx.example {
+            let summary = format!(
+                "`{what}` acts on the running program's stdin or stdout; a comptime context cannot call it"
+            );
+            self.report(cx.m, "L060", rspan, summary);
+            return None;
+        }
+        let matched = self.match_args(cx, span, &what, &params, args);
+        let effect_ok = self.effect_check(cx, rspan, &what, &[effect], cx.m);
+        let args = self.checked_args(cx, &matched?, &params)?;
+        let ty = Type::Result(Box::new(ok), Box::new(Type::Nominal(prelude::IO_ERROR)));
+        effect_ok.then(|| tx(ty, span, TirKind::HostCall(host, args)))
     }
 
     #[allow(clippy::too_many_arguments)]
