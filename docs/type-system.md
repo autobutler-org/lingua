@@ -42,7 +42,7 @@ The data types are algebraic:
 
 `match` takes them apart. A match on a closed sum (a sum declared in the program, `Result`, or `BoundsError`) must cover every variant, and nested payload patterns may split one variant across arms; exhaustiveness is checked through the nested closed sums. `_` on a closed type is `L032`. Open scrutinees (`Text`, `Int`, integer bounds, lists) need `_`.
 
-User code is **monomorphic**. `List` and `Result` are the only generic type constructors, and users cannot declare `type Pair<T>`. The prelude functions `join` and `length` are polymorphic: a call reads `T` from its arguments, the same way any built-in reads its types from its arguments, with no general solver.
+User code is **monomorphic**. `List` and `Result` are the only generic type constructors, and users cannot declare `type Pair<T>`. The prelude functions `join`, `length`, `slice`, `reverse`, `append`, `put`, and `repeat` are polymorphic: a call reads `T` from its arguments, the same way any built-in reads its types from its arguments, with no general solver.
 
 ## Nominal
 

@@ -1,0 +1,145 @@
+fn reverse.show params=1 vregs=24 stack=site.0
+b0:
+  v1 = load v0, 0
+  v2 = call rt.int_to_text(v1)
+  v3 = const 16
+  v4 = call rt.alloc(v3)
+  v5 = const 1
+  store v4, 0, v5
+  store v4, 8, v2
+  v6 = call rt.text_concat(v4)
+  v7 = move v6
+  v8 = move v0
+  v9 = load v8, 0
+  v10 = const 0
+  v11 = move v10
+  jump b1
+b1:
+  v12 = lt v11, v9
+  branch v12, b2, b3
+b2:
+  v13 = const 3
+  v14 = shl v11, v13
+  v15 = add v8, v14
+  v16 = load v15, 8
+  v17 = addr str.0
+  v18 = addr str.1
+  v19 = const 40
+  v20 = call rt.alloc(v19)
+  v21 = const 4
+  store v20, 0, v21
+  store v20, 8, v7
+  store v20, 16, v17
+  store v20, 24, v16
+  store v20, 32, v18
+  v22 = call rt.text_concat(v20)
+  v7 = move v22
+  v23 = const 1
+  v11 = add v11, v23
+  jump b1
+b3:
+  ret v7
+
+fn reverse.main params=0 vregs=70 stack=site.1
+b0:
+  v0 = const 1
+  v1 = call rt.int_to_text(v0)
+  v2 = const 16
+  v3 = call rt.alloc(v2)
+  v4 = const 1
+  store v3, 0, v4
+  store v3, 8, v1
+  v5 = call rt.text_concat(v3)
+  v6 = addr str.2
+  v7 = const 3
+  v8 = call rt.int_to_text(v7)
+  v9 = const 16
+  v10 = call rt.alloc(v9)
+  v11 = const 1
+  store v10, 0, v11
+  store v10, 8, v8
+  v12 = call rt.text_concat(v10)
+  v13 = const 32
+  v14 = call rt.alloc(v13)
+  v15 = const 3
+  store v14, 0, v15
+  store v14, 8, v5
+  store v14, 16, v6
+  store v14, 24, v12
+  v16 = move v14
+  v17 = call rt.reverse(v16)
+  v18 = call reverse.show(v17)
+  v19 = call rt.log(v18)
+  v20 = call rt.reverse(v16)
+  v21 = call rt.reverse(v20)
+  v22 = call reverse.show(v21)
+  v23 = call rt.log(v22)
+  v24 = call reverse.show(v16)
+  v25 = call rt.log(v24)
+  v26 = const 4
+  v27 = call rt.int_to_text(v26)
+  v28 = const 16
+  v29 = call rt.alloc(v28)
+  v30 = const 1
+  store v29, 0, v30
+  store v29, 8, v27
+  v31 = call rt.text_concat(v29)
+  v32 = const 16
+  v33 = call rt.alloc(v32)
+  v34 = const 1
+  store v33, 0, v34
+  store v33, 8, v31
+  v35 = call rt.reverse(v33)
+  v36 = call reverse.show(v35)
+  v37 = call rt.log(v36)
+  v38 = const 8
+  v39 = call rt.alloc(v38)
+  v40 = const 0
+  store v39, 0, v40
+  v41 = move v39
+  v42 = call rt.reverse(v41)
+  v43 = call reverse.show(v42)
+  v44 = call rt.log(v43)
+  v45 = const 1
+  v46 = const 2
+  v47 = const 3
+  v48 = const 4
+  v49 = const 40
+  v50 = call rt.alloc(v49)
+  v51 = const 4
+  store v50, 0, v51
+  store v50, 8, v45
+  store v50, 16, v46
+  store v50, 24, v47
+  store v50, 32, v48
+  v52 = call rt.reverse(v50)
+  v53 = move v52
+  v54 = load v53, 0
+  v55 = const 0
+  v56 = move v55
+  jump b1
+b1:
+  v57 = lt v56, v54
+  branch v57, b2, b3
+b2:
+  v58 = const 3
+  v59 = shl v56, v58
+  v60 = add v53, v59
+  v61 = load v60, 8
+  v62 = call rt.int_to_text(v61)
+  v63 = const 16
+  v64 = call rt.alloc(v63)
+  v65 = const 1
+  store v64, 0, v65
+  store v64, 8, v62
+  v66 = call rt.text_concat(v64)
+  v67 = call rt.log(v66)
+  v68 = const 1
+  v56 = add v56, v68
+  jump b1
+b3:
+  v69 = const 0
+  ret v69
+
+site.0 fault L077 reverse.lf:1:1
+site.1 fault L077 reverse.lf:15:1

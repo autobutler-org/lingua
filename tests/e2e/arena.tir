@@ -4,30 +4,30 @@
     (types (type "Cents" (newtype int (range 0 1000000))) (type "Pair" product))
     (functions
       (fn "digits"
-        (params (param "n#76" int))
+        (params (param "n#81" int))
         int
         pure
         (examples
           (example "three" function
-            (inputs (input "n#76" (int 123 : int)))
+            (inputs (input "n#81" (int 123 : int)))
             (value (int 3 : int))))
         (statements
-          (let "shown#86"
+          (let "shown#91"
             (concat
-              (local "n#76" : int)
+              (local "n#81" : int)
               (text "," : text)
-              (local "n#76" : int)
+              (local "n#81" : int)
               :
               text))
           (let "parts"
             (call "split"
-              (local "shown#86" : text)
+              (local "shown#91" : text)
               (text "," : text)
               :
               (list text)))
           (match
             (int-in
-              (concat (local "n#76" : int) : text)
+              (concat (local "n#81" : int) : text)
               0
               9
               :
@@ -40,7 +40,7 @@
                   (return
                     (call "digits_from"
                       (div
-                        (local "n#76" : int)
+                        (local "n#81" : int)
                         (int 10 : int)
                         :
                         (bound -922337203685477580 922337203685477580))
@@ -56,23 +56,23 @@
                       :
                       int))))))))
       (fn "digits_from"
-        (params (param "n#77" int) (param "seen" int))
+        (params (param "n#82" int) (param "seen" int))
         int
         pure
         (examples
           (example "one left" function
-            (inputs (input "n#77" (int 1 : int)) (input "seen" (int 2 : int)))
+            (inputs (input "n#82" (int 1 : int)) (input "seen" (int 2 : int)))
             (value (int 3 : int))))
         (statements
-          (let "shown#88" (concat (local "n#77" : int) : text))
+          (let "shown#93" (concat (local "n#82" : int) : text))
           (if
-            (cmp eq (local "shown#88" : text) (text "0" : text) : bool)
+            (cmp eq (local "shown#93" : text) (text "0" : text) : bool)
             (then (return (local "seen" : int)))
             (else))
           (return
             (call "digits_from"
               (div
-                (local "n#77" : int)
+                (local "n#82" : int)
                 (int 10 : int)
                 :
                 (bound -922337203685477580 922337203685477580))
@@ -102,17 +102,17 @@
               :
               bool))))
       (fn "price"
-        (params (param "n#81" int))
+        (params (param "n#86" int))
         (nominal "Cents")
         pure
         (examples
           (example "clamped" function
-            (inputs (input "n#81" (int -5 : int)))
+            (inputs (input "n#86" (int -5 : int)))
             (value (int 0 : (nominal "Cents")))))
         (statements
           (match
             (int-in
-              (local "n#81" : int)
+              (local "n#86" : int)
               0
               1000000
               :
@@ -131,43 +131,43 @@
                 (variant "Err" wild)
                 (statements (return (int 0 : (nominal "Cents")))))))))
       (fn "report"
-        (params (param "n#82" int))
+        (params (param "n#87" int))
         nothing
         pure
         (examples
           (example "none" function
-            (inputs (input "n#82" (int 1 : int)))
+            (inputs (input "n#87" (int 1 : int)))
             (value (nothing : nothing))))
         (statements
           (expr
             (log
-              (concat (text "report " : text) (local "n#82" : int) : text)
+              (concat (text "report " : text) (local "n#87" : int) : text)
               :
               nothing))
           (return (nothing : nothing))))
       (fn "label"
-        (params (param "n#83" int))
+        (params (param "n#88" int))
         text
         pure
         (examples
           (example "one" function
-            (inputs (input "n#83" (int 1 : int)))
+            (inputs (input "n#88" (int 1 : int)))
             (value (text "<1>" : text))))
         (statements
           (return
             (concat
               (text "<" : text)
-              (local "n#83" : int)
+              (local "n#88" : int)
               (text ">" : text)
               :
               text))))
       (fn "pair"
-        (params (param "n#84" int))
+        (params (param "n#89" int))
         (nominal "Pair")
         pure
         (examples
           (example "one" function
-            (inputs (input "n#84" (int 1 : int)))
+            (inputs (input "n#89" (int 1 : int)))
             (value
               (record "Pair"
                 (text "<1>" : text)
@@ -177,10 +177,10 @@
         (statements
           (return
             (record "Pair"
-              (call "label" (local "n#84" : int) : text)
+              (call "label" (local "n#89" : int) : text)
               (call "label"
                 (add
-                  (local "n#84" : int)
+                  (local "n#89" : int)
                   (int 1 : int)
                   :
                   int
@@ -190,28 +190,28 @@
               :
               (nominal "Pair")))))
       (fn "priced"
-        (params (param "n#85" int))
+        (params (param "n#90" int))
         text
         pure
         (examples
           (example "three" function
-            (inputs (input "n#85" (int 3 : int)))
+            (inputs (input "n#90" (int 3 : int)))
             (value (text "3" : text))))
         (statements
-          (let "total#90" (int 0 : int))
-          (for-range "i#91"
+          (let "total#95" (int 0 : int))
+          (for-range "i#96"
             (range 0 9223372036854775806)
             (int 0 : int)
-            (local "n#85" : int)
+            (local "n#90" : int)
             (statements
               (if
                 (call "same" (text "Ab" : text) (text "aB" : text) : bool)
                 (then
-                  (set "total#90"
+                  (set "total#95"
                     (add
-                      (local "total#90" : int)
+                      (local "total#95" : int)
                       (call "price"
-                        (local "i#91" :
+                        (local "i#96" :
                           (bound 0 int-max)
                           (range 0 9223372036854775806))
                         :
@@ -219,7 +219,7 @@
                       :
                       int)))
                 (else))))
-          (return (concat (local "total#90" : int) : text))))
+          (return (concat (local "total#95" : int) : text))))
       (fn "main"
         (params)
         nothing
@@ -233,18 +233,18 @@
               (call "label" (int 2 : int) : text)
               :
               (list text)))
-          (let "total#94" (int 0 : int))
-          (for-range "i#95"
+          (let "total#99" (int 0 : int))
+          (for-range "i#100"
             (int 0 : int)
             (int 100 : int)
             (statements
-              (set "total#94"
+              (set "total#99"
                 (add
-                  (local "total#94" : int)
+                  (local "total#99" : int)
                   (add
-                    (call "digits" (local "i#95" : (bound 0 99)) : int)
+                    (call "digits" (local "i#100" : (bound 0 99)) : int)
                     (call "price"
-                      (local "i#95" : (bound 0 99))
+                      (local "i#100" : (bound 0 99))
                       :
                       (nominal "Cents"))
                     :
@@ -253,7 +253,7 @@
                   int))))
           (if
             (call "same" (text "HeLLo" : text) (text "hEllO" : text) : bool)
-            (then (expr (call "report" (local "total#94" : int) : nothing)))
+            (then (expr (call "report" (local "total#99" : int) : nothing)))
             (else))
           (let "after" (call "label" (int 99 : int) : text))
           (expr (log (call "priced" (int 100 : int) : text) : nothing))

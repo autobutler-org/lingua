@@ -122,6 +122,11 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `replace_empty` | runtime `L046` from `replace` with an empty `old` held in a variable |
 | `chars` | one to four byte scalars, a combining accent, empty text |
 | `bytes` | the UTF-8 bytes of the same, and a byte adopting `Int in 0 through 255` |
+| `slice` | every bound from before the list to past it, crossed and extreme bounds, an empty list, reordered named args, the source unchanged |
+| `reverse` | counted and plain elements, one element, an empty list, reversed twice |
+| `append` | a list kept from before each step, two appends to one list, `[]` on the left, a literal adopting the element type, nested lists |
+| `put` | each index and both sides of the range, an empty list, an element put back over itself and over another, reordered named args |
+| `repeat` | a shared text, a shared list, `0` and a clamped negative count, reordered named args |
 | `text_equality` | `==`/`!=` on text, case sensitivity, no Unicode normalization |
 | `process_fields` | `main(process: Process)`: `os`, `arch`, no `args`, `program` base name, `thread.name`, `pid`, `thread.id`, `parallelism` |
 | `exit_zero` | `main` returns 0 from `Int in 0 through 255` |
