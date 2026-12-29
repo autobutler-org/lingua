@@ -4,8 +4,8 @@
 FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked
+RUN make build && cp "target/$(uname -m)-unknown-linux-musl/release/lingua" /lingua
 
 FROM scratch
-COPY --from=build /src/target/release/lingua /lingua
+COPY --from=build /lingua /lingua
 ENTRYPOINT ["/lingua"]

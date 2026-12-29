@@ -19,7 +19,9 @@ CARGO ?= cargo
 # release (default) or debug
 PROFILE ?= release
 CARGO_FLAGS = $(if $(filter release,$(PROFILE)),--release,)
-EXE ?= ./target/$(PROFILE)/lingua
+# Linux releases are static musl binaries. Everything else builds for the host.
+TARGET := $(if $(filter Linux/release,$(shell uname -s)/$(PROFILE)),$(shell uname -m)-unknown-linux-musl)
+EXE ?= ./target/$(if $(TARGET),$(TARGET)/)$(PROFILE)/lingua
 
 ##@ Setup
 
@@ -34,8 +36,9 @@ setup: ## Install rustup (if missing) and the pinned toolchain
 ##@ Build
 
 .PHONY: build
-build: ## Build codebase
-	$(CARGO) build --locked $(CARGO_FLAGS)
+build: ## Build codebase (a static musl binary for a release on Linux)
+	$(if $(TARGET),rustup target add $(TARGET))
+	$(CARGO) build --locked $(CARGO_FLAGS) $(if $(TARGET),--target $(TARGET))
 
 .PHONY: wasm
 wasm: ## Build the playground compiler for wasm32-unknown-unknown

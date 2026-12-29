@@ -37,7 +37,7 @@ jobs:
         run: make build
 
       - name: Check the compiler is a static executable
-        run: file target/release/lingua | tee /dev/stderr | grep -qE 'static(-pie)? linked'
+        run: file target/x86_64-unknown-linux-musl/release/lingua | tee /dev/stderr | grep -qE 'static(-pie)? linked'
 
       - name: Test
         run: make test
