@@ -5,7 +5,7 @@
 | **Document** | Design of `http_get`: the TLS client, the HTTP/1.1 client, address checks, timeouts, and the offline test harness (issue #148) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Nothing here is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed. Step 1 of the [plan](#implementation-plan) is implemented in `src/http.rs`. The rest is not, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, `src/provider.rs`, `Cargo.toml`, and the release build |
 
 `http_get` typechecks to "not supported yet" because the compiler has no HTTPS client. [Prelude](lingua1.md#prelude) and [Security & Privacy](lingua1.md#security--privacy) already fix what the operation does: HTTPS GET only, public addresses only, 3 redirects, 5 seconds to connect, 30 seconds in total, 1 MiB of body. This document chooses the TLS implementation and specifies the rest closely enough to write tests from.
@@ -144,7 +144,7 @@ One parser serves the argument and every `Location`. It accepts less than a brow
 
 Hosts such as `127.1`, `2130706433`, and `0x7f000001` need no rule. The resolver turns each into `127.0.0.1` and the address filter refuses it. The parser must not try to classify numeric hosts itself, because parsers disagree about them.
 
-A `Location` may be relative and is resolved against the current URL by RFC 3986.
+A `Location` may be relative and is resolved against the current URL by RFC 3986, which also removes `.` and `..` segments from an absolute one. A `:` before the first `/`, `?`, or `#` always ends a scheme, so `host:443/x` is `"not https"`.
 
 ### Addresses
 
@@ -239,7 +239,7 @@ Connection: close
 
 `Host` includes the port when it is not 443. Nothing about the user, the host machine, or the source is sent.
 
-**Head.** The status line and headers, including any `1xx` responses before the final one, are at most 64 KiB together. Lines end in CRLF. A folded header, a space before the colon, a bare CR, an unknown HTTP version, or a status outside 100 through 599 is `"bad response"`.
+**Head.** The status line and headers, including any `1xx` responses before the final one, are at most 64 KiB together, and more is `"bad response"`. Lines end in CRLF. A folded header, a space before the colon, a bare CR or LF, a NUL, an unknown HTTP version, or a status outside 100 through 599 is `"bad response"`.
 
 **Status.**
 
@@ -247,14 +247,14 @@ Connection: close
 |---|---|
 | 200 through 299 | Read the body. `Ok` |
 | 301, 302, 303, 307, 308 with one `Location` | Next hop. The body is not read |
-| the same without `Location` | `BadStatus(code)` |
+| the same without `Location`, or with more than one | `BadStatus(code)` |
 | anything else | `BadStatus(code)`. The body is not read |
 
 **Redirects.** The first three are followed. A fourth is `"too many redirects"`, whatever its `Location` says. Each hop starts again from the scheme check and opens a new connection.
 
 **Body.** The framing follows RFC 9112:
 
-- `Transfer-Encoding: chunked` alone is decoded. Extensions and trailers are discarded, and trailers count toward the 64 KiB.
+- `Transfer-Encoding: chunked` alone is decoded. Extensions and trailers are discarded, and trailers count toward the 64 KiB. Each chunk size line, with its extensions, has a 64 KiB limit of its own, since a body may be many small chunks. In an HTTP/1.0 response the header is `"bad response"`.
 - `Content-Length` alone is that many bytes. A connection that ends early is `"connection lost"`.
 - Neither means the body ends with the connection. It must end with a TLS `close_notify`; without one the body may have been cut short by an attacker, and the result is `"connection lost"`. `rustls` reports this as `UnexpectedEof`.
 - Both headers, a repeated `Content-Length`, or another transfer coding is `"bad response"`.
