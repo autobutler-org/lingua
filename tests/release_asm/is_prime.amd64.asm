@@ -20,15 +20,18 @@ LABEL L5
   XORL  AX, AX
   RET
 LABEL L6
-  MOVL  $3, R10
-  XORL  R8, R8
+  MOVL  $1, R10
 LABEL L7
-  TESTQ R8, R8
-  JNE   L9
+  CMPQ  R10, R9
+  JGE   L9
 LABEL L8
-  MOVQ  R10, SI
-  IMULQ R10, SI
+  IMULQ $2, R10, R8
   JOS   L14
+  ADDQ  $1, R8
+  JOS   L15
+  MOVQ  R8, SI
+  IMULQ R8, SI
+  JOS   L16
   CMPQ  SI, R9
   JGT   L10
   JMP   L11
@@ -36,26 +39,27 @@ LABEL L9
   MOVL  $1, AX
   RET
 LABEL L10
-  MOVL  $1, R8
-  JMP   L7
+  MOVL  $1, AX
+  RET
 LABEL L11
   MOVQ  R9, AX
   CQO
-  IDIVQ R10
-  MOVQ  DX, SI
-  TESTQ SI, SI
+  IDIVQ R8
+  MOVQ  DX, R8
+  TESTQ R8, R8
   JNE   L13
 LABEL L12
   XORL  AX, AX
   RET
 LABEL L13
-  ADDQ  $2, R10
-  JOS   L15
-  XORL  R8, R8
+  ADDQ  $1, R10
   JMP   L7
 LABEL L14
   LEAQ  site.6(SB), AX
   JMP   rt.fault(SB)
 LABEL L15
+  LEAQ  site.7(SB), AX
+  JMP   rt.fault(SB)
+LABEL L16
   LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)

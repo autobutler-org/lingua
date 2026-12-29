@@ -5,10 +5,10 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed, except steps 2 and 3 of the [Implementation Plan](#implementation-plan): ranges are computed, drop overflow checks, and decide acceptance. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed, except steps 1 to 3 of the [Implementation Plan](#implementation-plan): `euler/` has no dummy loop sums, and ranges are computed, drop overflow checks, and decide acceptance. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
-The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declares a dummy `type Loop` and writes `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
+The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declared a dummy `type Loop` and wrote `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
 
 ---
 
