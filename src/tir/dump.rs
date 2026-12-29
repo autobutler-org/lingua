@@ -2,15 +2,19 @@
 //!
 //! A node is `(head child ...)`. Strings, including symbol names, are quoted. A bare atom is a
 //! head, a tag, `true` / `false`, an integer, `nil`, `int-min`, `int-max`, or `:`. Every
-//! expression ends with `:` and its type. A name that more than one symbol uses is `name#id`.
+//! expression ends with `:` and its type, then `(range lo hi)` if its exact range is narrower
+//! than the type's. A `let` or `for-range` symbol has the same after its name. A literal is its
+//! own range, which is not printed. A name that more than one symbol uses is `name#id`.
 
 use std::collections::HashSet;
 
 use super::{
-    CmpOp, ExampleKind, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExample,
-    TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind,
+    CmpOp, ExampleKind, Range, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody,
+    TirExample, TirExpect, TirExpr, TirFn, TirKind, TirModule, TirPat, TirProgram, TirStmt, Type,
+    TypeKind,
 };
 use crate::ast::Effect;
+use crate::check::types;
 use crate::provider::Generated;
 
 const WIDTH: usize = 80;
@@ -215,7 +219,12 @@ impl Names<'_> {
 
     fn stmt(&self, stmt: &TirStmt) -> Sexpr {
         match stmt {
-            TirStmt::Let(id, value) => node("let", [string(&self.label(*id)), self.expr(value)]),
+            TirStmt::Let(id, value) => node(
+                "let",
+                std::iter::once(string(&self.label(*id)))
+                    .chain(self.symbol_range(*id))
+                    .chain([self.expr(value)]),
+            ),
             TirStmt::Set(id, value) => node("set", [string(&self.label(*id)), self.expr(value)]),
             TirStmt::Return(value) => node("return", [self.expr(value)]),
             TirStmt::Assert {
@@ -242,12 +251,9 @@ impl Names<'_> {
             ),
             TirStmt::ForRange(id, low, high, body) => node(
                 "for-range",
-                [
-                    string(&self.label(*id)),
-                    self.expr(low),
-                    self.expr(high),
-                    self.statements(body),
-                ],
+                std::iter::once(string(&self.label(*id)))
+                    .chain(self.symbol_range(*id))
+                    .chain([self.expr(low), self.expr(high), self.statements(body)]),
             ),
             TirStmt::WhileIs {
                 scrutinee,
@@ -307,8 +313,23 @@ impl Names<'_> {
         let (head, children) = self.kind(expr);
         node(
             head,
-            children.into_iter().chain([atom(":"), self.ty(&expr.ty)]),
+            children
+                .into_iter()
+                .chain([atom(":"), self.ty(&expr.ty)])
+                .chain(self.narrower(&expr.ty, expr.range)),
         )
+    }
+
+    fn symbol_range(&self, id: SymbolId) -> Option<Sexpr> {
+        let symbol = self.symbols.get(id as usize)?;
+        self.narrower(&symbol.ty, symbol.range)
+    }
+
+    // `(range lo hi)`, unless that is what the type says
+    fn narrower(&self, ty: &Type, range: Option<Range>) -> Option<Sexpr> {
+        range
+            .filter(|_| range != types::range(self.symbols, ty))
+            .map(|r| node("range", [integer(r.lo), integer(r.hi)]))
     }
 
     fn generated(&self, generated: &Generated<Type>) -> Sexpr {
@@ -411,7 +432,12 @@ impl Names<'_> {
                     node(
                         "bindings",
                         bindings.iter().map(|(id, value)| {
-                            node("binding", [string(&self.label(*id)), self.expr(value)])
+                            node(
+                                "binding",
+                                std::iter::once(string(&self.label(*id)))
+                                    .chain(self.symbol_range(*id))
+                                    .chain([self.expr(value)]),
+                            )
                         }),
                     ),
                     self.expr(body),

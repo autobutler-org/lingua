@@ -333,7 +333,6 @@ LABEL L4
   MOVQ  -16(BP), AX
   MOVQ  -256(BP), CX
   SUBQ  CX, AX
-  JOS   L16
   MOVQ  AX, -272(BP)
   MOVQ  -264(BP), AX
   MOVQ  -272(BP), CX
@@ -435,9 +434,6 @@ LABEL L14
 LABEL L15
   LEAQ  site.7(SB), AX
   JMP   rt.fault(SB)
-LABEL L16
-  LEAQ  site.9(SB), AX
-  JMP   rt.fault(SB)
 
 TEXT order.parse_discount(SB)
   LEAQ  -816(SP), R11
@@ -507,7 +503,7 @@ LABEL L2
 LABEL L3
   LEAQ  str.1(SB), AX
   MOVQ  AX, -96(BP)
-  LEAQ  site.11(SB), AX
+  LEAQ  site.10(SB), AX
   MOVQ  AX, -104(BP)
   MOVQ  -24(BP), AX
   MOVQ  AX, 0(SP)
@@ -728,7 +724,7 @@ LABEL L13
   MOVQ  AX, -264(BP)
   JMP   L11
 LABEL L14
-  LEAQ  site.12(SB), AX
+  LEAQ  site.11(SB), AX
   JMP   rt.fault(SB)
 LABEL L15
   MOVQ  -288(BP), AX
@@ -907,7 +903,7 @@ LABEL L21
   MOVQ  AX, -520(BP)
   JMP   L19
 LABEL L22
-  LEAQ  site.13(SB), AX
+  LEAQ  site.12(SB), AX
   JMP   rt.fault(SB)
 LABEL L23
   MOVQ  -544(BP), AX
@@ -936,10 +932,10 @@ LABEL L23
   POPQ  BP
   RET
 LABEL L24
-  LEAQ  site.14(SB), AX
+  LEAQ  site.13(SB), AX
   JMP   rt.fault(SB)
 LABEL L25
-  LEAQ  site.10(SB), AX
+  LEAQ  site.9(SB), AX
   JMP   rt.fault(SB)
 
 TEXT main.apply_code(SB)
@@ -1046,7 +1042,7 @@ LABEL L3
   MOVQ  AX, -8(BP)
   JMP   L1
 LABEL L4
-  LEAQ  site.16(SB), AX
+  LEAQ  site.15(SB), AX
   JMP   rt.fault(SB)
 LABEL L5
   MOVQ  -16(BP), AX
@@ -1086,7 +1082,7 @@ LABEL L5
   MOVQ  AX, -8(BP)
   JMP   L1
 LABEL L6
-  LEAQ  site.15(SB), AX
+  LEAQ  site.14(SB), AX
   JMP   rt.fault(SB)
 
 TEXT main.main(SB)
@@ -1886,5 +1882,5 @@ LABEL L3
   POPQ  BP
   RET
 LABEL L4
-  LEAQ  site.17(SB), AX
+  LEAQ  site.16(SB), AX
   JMP   rt.fault(SB)

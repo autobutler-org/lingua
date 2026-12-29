@@ -166,11 +166,17 @@
                 (let
                   (bindings
                     (binding "arg#67"
-                      (add (local "top" : int) (int 1 : int) : int))
+                      (range -9223372036854775807 int-max)
+                      (add
+                        (local "top" : int)
+                        (int 1 : int)
+                        :
+                        int
+                        (range -9223372036854775807 int-max)))
                     (binding "arg#68" (call "noisy" (int 9 : int) : int)))
                   (call "diff"
                     (local "arg#68" : int)
-                    (local "arg#67" : int)
+                    (local "arg#67" : int (range -9223372036854775807 int-max))
                     :
                     int)
                   :

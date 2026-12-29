@@ -24,7 +24,6 @@ TEXT int_holes.main(SB)
   MOVQ  -56(BP), AX
   MOVQ  -64(BP), CX
   SUBQ  CX, AX
-  JOS   L2
   MOVQ  AX, -72(BP)
   MOVQ  -72(BP), AX
   MOVQ  AX, -80(BP)
@@ -265,7 +264,7 @@ TEXT int_holes.main(SB)
   MOVQ  -48(BP), AX
   MOVQ  -80(BP), CX
   ADDQ  CX, AX
-  JOS   L3
+  JOS   L2
   MOVQ  AX, -472(BP)
   MOVQ  -472(BP), AX
   MOVQ  AX, 0(SP)
@@ -358,7 +357,4 @@ LABEL L1
   JMP   rt.fault(SB)
 LABEL L2
   LEAQ  site.1(SB), AX
-  JMP   rt.fault(SB)
-LABEL L3
-  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)

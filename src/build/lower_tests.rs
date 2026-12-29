@@ -337,7 +337,7 @@ b0:
   store v12, 8, v10
   v14 = const 1
   v15 = const 2
-  v16 = add.chk v14, v15 @site.1
+  v16 = add v14, v15
   v17 = const 16
   v18 = call rt.alloc(v17)
   v19 = const 1
@@ -543,5 +543,36 @@ fn five_variants_or_integers_are_searched_in_release_only() {
         let text = dump(&lowered.functions, &[]);
         assert_eq!(text.contains(" = lt "), searched, "{text}");
         assert_eq!(run_program(&lowered, &[b"./lingua-out"]), (0, want));
+    }
+}
+
+#[test]
+fn an_overflow_check_the_ranges_disprove_is_not_emitted() {
+    // The dump of an `f` that computes `op`
+    let body = |op: &str| {
+        let source = format!(
+            "fn f(a: Int in 1 through 10, n: Int) -> Int\n  pure\n  example \"one\"\n    a: 1\n    n: 1\n    -> 0\n  end\n\n  let x = {op}\n  return 0\nend fn f\n\nfn main() -> Nothing\n  pure\n\n  return nothing\nend fn main\n"
+        );
+        let program = crate::check::link_source("m", &source).unwrap();
+        let lowered = lower(&program, Profile::Debug, Abi::Stack).unwrap();
+        dump(&lowered.functions[..1], &lowered.sites)
+    };
+    for op in ["a + a", "a - 11", "a * a", "a * 922337203685477580"] {
+        let text = body(op);
+        assert!(!text.contains("chk"), "{op}\n{text}");
+        assert!(!text.contains("L040"), "{op}\n{text}");
+    }
+    // One value past the limit is enough, and `/`, `%`, and `-n` keep their checks
+    for op in [
+        "a + 9223372036854775798",
+        "a * 922337203685477581",
+        "n + a",
+        "a - n",
+        "a / 2",
+        "a % 2",
+        "-a",
+    ] {
+        let text = body(op);
+        assert_eq!(text.matches(".chk").count(), 1, "{op}\n{text}");
     }
 }

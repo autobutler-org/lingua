@@ -859,7 +859,10 @@ fn a_body_folds_a_call_into_an_earlier_module() {
     let program = link(&[root], &Options::default()).unwrap();
     let dump = crate::tir::dump(&program);
     let main_fn = &dump[dump.find("(fn \"main\"").unwrap()..];
-    assert!(main_fn.contains("(let \"x\" (int 8 : int))"), "{main_fn}");
+    assert!(
+        main_fn.contains("(let \"x\" (range 8 8) (int 8 : int))"),
+        "{main_fn}"
+    );
     assert!(main_fn.contains("(log"), "{main_fn}");
 }
 
@@ -2588,4 +2591,96 @@ fn the_tir_dump_prints_a_pending_type_expr() {
     ] {
         assert!(flat.contains(want), "{want}\n{text}");
     }
+}
+
+// The dump of `source` from its first `let x`, on one line
+fn dump_from_let_x(source: &str) -> String {
+    let dump = crate::tir::dump(&super::link_source("m", source).unwrap());
+    let flat = dump.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat[flat.find("(let \"x\"").unwrap()..].to_owned()
+}
+
+#[test]
+fn exact_ranges_show_in_the_tir_beside_unchanged_types() {
+    for (body, want) in [
+        (
+            "  let x = a + a",
+            r#"(let "x" (range 2 20) (add (local "a" : (nominal "Small")) (local "a" : (nominal "Small")) : (bound 0 int-max) (range 2 20)))"#,
+        ),
+        (
+            "  let x = -a",
+            r#"(let "x" (range -10 -1) (neg (local "a" : (nominal "Small")) : int (range -10 -1)))"#,
+        ),
+        (
+            "  let y = a - 1\n  let x = y",
+            r#"(let "x" (range 0 9) (local "y" : int (range 0 9)))"#,
+        ),
+        (
+            "  let x = limit - a",
+            r#"(let "x" (range 40 49) (sub (int 50 : int) (local "a" : (nominal "Small")) : int (range 40 49)))"#,
+        ),
+        (
+            "  let x = max(a: a, b: 3)",
+            r#"(let "x" (call "max" (local "a" : (nominal "Small")) (int 3 : int) : (bound 3 10)))"#,
+        ),
+        (
+            "  let x = max(a: a - 1, b: 3)",
+            r#"(let "x" (range 3 9) (call "max""#,
+        ),
+        // A literal is its own range, which the `let` keeps
+        ("  let x = 5", r#"(let "x" (range 5 5) (int 5 : int))"#),
+        // The type already says it
+        ("  let x = n + n", r#"(let "x" (add (local "n" : int)"#),
+        (
+            "  let x = a",
+            r#"(let "x" (local "a" : (nominal "Small")))"#,
+        ),
+        // An annotation and a `var` reset the range
+        ("  let x: Int = a + a", r#"(let "x" (add "#),
+        (
+            "  let y: Int = a\n  let x = y",
+            r#"(let "x" (local "y" : int))"#,
+        ),
+        (
+            "  var y = a + a\n  let x = y",
+            r#"(let "x" (local "y" : (bound 0 int-max)))"#,
+        ),
+        // No value survives, so nothing is known beyond the type
+        (
+            "  if n > 1\n    let y = 9223372036854775807\n    let x = y + 1\n    log(\"{x}\")\n  end",
+            r#"(let "x" (add (local "y" : int (range int-max int-max)) (int 1 : int) : int))"#,
+        ),
+    ] {
+        let got = dump_from_let_x(&format!(
+            "type Small = Int in 1 through 10\n\nconst limit = 50\n\nfn f(a: Small, n: Int) -> Int\n  pure\n  example \"one\"\n    a: 1\n    n: 1\n    -> 0\n  end\n\n{body}\n  return 0\nend fn f\n\n{}",
+            main("")
+        ));
+        assert!(got.starts_with(want), "{body}\nwant {want}\ngot {got}");
+    }
+}
+
+#[test]
+fn a_for_binder_carries_its_exact_range() {
+    let binder = |params: &str, header: &str| -> String {
+        let source = format!(
+            "fn f({params}) -> Int\n  pure\n  example \"zero\"\n    n: 1\n    -> 0\n  end\n\n  {header}\n    let x = i\n    log(\"{{x}}\")\n  end\n  return 0\nend fn f\n\n{}",
+            main("")
+        );
+        let dump = dump_from_let_x(&source);
+        dump[..dump.find(" (expr").unwrap()].to_owned()
+    };
+    let bounded = "n: Int in 1 through 50";
+    assert_eq!(
+        binder(bounded, "for i in 0 until n"),
+        "(let \"x\" (range 0 49) (local \"i\" : (bound 0 int-max) (range 0 49)))"
+    );
+    assert_eq!(
+        binder(bounded, "for i in -n until 3"),
+        "(let \"x\" (range -50 2) (local \"i\" : int (range -50 2)))"
+    );
+    // A body that never runs keeps the type's range
+    assert_eq!(
+        binder(bounded, "for i in 50 until n"),
+        "(let \"x\" (local \"i\" : (bound 50 int-max)))"
+    );
 }

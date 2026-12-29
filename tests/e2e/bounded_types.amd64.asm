@@ -137,7 +137,6 @@ TEXT bounded_types.triple(SB)
   MOVQ  16(BP), AX
   MOVQ  -8(BP), CX
   IMULQ CX, AX
-  JOS   L2
   MOVQ  AX, -16(BP)
   MOVQ  -16(BP), AX
   MOVQ  AX, 24(BP)
@@ -146,9 +145,6 @@ TEXT bounded_types.triple(SB)
   RET
 LABEL L1
   LEAQ  site.7(SB), AX
-  JMP   rt.fault(SB)
-LABEL L2
-  LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)
 
 TEXT bounded_types.main(SB)
@@ -580,8 +576,8 @@ LABEL L3
   POPQ  BP
   RET
 LABEL L4
-  LEAQ  site.9(SB), AX
+  LEAQ  site.8(SB), AX
   JMP   rt.fault(SB)
 LABEL L5
-  LEAQ  site.10(SB), AX
+  LEAQ  site.9(SB), AX
   JMP   rt.fault(SB)

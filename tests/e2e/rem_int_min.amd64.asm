@@ -12,7 +12,6 @@ TEXT rem_int_min.main(SB)
   MOVQ  -8(BP), AX
   MOVQ  -16(BP), CX
   SUBQ  CX, AX
-  JOS   L2
   MOVQ  AX, -24(BP)
   MOVQ  -24(BP), AX
   MOVQ  AX, -32(BP)
@@ -29,13 +28,13 @@ TEXT rem_int_min.main(SB)
   MOVQ  -32(BP), AX
   MOVQ  -48(BP), CX
   TESTQ CX, CX
-  JEQ   L3
+  JEQ   L2
   CMPQ  CX, $-1
-  JNE   L5
+  JNE   L4
   MOVQ  $-9223372036854775808, DX
   CMPQ  AX, DX
-  JEQ   L4
-LABEL L5
+  JEQ   L3
+LABEL L4
   CQO
   IDIVQ CX
   MOVQ  DX, -80(BP)
@@ -75,13 +74,13 @@ LABEL L5
   MOVQ  -32(BP), AX
   MOVQ  -64(BP), CX
   TESTQ CX, CX
-  JEQ   L6
+  JEQ   L5
   CMPQ  CX, $-1
-  JNE   L8
+  JNE   L7
   MOVQ  $-9223372036854775808, DX
   CMPQ  AX, DX
-  JEQ   L7
-LABEL L8
+  JEQ   L6
+LABEL L7
   CQO
   IDIVQ CX
   MOVQ  DX, -136(BP)
@@ -136,14 +135,11 @@ LABEL L2
   LEAQ  site.1(SB), AX
   JMP   rt.fault(SB)
 LABEL L3
+  LEAQ  site.1.1(SB), AX
+  JMP   rt.fault(SB)
+LABEL L5
   LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
-LABEL L4
-  LEAQ  site.2.1(SB), AX
-  JMP   rt.fault(SB)
 LABEL L6
-  LEAQ  site.3(SB), AX
-  JMP   rt.fault(SB)
-LABEL L7
-  LEAQ  site.3.1(SB), AX
+  LEAQ  site.2.1(SB), AX
   JMP   rt.fault(SB)

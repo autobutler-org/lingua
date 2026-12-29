@@ -61,7 +61,8 @@
                   (sub (local "a" : int) (local "b" : int) : int)
                   (int 1 : int)
                   :
-                  int)
+                  int
+                  (range int-min 9223372036854775806))
                 :
                 text)
               :
@@ -70,10 +71,21 @@
             (log
               (concat
                 (add
-                  (mul (int 2 : int) (int 3 : int) : (bound 0 int-max))
-                  (mul (int 4 : int) (int 5 : int) : (bound 0 int-max))
+                  (mul
+                    (int 2 : int)
+                    (int 3 : int)
+                    :
+                    (bound 0 int-max)
+                    (range 6 6))
+                  (mul
+                    (int 4 : int)
+                    (int 5 : int)
+                    :
+                    (bound 0 int-max)
+                    (range 20 20))
                   :
-                  (bound 0 int-max))
+                  (bound 0 int-max)
+                  (range 26 26))
                 :
                 text)
               :
@@ -81,7 +93,15 @@
           (expr
             (log
               (concat
-                (add (neg (local "a" : int) : int) (local "b" : int) : int)
+                (add
+                  (neg
+                    (local "a" : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max))
+                  (local "b" : int)
+                  :
+                  int)
                 :
                 text)
               :
@@ -89,7 +109,11 @@
           (expr
             (log
               (concat
-                (neg (add (local "a" : int) (local "b" : int) : int) : int)
+                (neg
+                  (add (local "a" : int) (local "b" : int) : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -97,7 +121,15 @@
           (expr
             (log
               (concat
-                (mul (local "a" : int) (neg (local "b" : int) : int) : int)
+                (mul
+                  (local "a" : int)
+                  (neg
+                    (local "b" : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max))
+                  :
+                  int)
                 :
                 text)
               :

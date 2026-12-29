@@ -50,6 +50,9 @@ pub struct Symbol {
     pub kind: SymbolKind,
     /// Filled by the typechecker. Functions have their return type here.
     pub ty: Type,
+    /// The exact range of an unannotated `let`, a `for` binder, or an argument temporary, where
+    /// the checker knows more than `ty` says.
+    pub range: Option<Range>,
     /// Functions and resource ops.
     pub effect: Option<Effect>,
     /// `var` only.
@@ -246,6 +249,10 @@ impl TirStmt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirExpr {
     pub ty: Type,
+    /// The exact range of an integer expression (docs/intervals-and-prelude.md, Exact ranges),
+    /// always inside the range of `ty`. `None` when the checker knows only `ty`, and for a
+    /// literal, whose value is its range. `lingua build` drops overflow checks by it.
+    pub range: Option<Range>,
     pub span: Span,
     pub kind: TirKind,
 }
@@ -423,6 +430,7 @@ pub mod prelude {
             name: name.to_owned(),
             kind,
             ty,
+            range: None,
             effect: None,
             mutable: false,
             span: NOWHERE,

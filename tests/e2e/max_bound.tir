@@ -45,7 +45,8 @@
                 (local "price" : (nominal "Cents"))
                 (local "off" : (nominal "Cents"))
                 :
-                int)
+                int
+                (range -9223372036854775807 int-max))
               (int 0 : int)
               :
               (nominal "Cents")))))
@@ -119,7 +120,12 @@
               nothing))
           (let "top" (int int-max : int))
           (let "bottom"
-            (sub (int -9223372036854775807 : int) (int 1 : int) : int))
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
           (expr
             (log
               (concat

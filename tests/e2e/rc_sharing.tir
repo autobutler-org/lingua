@@ -40,7 +40,12 @@
                 (list (concat (local "left" : int) : text) : (list text))
                 :
                 (list text))
-              (sub (local "left" : int) (int 1 : int) : int)
+              (sub
+                (local "left" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               (concat (text "u" : text) (local "left" : int) : text)
               :
               (list text)))))
@@ -70,7 +75,12 @@
             (else))
           (return
             (call "odd"
-              (sub (local "n#68" : int) (int 1 : int) : int)
+              (sub
+                (local "n#68" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               (concat (text "n" : text) (local "n#68" : int) : text)
               (local "xs#67" : (list text))
               :
@@ -103,7 +113,12 @@
                 (list (local "note" : text) (local "note" : text) : (list text))
                 :
                 (list text))
-              (sub (local "n#69" : int) (int 1 : int) : int)
+              (sub
+                (local "n#69" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               :
               text))))
       (fn "first"
@@ -455,7 +470,13 @@
           (let "last" (text "" : text))
           (while-is "chain" "Link" "node#102"
             (statements
-              (set "count" (add (local "count" : int) (int 1 : int) : int))
+              (set "count"
+                (add
+                  (local "count" : int)
+                  (int 1 : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max)))
               (set "last"
                 (field (local "node#102" : (nominal "Node")) "label" : text))
               (set "chain"

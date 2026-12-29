@@ -174,9 +174,15 @@
                 (binding "arg#91"
                   (add (local "sum#72" : int) (local "n#71" : int) : int))
                 (binding "arg#92"
-                  (sub (local "n#71" : int) (int 1 : int) : int)))
+                  (range int-min 9223372036854775806)
+                  (sub
+                    (local "n#71" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range int-min 9223372036854775806))))
               (call "swap"
-                (local "arg#92" : int)
+                (local "arg#92" : int (range int-min 9223372036854775806))
                 (local "second#74" : text)
                 (local "first#73" : text)
                 (local "arg#91" : int)
@@ -262,7 +268,12 @@
         (statements
           (return
             (call "spread"
-              (sub (local "h#89" : int) (int 1 : int) : int)
+              (sub
+                (local "h#89" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
               (add
                 (add
                   (add
@@ -365,7 +376,8 @@
                     (int 9 : int)
                     (local "i" : (bound 0 4))
                     :
-                    (bound 0 int-max))
+                    (bound 0 int-max)
+                    (range 0 36))
                   :
                   int))))
           (expr (log (concat (local "total" : int) : text) : nothing))

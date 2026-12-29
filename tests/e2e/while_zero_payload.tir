@@ -31,7 +31,12 @@
                 (then
                   (set "phase"
                     (variant "Working"
-                      (sub (local "left" : int) (int 1 : int) : int)
+                      (sub
+                        (local "left" : int)
+                        (int 1 : int)
+                        :
+                        int
+                        (range int-min 9223372036854775806))
                       :
                       (nominal "Phase"))))
                 (else (set "phase" (variant "Cooldown" : (nominal "Phase")))))))
