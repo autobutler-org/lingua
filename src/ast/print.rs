@@ -39,6 +39,13 @@ pub fn quote_body(body: &QuoteBody) -> String {
     PLAIN.quote(body, 0)
 }
 
+/// An expression as source, on one line.
+#[must_use]
+pub fn expr(e: &Expr) -> String {
+    let text = PLAIN.expr(e, 0);
+    text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
 /// `decl` as source, each call site `spliced` names replaced by its splice and each comptime
 /// root `folded` names by its value; an untyped binding whose initializer folded gets its type. `None` for
 /// a generative type, a package `comptime` block, or a top-level `provide`.
@@ -138,12 +145,6 @@ fn string(text: &str) -> String {
         }
     }
     out + "\""
-}
-
-/// An expression as source.
-#[must_use]
-pub fn expr(e: &Expr) -> String {
-    PLAIN.expr(e, 0)
 }
 
 /// A pattern as source.

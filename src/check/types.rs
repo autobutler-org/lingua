@@ -2,7 +2,7 @@
 //! (docs/lingua1.md, Types > Ranges, Elimination and introduction, Arithmetic).
 
 use crate::ast::BinOp;
-use crate::tir::{Range, Symbol, SymbolKind, TirExpr, TirKind, Type, TypeKind};
+use crate::tir::{CmpOp, Range, Symbol, SymbolKind, TirExpr, TirKind, Type, TypeKind};
 
 pub const FULL: Range = Range {
     lo: i64::MIN,
@@ -75,6 +75,17 @@ pub fn subtype(symbols: &[Symbol], s: &Type, t: &Type) -> bool {
         }
         Type::Text => is_nominal_text(symbols, s),
         _ => false,
+    }
+}
+
+/// A range in a diagnostic: `1 through 100`, `at least 0`, or `50` for a single value.
+pub fn range_text(r: Range) -> String {
+    match (r.lo, r.hi) {
+        (lo, hi) if lo == hi => lo.to_string(),
+        (i64::MIN, i64::MAX) => "any `Int`".into(),
+        (lo, i64::MAX) => format!("at least {lo}"),
+        (i64::MIN, hi) => format!("at most {hi}"),
+        (lo, hi) => format!("{lo} through {hi}"),
     }
 }
 
@@ -268,6 +279,32 @@ pub fn max(a: Range, b: Range) -> Range {
     }
 }
 
+/// The one answer of `a op b` for every pair of operands; `None` if it depends on the values.
+pub fn decided(op: CmpOp, a: Range, b: Range) -> Option<bool> {
+    let less = |a: Range, b: Range| {
+        if a.hi < b.lo {
+            Some(true)
+        } else if a.lo >= b.hi {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let equal = if a.hi < b.lo || b.hi < a.lo {
+        Some(false)
+    } else {
+        (a.lo == a.hi && a == b).then_some(true)
+    };
+    match op {
+        CmpOp::Lt => less(a, b),
+        CmpOp::Gt => less(b, a),
+        CmpOp::Le => less(b, a).map(|v| !v),
+        CmpOp::Ge => less(a, b).map(|v| !v),
+        CmpOp::Eq => equal,
+        CmpOp::Ne => equal.map(|v| !v),
+    }
+}
+
 pub fn min(a: Range, b: Range) -> Range {
     Range {
         lo: a.lo.min(b.lo),
@@ -431,6 +468,37 @@ mod tests {
                     let all = || (a.lo..=a.hi).flat_map(|x| (b.lo..=b.hi).map(move |y| op(x, y)));
                     let want = all().min().zip(all().max());
                     assert_eq!(Some(range), want.map(|(lo, hi)| Range { lo, hi }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comparison_is_decided_exactly_when_every_small_pair_agrees() {
+        let holds = |op: CmpOp, x: i64, y: i64| match op {
+            CmpOp::Lt => x < y,
+            CmpOp::Gt => x > y,
+            CmpOp::Le => x <= y,
+            CmpOp::Ge => x >= y,
+            CmpOp::Eq => x == y,
+            CmpOp::Ne => x != y,
+        };
+        for op in [
+            CmpOp::Lt,
+            CmpOp::Gt,
+            CmpOp::Le,
+            CmpOp::Ge,
+            CmpOp::Eq,
+            CmpOp::Ne,
+        ] {
+            for a in small_ranges() {
+                for b in small_ranges() {
+                    let mut answers = (a.lo..=a.hi)
+                        .flat_map(|x| (b.lo..=b.hi).map(move |y| (x, y)))
+                        .map(|(x, y)| holds(op, x, y));
+                    let first = answers.next();
+                    let want = first.filter(|v| answers.all(|w| w == *v));
+                    assert_eq!(decided(op, a, b), want, "{op:?} {a:?} {b:?}");
                 }
             }
         }

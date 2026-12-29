@@ -261,14 +261,14 @@ A comparison is **decided** when the operand ranges give it one answer:
 
 - the condition is always false (the `then` block is dead);
 - the condition is always true and there is an `else`;
-- the condition is always true, the `then` block diverges, and statements follow the `if`.
+- the condition is always true, the `then` block diverges, and statements follow the `if` in its block.
 
 It is also reported at the range of a `for ... until` whose body never runs.
 
 It is not reported:
 
-- when the condition or range mentions at least one `const` and no runtime name;
-- inside a macro's splice, where the same quoted `if` serves calls with different ranges;
+- when the condition or range mentions at least one `const` and no runtime name. A call of a user function or of a resource operation, outside `comptime`, counts as a runtime name;
+- inside a macro's splice, where the same quoted `if` serves calls with different ranges, or when the whole condition is a splice;
 - for `assert`, which has no branch;
 - for `Bool` values. Only integer comparisons are decided.
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7. Item 6 and the `L040` and `L076` rows of item 8 landed with step 4. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The five list functions of items 4 and 7 landed with step 8. The self-update cost guarantee of item 4 waits for step 9.
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7. Item 6 and the `L040` and `L076` rows of item 8 landed with step 4. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The five list functions of items 4 and 7 landed with step 8. The self-update cost guarantee of item 4 waits for step 9. The `L082` part of item 8 landed with step 5.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -645,7 +645,7 @@ Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and c
 2. **Range arithmetic, no language change.** Done in #193. The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering. The range functions of `min` and `abs` came with step 7, which added the names.
 3. **Ranges decide acceptance.** Done in #194. Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
 4. **Guaranteed faults.** Done in #195. Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
-5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.
+5. **`L082`.** Done in #196. A test per row of the decided-condition table, per reported case, and per exemption.
 6. **`L083`.** Done in #197. After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** Done in #198. `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.
 8. **List functions.** Done in #199. `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.

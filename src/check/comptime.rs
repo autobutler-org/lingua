@@ -245,7 +245,8 @@ impl Checker<'_> {
         let body: Vec<_> = ex
             .body
             .iter()
-            .filter_map(|stmt| self.stmt(&mut cx, stmt).0)
+            .enumerate()
+            .filter_map(|(i, stmt)| self.stmt(&mut cx, stmt, i + 1 < ex.body.len()).0)
             .collect();
         let expect = match &ex.expect {
             Expect::Value(e) => self.synth(&mut cx, e).and_then(|e| {

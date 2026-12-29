@@ -23,11 +23,7 @@
             (statements
               (expr
                 (log
-                  (concat
-                    (text "never " : text)
-                    (local "j" : (bound 5 int-max))
-                    :
-                    text)
+                  (concat (text "never " : text) (local "j" : int) : text)
                   :
                   nothing))))
           (let "lo" (int -2 : int))

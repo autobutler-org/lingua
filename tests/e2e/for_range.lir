@@ -163,4 +163,4 @@ b18:
   ret v95
 
 site.0 fault L077 for_range.lf:1:1
-site.1 fault L040 for_range.lf:24:18
+site.1 fault L040 for_range.lf:25:18

@@ -398,13 +398,13 @@ impl Checker<'_> {
         // Statements between `provide`s run as one body; nothing flows between steps but
         // consts, which are already folded
         let mut steps = vec![Step::Run(Vec::new())];
-        for stmt in body {
+        for (i, stmt) in body.iter().enumerate() {
             if let Stmt::Provide { init, .. } = stmt {
                 if let Some(e) = self.check(&mut cx, init, &Type::TypeAst) {
                     steps.extend([Step::Provide(e), Step::Run(Vec::new())]);
                 }
             } else {
-                let (out, _) = self.stmt(&mut cx, stmt);
+                let (out, _) = self.stmt(&mut cx, stmt, i + 1 < body.len());
                 if let Some(Step::Run(last)) = steps.last_mut() {
                     last.extend(out);
                 }

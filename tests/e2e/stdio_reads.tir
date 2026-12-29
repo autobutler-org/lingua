@@ -21,12 +21,12 @@
             (local "line" : (result (nominal "StdinLine") (nominal "IoError")))
             (arms
               (arm
-                (variant "Ok" (variant "NextLine" (bind "text#73")))
+                (variant "Ok" (variant "NextLine" (bind "text#77")))
                 (statements
                   (return
                     (concat
                       (text "<" : text)
-                      (local "text#73" : text)
+                      (local "text#77" : text)
                       (text ">" : text)
                       :
                       text))))
@@ -34,21 +34,21 @@
                 (variant "Ok" (variant "EndOfInput"))
                 (statements (return (text "end" : text))))
               (arm
-                (variant "Err" (variant "NotUtf8" (bind "what#74")))
+                (variant "Err" (variant "NotUtf8" (bind "what#78")))
                 (statements
                   (return
                     (concat
                       (text "not utf8: " : text)
-                      (local "what#74" : text)
+                      (local "what#78" : text)
                       :
                       text))))
               (arm
-                (variant "Err" (variant "IoFailed" (bind "what#75")))
+                (variant "Err" (variant "IoFailed" (bind "what#79")))
                 (statements
                   (return
                     (concat
                       (text "failed: " : text)
-                      (local "what#75" : text)
+                      (local "what#79" : text)
                       :
                       text))))
               (arm
@@ -80,11 +80,11 @@
               (host-call stdio-read-all : (result text (nominal "IoError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "text#78"))
+                  (variant "Ok" (bind "text#82"))
                   (expr
                     (concat
                       (text "[" : text)
-                      (local "text#78" : text)
+                      (local "text#82" : text)
                       (text "]" : text)
                       :
                       text)))
