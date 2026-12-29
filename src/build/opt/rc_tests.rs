@@ -240,6 +240,29 @@ fn join_grows_a_sole_owner_in_place_and_copies_a_shared_one() {
 }
 
 #[test]
+fn the_list_functions_count_the_elements_they_share() {
+    with_machine(|m| {
+        let [a, b, c] = [1, 2, 3].map(|n| m.call("rt.int_to_text", &[n]).unwrap());
+        let list = m.list(&[a, b]);
+        let mut expect = |name: &str, args: &[u64], elems: &[u64], counts: [i64; 3]| {
+            let mut out = m.call(name, args).unwrap();
+            if matches!(name, "rt.slice.heap" | "rt.put.heap") {
+                out = m.load(out + 8);
+            }
+            assert_eq!(m.read_list(out), elems, "{name}");
+            assert_eq!([a, b, c].map(|v| count(m, v)), counts, "{name}");
+        };
+        // Each result keeps its elements, so the counts add up
+        expect("rt.slice.heap", &[list, 1, 2], &[b], [1, 2, 1]);
+        expect("rt.reverse.heap", &[list], &[b, a], [2, 3, 1]);
+        expect("rt.append.heap", &[list, c], &[a, b, c], [3, 4, 2]);
+        expect("rt.put.heap", &[list, 0, c], &[c, b], [3, 5, 3]);
+        expect("rt.repeat.heap", &[c, 3], &[c, c, c], [3, 5, 6]);
+        expect("rt.repeat.heap", &[c, 0], &[], [3, 5, 6]);
+    });
+}
+
+#[test]
 fn join_counts_the_elements_it_shares_and_moves_the_ones_it_need_not() {
     with_machine(|m| {
         let text = |m: &mut Machine| m.call("rt.int_to_text", &[7]).unwrap();

@@ -1,0 +1,196 @@
+(program
+  (main "main")
+  (module "slice" "slice.lf"
+    (functions
+      (fn "show"
+        (params (param "xs#73" (list text)))
+        text
+        pure
+        (examples
+          (example "two" function
+            (inputs
+              (input "xs#73"
+                (list (text "a" : text) (text "b" : text) : (list text))))
+            (value (text "2 [a] [b]" : text))))
+        (statements
+          (let "shown"
+            (concat
+              (call "length" (local "xs#73" : (list text)) : (bound 0 int-max))
+              :
+              text))
+          (for-list "x"
+            (local "xs#73" : (list text))
+            (statements
+              (set "shown"
+                (concat
+                  (local "shown" : text)
+                  (text " [" : text)
+                  (local "x" : text)
+                  (text "]" : text)
+                  :
+                  text))))
+          (return (local "shown" : text))))
+      (fn "cut"
+        (params
+          (param "xs#74" (list text))
+          (param "low#75" int)
+          (param "high" int))
+        text
+        pure
+        (examples
+          (example "middle" function
+            (inputs
+              (input "xs#74"
+                (list
+                  (text "a" : text)
+                  (text "b" : text)
+                  (text "c" : text)
+                  :
+                  (list text)))
+              (input "low#75" (int 1 : int))
+              (input "high" (int 2 : int)))
+            (value (text "1 [b]" : text)))
+          (example "high is past the end" function
+            (inputs
+              (input "xs#74" (list (text "a" : text) : (list text)))
+              (input "low#75" (int 0 : int))
+              (input "high" (int 2 : int)))
+            (value (text "out of range" : text))))
+        (statements
+          (match
+            (call "slice"
+              (local "xs#74" : (list text))
+              (local "low#75" : int)
+              (local "high" : int)
+              :
+              (result (list text) (nominal "BoundsError")))
+            (arms
+              (arm
+                (variant "Ok" (bind "part"))
+                (statements
+                  (return (call "show" (local "part" : (list text)) : text))))
+              (arm
+                (variant "Err" wild)
+                (statements (return (text "out of range" : text))))))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "xs#80"
+            (list
+              (concat (int 1 : int) : text)
+              (text "é" : text)
+              (concat (int 3 : int) : text)
+              :
+              (list text)))
+          (for-range "low#81"
+            (int -1 : int)
+            (int 5 : int)
+            (statements
+              (expr
+                (log
+                  (concat
+                    (local "low#81" : (bound -1 4))
+                    (text ": " : text)
+                    (call "cut"
+                      (local "xs#80" : (list text))
+                      (local "low#81" : (bound -1 4))
+                      (int 3 : int)
+                      :
+                      text)
+                    :
+                    text)
+                  :
+                  nothing))))
+          (expr
+            (log
+              (call "cut"
+                (local "xs#80" : (list text))
+                (int 0 : int)
+                (int 2 : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "cut"
+                (local "xs#80" : (list text))
+                (int 2 : int)
+                (int 1 : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "cut"
+                (local "xs#80" : (list text))
+                (int 0 : int)
+                (int 4 : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "cut"
+                (local "xs#80" : (list text))
+                (int 0 : int)
+                (int -1 : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "cut"
+                (list : (list text))
+                (int 0 : int)
+                (int 0 : int)
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "cut"
+                (local "xs#80" : (list text))
+                (int -9223372036854775807 : int)
+                (int int-max : int)
+                :
+                text)
+              :
+              nothing))
+          (let "nums"
+            (list
+              (int 10 : int)
+              (int 20 : int)
+              (int 30 : int)
+              (int 40 : int)
+              :
+              (list int)))
+          (let "middle"
+            (match
+              (call "slice"
+                (local "nums" : (list int))
+                (int 1 : int)
+                (int 3 : int)
+                :
+                (result (list int) (nominal "BoundsError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok"))
+                  (expr (local "ok" : (list int))))
+                (arm (variant "Err" wild) (statements (fail "inside"))))
+              :
+              (list int)))
+          (for-list "n"
+            (local "middle" : (list int))
+            (statements
+              (expr (log (concat (local "n" : int) : text) : nothing))))
+          (expr
+            (log (call "show" (local "xs#80" : (list text)) : text) : nothing))
+          (return (nothing : nothing)))))))

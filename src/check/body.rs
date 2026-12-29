@@ -2538,6 +2538,11 @@ impl Checker<'_> {
                     tx(ty, span, TirKind::Call(id, args))
                 }))
             }
+            prelude::SLICE
+            | prelude::REVERSE
+            | prelude::APPEND
+            | prelude::PUT
+            | prelude::REPEAT => self.list_call(cx, span, id, name, args),
             prelude::RECORD_FROM_COLUMNS
             | prelude::RECORD_FROM_FIELDS
             | prelude::SUM_FROM_VARIANTS
@@ -2592,6 +2597,98 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    // `slice`, `reverse`, `append`, `put`, or `repeat`. `T` is the element type of the list,
+    // or, with no list to read it from, the type `item` synthesizes.
+    fn list_call(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        id: SymbolId,
+        name: &str,
+        args: &[Arg],
+    ) -> Option<TirExpr> {
+        let list_of = |elem| Type::List(Box::new(elem));
+        let count = Type::Bound {
+            lo: 0,
+            hi: i64::MAX,
+        };
+        // For the naming rule, `T` is the type of any parameter it could be equal to
+        let params: &[(&str, Type)] = match id {
+            prelude::SLICE => &[
+                ("list", list_of(Type::Nothing)),
+                ("low", Type::Int),
+                ("high", Type::Int),
+            ],
+            prelude::REVERSE => &[("list", list_of(Type::Nothing))],
+            prelude::APPEND => &[("list", list_of(Type::Nothing)), ("item", Type::Nothing)],
+            prelude::PUT => &[
+                ("list", list_of(Type::Nothing)),
+                ("index", Type::Int),
+                ("item", Type::Int),
+            ],
+            _ => &[("item", count.clone()), ("count", count)],
+        };
+        let mut params: Vec<(String, Type)> = params
+            .iter()
+            .map(|(n, t)| ((*n).to_owned(), t.clone()))
+            .collect();
+        let matched = self.match_args(cx, span, name, &params, args)?;
+        let first = matched.args[0]?;
+        // The argument that gives `T`
+        let from_item = match id {
+            prelude::REPEAT => Some(0),
+            prelude::APPEND => {
+                matches!(first, Expr::ListLit(_, items, _) if items.is_empty()).then_some(1)
+            }
+            _ => None,
+        };
+        let source = from_item.unwrap_or(0);
+        let given = self.synth(cx, matched.args[source]?)?;
+        let elem = match (&given.ty, from_item) {
+            (ty, Some(_)) => ty.clone(),
+            (Type::List(elem), None) => elem.as_ref().clone(),
+            (ty, None) => {
+                let shown = self.show(ty);
+                let summary = format!("`{name}` needs a `List`, not `{shown}`");
+                self.report(cx.m, "L020", given.span, summary);
+                return None;
+            }
+        };
+        let list = list_of(elem.clone());
+        for (name, ty) in &mut params {
+            match name.as_str() {
+                "list" => *ty = list.clone(),
+                "item" => *ty = elem.clone(),
+                _ => {}
+            }
+        }
+        let mut given = Some(given);
+        let args: Vec<Option<TirExpr>> = matched
+            .args
+            .iter()
+            .zip(&params)
+            .enumerate()
+            .map(|(i, (arg, (_, ty)))| {
+                if i == source {
+                    given.take()
+                } else {
+                    self.check(cx, (*arg)?, ty)
+                }
+            })
+            .collect();
+        let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+        let ty = match id {
+            prelude::SLICE | prelude::PUT => Type::Result(
+                Box::new(list),
+                Box::new(Type::Nominal(prelude::BOUNDS_ERROR)),
+            ),
+            _ => list,
+        };
+        Some(self.in_source_order(cx, &matched.order, args, |args| {
+            tx(ty, span, TirKind::Call(id, args))
+        }))
     }
 
     fn field(&mut self, cx: &mut FnCx, span: Span, base: &Expr, field: &str) -> Option<TirExpr> {

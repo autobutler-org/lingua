@@ -995,6 +995,61 @@ fn the_scalar_and_text_functions_check_their_arguments() {
 }
 
 #[test]
+fn the_list_functions_take_their_element_type_from_the_list() {
+    for body in [
+        "  let xs: Result<List<Int>, BoundsError> = slice([1, 2], low: 0, high: n)",
+        "  let xs: List<Text> = slice(high: 1, low: 0, list: [\"a\"]) or fail \"no\"",
+        "  let xs: List<Text> = reverse([\"a\"])",
+        "  let xs: List<Int> = append([1], 2)",
+        "  let xs: List<Int> = append(item: 2, list: [1])",
+        // A literal adopts the element type
+        "  let cs: List<Cents> = []\n  let ds: List<Cents> = append(cs, 2)",
+        "  let cs: List<Cents> = [1]\n  let ds: List<Cents> = put(cs, index: n - 1, item: 2) or fail \"no\"",
+        "  let xs: List<List<Int>> = append([[1]], [])",
+        // With no list to read, it is the type of the item
+        "  let xs: List<Cents> = append([], c)",
+        "  let xs: List<Int> = append([], 1)",
+        "  let xs: List<Bool> = repeat(item: false, count: a)",
+        "  let xs: List<Cents> = repeat(count: max(a: 0, b: n), item: c)",
+    ] {
+        accepts(&ranged(body));
+    }
+    for (body, code) in [
+        ("  let xs = slice([1], 0, 1)", "L021"),
+        ("  let xs = put([1], 0, item: 1)", "L021"),
+        ("  let xs = put([1], 0, 1)", "L021"),
+        // `T` may be `Int`, so the rule does not look at the item
+        ("  let xs = put([\"a\"], 0, \"b\")", "L021"),
+        ("  let xs = repeat(\"a\", 2)", "L021"),
+        ("  let xs = reverse([])", "L020"),
+        ("  let xs = slice([], low: 0, high: 0)", "L020"),
+        ("  let xs = put([], index: 0, item: 1)", "L020"),
+        ("  let xs = append([], [])", "L020"),
+        ("  let xs = repeat(item: [], count: 1)", "L020"),
+        ("  let xs = reverse(\"a\")", "L020"),
+        ("  let xs = append(1, 1)", "L020"),
+        ("  let xs = append([1], \"a\")", "L020"),
+        ("  let xs = put([1], index: \"a\", item: 1)", "L020"),
+        ("  let xs = slice([1], low: 0, high: \"a\")", "L020"),
+        // `slice` and `put` return a `Result`
+        ("  let xs: List<Int> = slice([1], low: 0, high: 1)", "L020"),
+        ("  let xs: List<Int> = put([1], index: 0, item: 1)", "L020"),
+        // `List` is invariant
+        ("  let xs: List<Int> = append([], c)", "L020"),
+        (
+            "  let cs: List<Cents> = []\n  let ds = append(cs, n)",
+            "L023",
+        ),
+        ("  let xs = repeat(item: 1, count: n)", "L023"),
+        ("  let xs = repeat(item: 1, count: -1)", "L024"),
+        // The names are taken
+        ("  let put = 1", "L013"),
+    ] {
+        rejects(&ranged(body), code);
+    }
+}
+
+#[test]
 fn l049_primitive_is_only_money_percent() {
     let money = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/money.lf"),
