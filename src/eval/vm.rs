@@ -2,7 +2,7 @@
 //! frame stack, so Lingua recursion uses no Rust stack. `compile.rs` is the instruction set.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Cursor, ErrorKind, Read as _, Write};
 use std::rc::Rc;
 
@@ -26,6 +26,19 @@ pub(super) enum Stdout {
     Logs,
     /// The host's (`lingua run`).
     Host(Box<dyn Write>),
+}
+
+/// Files by path.
+pub(super) type TextFiles = BTreeMap<Text, Text>;
+
+/// What `fs.read_text` and `fs.write_text` act on.
+pub(super) enum Disk {
+    /// An example's files, compared with the `after` of its `FsScript`.
+    Model(TextFiles),
+    /// Nothing: every path is `AccessDenied` (the playground).
+    Refused,
+    /// The host's (`lingua run`).
+    Host,
 }
 
 /// Where a call returns to.
@@ -62,6 +75,9 @@ pub(super) struct Machine<'a> {
     pub stdout: Stdout,
     /// The `stdout` the running example's `StdioScript` expects.
     pub want_stdout: Option<Text>,
+    pub disk: Disk,
+    /// The files the running example's `FsScript` expects.
+    pub want_files: Option<TextFiles>,
     /// The submit op and the values it received, in order. A call of that op records its
     /// argument instead of popping a script.
     pub sink: Option<(SymbolId, Vec<Value>)>,
@@ -158,6 +174,8 @@ impl<'a> Machine<'a> {
             stdin: Box::new(std::io::empty()),
             stdout: Stdout::Text(String::new()),
             want_stdout: None,
+            disk: Disk::Model(TextFiles::new()),
+            want_files: None,
             sink: None,
             module: 0,
             last: 0,
@@ -181,6 +199,8 @@ impl<'a> Machine<'a> {
         self.stdin = Box::new(std::io::empty());
         self.stdout = Stdout::Text(String::new());
         self.want_stdout = None;
+        self.disk = Disk::Model(TextFiles::new());
+        self.want_files = None;
     }
 
     /// Counts what each function uses from here to the next `reset`, when `on`.
@@ -646,6 +666,14 @@ impl<'a> Machine<'a> {
                 let text = text(&self.pop())?;
                 self.write_stdout(span, &text)?
             }
+            Op::Host(HostOp::FsReadText) => {
+                let path = text(&self.pop())?;
+                self.read_text(span, &path)?
+            }
+            Op::Host(HostOp::FsWriteText) => {
+                let (text, path) = (text(&self.pop())?, text(&self.pop())?);
+                self.write_text(span, path, text)?
+            }
             Op::Missing(id) => return Err(Stop::Missing(id)),
             Op::ClockNow if self.live_clock => Value::Int(super::unix_seconds()),
             Op::ClockNow => self.unscript(span, "clock")?,
@@ -784,6 +812,50 @@ impl<'a> Machine<'a> {
             match &mut self.stdout {
                 Stdout::Text(out) => out.push_str(text),
                 _ => self.logs.push_str(text),
+            }
+        }
+        self.variant(span, prelude::OK, Some(Value::Nothing))
+    }
+
+    fn read_text(&mut self, span: Span, path: &Text) -> Eval<Value> {
+        let text = match &self.disk {
+            Disk::Refused => return self.io_err(span, prelude::ACCESS_DENIED, path),
+            // The host's paths end at a U+0000, so the rest would be lost
+            _ if path.contains('\0') => return self.io_err(span, prelude::PATH_NOT_FOUND, path),
+            Disk::Model(files) => match files.get(path) {
+                Some(text) => Value::Text(text.clone()),
+                None => return self.io_err(span, prelude::PATH_NOT_FOUND, path),
+            },
+            Disk::Host => {
+                let mut bytes = Vec::new();
+                // One byte more than the heap holds, so an endless file stops here
+                let read = std::fs::File::open(&**path)
+                    .and_then(|file| file.take(HEAP as u64 + 1).read_to_end(&mut bytes));
+                match read {
+                    Err(error) => return self.io_error(span, &error, path),
+                    Ok(n) if n > HEAP => return Err(Stop::Heap(self.at(span))),
+                    Ok(_) => {}
+                }
+                let Ok(text) = String::from_utf8(bytes) else {
+                    return self.io_err(span, prelude::NOT_UTF8, path);
+                };
+                self.text(span, text)?
+            }
+        };
+        self.variant(span, prelude::OK, Some(text))
+    }
+
+    fn write_text(&mut self, span: Span, path: Text, text: Text) -> Eval<Value> {
+        match &mut self.disk {
+            Disk::Refused => return self.io_err(span, prelude::ACCESS_DENIED, &path),
+            _ if path.contains('\0') => return self.io_err(span, prelude::PATH_NOT_FOUND, &path),
+            Disk::Model(files) => {
+                files.insert(path, text);
+            }
+            Disk::Host => {
+                if let Err(error) = std::fs::write(&*path, &*text) {
+                    return self.io_error(span, &error, &path);
+                }
             }
         }
         self.variant(span, prelude::OK, Some(Value::Nothing))

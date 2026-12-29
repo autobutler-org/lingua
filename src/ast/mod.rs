@@ -141,6 +141,7 @@ pub enum Effect {
     ReadsNet,
     ReadsFs,
     ReadsCatalog,
+    WritesFs,
     Reads(String),
     Writes(String),
 }
@@ -298,6 +299,7 @@ pub enum Expr {
     TypeQuote(Span, Box<TypeExpr>),
     ClockNow(Span),
     FsRead(Span, Box<Expr>, bool, bool),         // named, broken
+    HostFs(Span, HostFsOp, Vec<Arg>, bool),      // broken
     CatalogColumns(Span, Box<Expr>, bool, bool), // named, broken
 }
 
@@ -327,7 +329,26 @@ impl Expr {
             | Expr::TypeQuote(span, ..)
             | Expr::ClockNow(span)
             | Expr::FsRead(span, ..)
+            | Expr::HostFs(span, ..)
             | Expr::CatalogColumns(span, ..) => *span,
+        }
+    }
+}
+
+/// A runtime file operation, on the keyword `fs`.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum HostFsOp {
+    ReadText,
+    WriteText,
+}
+
+impl HostFsOp {
+    /// The word after `fs.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            HostFsOp::ReadText => "read_text",
+            HostFsOp::WriteText => "write_text",
         }
     }
 }

@@ -9,6 +9,7 @@ use crate::build::link::slot;
 use crate::build::lir::{Abi, RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, LABEL, Prog, RET, TEXT};
 use crate::build::runtime::OOM;
+use crate::build::runtime::host::OpenFlags;
 
 /// What a host adapter may use of the stack.
 pub const ADAPTER_STACK: i64 = 1 << 20;
@@ -32,6 +33,11 @@ pub const MAP_PRIVATE_ANONYMOUS: i64 = 0x22;
 pub const CLOCK_REALTIME: i64 = 0;
 pub const AFFINITY_BYTES: i64 = 128;
 pub const AT_FDCWD: i64 = -100;
+/// `O_CLOEXEC`, and to write also `O_WRONLY`, `O_CREAT`, and `O_TRUNC`.
+pub const OPEN_FLAGS: OpenFlags = OpenFlags {
+    read: 0x8_0000,
+    write: 0x8_0000 | 0x1 | 0x40 | 0x200,
+};
 pub const SIGSET_BYTES: i64 = 8;
 /// The same on darwin.
 pub const SIGPIPE: i64 = 13;

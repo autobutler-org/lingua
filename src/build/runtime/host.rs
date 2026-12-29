@@ -1,12 +1,12 @@
-//! The routines behind `stdio` and host adapters (docs/runtime-resources.md). Only a program that
-//! uses one, whose [`LirProgram::host`](crate::build::lir::LirProgram) is set, links them, their data, and
-//! the shims they call: `rt.sys_read(fd, ptr, len) -> n`, `rt.sys_open(path, flags, mode) -> fd`,
-//! `rt.sys_close(fd)`, and `rt.sys_ignore_sigpipe()`. With these, `rt.sys_write` too returns a
-//! negative error number on failure.
+//! The routines behind `stdio`, runtime `fs`, and host adapters (docs/runtime-resources.md). Only a
+//! program that uses one, whose [`LirProgram::host`](crate::build::lir::LirProgram) is set, links
+//! them, their data, and the shims they call: `rt.sys_read(fd, ptr, len) -> n`,
+//! `rt.sys_open(path, flags, mode) -> fd`, `rt.sys_close(fd)`, and `rt.sys_ignore_sigpipe()`. With
+//! these, `rt.sys_write` too returns a negative error number on failure.
 
 use super::{
-    BinOp, CmpOp, EINTR, END_OF_INPUT, FnBuilder, LirFn, Profile, RoData, VReg, add, add_n, map,
-    set_const, sub, text_block, utf8_lead, var,
+    BinOp, CmpOp, EINTR, END_OF_INPUT, FnBuilder, LirFn, Profile, RoData, VReg, add, add_n,
+    at_once, map, set_const, sub, text_block, utf8_lead, var,
 };
 
 /// The stdin buffer, the offsets in it of the first byte not yet read and of the end, and
@@ -29,6 +29,17 @@ const O_RDWR: i64 = 2;
 /// is longer too.
 const MAX_LEN: i64 = 1 << 48;
 
+/// The mode of a new file, before the umask.
+const CREATE_MODE: i64 = 0o666;
+/// What a file's text first has room for: with its header, the largest pooled block.
+const FILE_ROOM: i64 = 4096 - 24;
+
+/// A target's `open` flags to read a file, and to create or truncate one and write it.
+pub struct OpenFlags {
+    pub read: i64,
+    pub write: i64,
+}
+
 const STDIN: i64 = 0;
 const STDOUT: i64 = 1;
 const STDERR: i64 = 2;
@@ -43,9 +54,9 @@ const ACCESS_DENIED: i64 = 1;
 const NOT_UTF8: i64 = 2;
 const IO_FAILED: i64 = 3;
 
-/// The routines for `profile`, in layout order.
+/// The routines for `profile` on the target of `flags`, in layout order.
 #[must_use]
-pub fn functions(profile: Profile) -> Vec<LirFn> {
+pub fn functions(profile: Profile, flags: &OpenFlags) -> Vec<LirFn> {
     let counted = profile == Profile::Release;
     vec![
         host_init(),
@@ -54,6 +65,10 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         stdin_line(counted),
         stdin_all(counted),
         stdout_write(),
+        open(counted),
+        file_text(counted),
+        fs_read(counted, flags.read),
+        fs_write(counted, flags.write),
         utf8_valid(),
         io_error(),
         host_scratch(),
@@ -124,15 +139,7 @@ fn stdin_fill() -> LirFn {
         b.mov(buffer, base);
     });
     let fd = b.konst(STDIN);
-    let interrupted = b.konst(EINTR);
-    let n = var(&mut b, interrupted);
-    b.while_(
-        |b| b.cmp_imm(CmpOp::Eq, n, EINTR),
-        |b| {
-            let read = b.call("rt.sys_read", &[fd, buffer, size]);
-            b.mov(n, read);
-        },
-    );
+    let n = read(&mut b, fd, buffer, size);
     let some = b.cmp(CmpOp::Lt, zero, n);
     b.if_(some, |b| {
         b.store(position_sym, 0, zero);
@@ -233,11 +240,29 @@ fn stdin_text(counted: bool) -> LirFn {
     b.finish()
 }
 
-// Returns an `Err` instead of `text` when it is a `-errno` or not UTF-8
-fn check_input(b: &mut FnBuilder, text: VReg, counted: bool) {
-    let zero = b.konst(0);
-    let failed = b.cmp(CmpOp::Lt, text, zero);
-    b.if_(failed, |b| ret_io_error(b, text, STDIN_NAME));
+// What `rt.sys_read` returns, after a retry for each EINTR
+fn read(b: &mut FnBuilder, fd: VReg, to: VReg, size: VReg) -> VReg {
+    let interrupted = b.konst(EINTR);
+    let n = var(b, interrupted);
+    b.while_(
+        |b| b.cmp_imm(CmpOp::Eq, n, EINTR),
+        |b| {
+            let read = b.call("rt.sys_read", &[fd, to, size]);
+            b.mov(n, read);
+        },
+    );
+    n
+}
+
+// Returns an `Err` instead of `text` when it is a `-errno` or not UTF-8. `subject` is what the
+// error names, with a reference for it to own
+fn check_input(
+    b: &mut FnBuilder,
+    text: VReg,
+    counted: bool,
+    subject: impl Fn(&mut FnBuilder) -> VReg,
+) {
+    ret_if_negative(b, text, &subject);
     let len = b.load(text, 0);
     let bytes = add_n(b, text, 8);
     let valid = b.call("rt.utf8_valid", &[bytes, len]);
@@ -247,7 +272,7 @@ fn check_input(b: &mut FnBuilder, text: VReg, counted: bool) {
             b.call_void("rt.free", &[text]);
         }
         let tag = b.konst(NOT_UTF8);
-        let subject = b.addr(STDIN_NAME);
+        let subject = subject(b);
         let error = variant(b, tag, subject);
         let err = b.call("rt.err", &[error]);
         b.ret(Some(err));
@@ -265,7 +290,7 @@ fn stdin_line(counted: bool) -> LirFn {
         let ok = b.call("rt.ok", &[end]);
         b.ret(Some(ok));
     });
-    check_input(&mut b, text, counted);
+    check_input(&mut b, text, counted, |b| b.addr(STDIN_NAME));
     let next_line = b.konst(0);
     let line = variant(&mut b, next_line, text);
     let ok = b.call("rt.ok", &[line]);
@@ -284,7 +309,7 @@ fn stdin_all(counted: bool) -> LirFn {
         let empty = b.call("rt.text_new", &[zero]);
         b.mov(text, empty);
     });
-    check_input(&mut b, text, counted);
+    check_input(&mut b, text, counted, |b| b.addr(STDIN_NAME));
     let ok = b.call("rt.ok", &[text]);
     b.ret(Some(ok));
     b.finish()
@@ -299,7 +324,131 @@ fn stdout_write() -> LirFn {
     let len = b.load(0, 0);
     let bytes = add_n(&mut b, 0, 8);
     let status = b.call("rt.write_all", &[fd, bytes, len]);
-    b.if_(status, |b| ret_io_error(b, status, STDOUT_NAME));
+    ret_if_negative(&mut b, status, |b| b.addr(STDOUT_NAME));
+    let nothing = b.konst(0);
+    let ok = b.call("rt.ok", &[nothing]);
+    b.ret(Some(ok));
+    b.finish()
+}
+
+// rt.open(path, flags) -> fd, or -errno. `open` takes a copy of `path` that ends in U+0000. One
+// that holds a U+0000 names no file, and is not cut short to one that does
+fn open(counted: bool) -> LirFn {
+    let mut b = FnBuilder::new("rt.open", 2, None);
+    let len = b.load(0, 0);
+    let size = add_n(&mut b, len, 1);
+    let copy = b.call("rt.alloc", &[size]);
+    let bytes = add_n(&mut b, 0, 8);
+    b.call_void("rt.copy", &[copy, bytes, len]);
+    let zero = b.konst(0);
+    let end = add(&mut b, copy, len);
+    b.store8(end, 0, zero);
+    let missing = b.konst(-ENOENT);
+    let fd = var(&mut b, missing);
+    let i = var(&mut b, zero);
+    b.while_(
+        |b| {
+            let at = add(b, copy, i);
+            b.load8(at, 0)
+        },
+        |b| b.add_imm(i, 1),
+    );
+    let whole = b.cmp(CmpOp::Eq, i, len);
+    b.if_(whole, |b| {
+        let mode = b.konst(CREATE_MODE);
+        let opened = b.call("rt.sys_open", &[copy, 1, mode]);
+        b.mov(fd, opened);
+    });
+    if counted {
+        b.call_void("rt.free", &[copy]);
+    }
+    b.ret(Some(fd));
+    b.finish()
+}
+
+// rt.file_text(fd) -> text: all that is left to read, or -errno. Its bytes may not be UTF-8.
+fn file_text(counted: bool) -> LirFn {
+    let mut b = FnBuilder::new("rt.file_text", 1, None);
+    let zero = b.konst(0);
+    let first = b.konst(FILE_ROOM);
+    let room = var(&mut b, first);
+    let new = b.call("rt.text_new", &[room]);
+    let text = var(&mut b, new);
+    let len = var(&mut b, zero);
+    let more = b.konst(1);
+    let more = var(&mut b, more);
+    b.while_(
+        |_| more,
+        |b| {
+            let full = b.cmp(CmpOp::Eq, len, room);
+            b.if_(full, |b| {
+                // Doubled, so that a long text is copied O(1) times per byte
+                b.bin_into(room, BinOp::Add, room, room);
+                let wider = b.call("rt.text_new", &[room]);
+                let to = add_n(b, wider, 8);
+                let from = add_n(b, text, 8);
+                b.call_void("rt.copy", &[to, from, len]);
+                if counted {
+                    b.call_void("rt.free", &[text]);
+                }
+                b.mov(text, wider);
+            });
+            let left = sub(b, room, len);
+            let size = at_once(b, left);
+            let to = add(b, text, len);
+            let to = add_n(b, to, 8);
+            let n = read(b, 0, to, size);
+            let failed = b.cmp(CmpOp::Lt, n, zero);
+            b.if_(failed, |b| {
+                if counted {
+                    b.call_void("rt.free", &[text]);
+                }
+                b.ret(Some(n));
+            });
+            b.bin_into(len, BinOp::Add, len, n);
+            b.mov(more, n);
+        },
+    );
+    b.store(text, 0, len);
+    b.ret(Some(text));
+    b.finish()
+}
+
+// The path a routine was given as its first argument, with one more owner for an error to be it
+fn path(counted: bool) -> impl Fn(&mut FnBuilder) -> VReg {
+    move |b| {
+        if counted {
+            b.call_void("rt.inc", &[0]);
+        }
+        0
+    }
+}
+
+// rt.fs_read(path) -> Result<Text, IoError>
+fn fs_read(counted: bool, flags: i64) -> LirFn {
+    let mut b = FnBuilder::new("rt.fs_read", 1, None);
+    let flags = b.konst(flags);
+    let fd = b.call("rt.open", &[0, flags]);
+    ret_if_negative(&mut b, fd, path(counted));
+    let text = b.call("rt.file_text", &[fd]);
+    b.call_void("rt.sys_close", &[fd]);
+    check_input(&mut b, text, counted, path(counted));
+    let ok = b.call("rt.ok", &[text]);
+    b.ret(Some(ok));
+    b.finish()
+}
+
+// rt.fs_write(path, text) -> Result<Nothing, IoError>
+fn fs_write(counted: bool, flags: i64) -> LirFn {
+    let mut b = FnBuilder::new("rt.fs_write", 2, None);
+    let flags = b.konst(flags);
+    let fd = b.call("rt.open", &[0, flags]);
+    ret_if_negative(&mut b, fd, path(counted));
+    let len = b.load(1, 0);
+    let bytes = add_n(&mut b, 1, 8);
+    let status = b.call("rt.write_all", &[fd, bytes, len]);
+    b.call_void("rt.sys_close", &[fd]);
+    ret_if_negative(&mut b, status, path(counted));
     let nothing = b.konst(0);
     let ok = b.call("rt.ok", &[nothing]);
     b.ret(Some(ok));
@@ -373,12 +522,16 @@ fn io_error() -> LirFn {
     b.finish()
 }
 
-fn ret_io_error(b: &mut FnBuilder, negative: VReg, subject: &str) {
+// Returns the `Err` for `status` when it is a `-errno`. The error owns `subject`
+fn ret_if_negative(b: &mut FnBuilder, status: VReg, subject: impl Fn(&mut FnBuilder) -> VReg) {
     let zero = b.konst(0);
-    let errno = sub(b, zero, negative);
-    let subject = b.addr(subject);
-    let err = b.call("rt.io_error", &[errno, subject]);
-    b.ret(Some(err));
+    let failed = b.cmp(CmpOp::Lt, status, zero);
+    b.if_(failed, |b| {
+        let errno = sub(b, zero, status);
+        let subject = subject(b);
+        let err = b.call("rt.io_error", &[errno, subject]);
+        b.ret(Some(err));
+    });
 }
 
 // A sum's `{tag, payload}` block, which takes over `payload`

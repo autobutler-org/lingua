@@ -8,7 +8,7 @@
 
 use super::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
-    Module, Param, Pattern, QuoteBody, ResourceEffect, Stmt, TextPart, TypeExpr,
+    HostFsOp, Module, Param, Pattern, QuoteBody, ResourceEffect, Stmt, TextPart, TypeExpr,
 };
 
 const WIDTH: usize = 80;
@@ -238,6 +238,7 @@ fn effect_sexpr(effect: &Effect) -> Sexpr {
         Effect::ReadsNet => atom("reads-net"),
         Effect::ReadsFs => atom("reads-fs"),
         Effect::ReadsCatalog => atom("reads-catalog"),
+        Effect::WritesFs => atom("writes-fs"),
         Effect::Reads(resource) => node("reads", [string(resource)]),
         Effect::Writes(resource) => node("writes", [string(resource)]),
     }
@@ -434,6 +435,17 @@ fn expr_sexpr(expr: &Expr) -> Sexpr {
         Expr::FsRead(_, path, named, broken) => node(
             "fs-read",
             [expr_sexpr(path), boolean(*named), boolean(*broken)],
+        ),
+        Expr::HostFs(_, op, args, broken) => node(
+            "host-fs",
+            [
+                atom(match op {
+                    HostFsOp::ReadText => "read-text",
+                    HostFsOp::WriteText => "write-text",
+                }),
+                labeled("args", args, arg_sexpr),
+                boolean(*broken),
+            ],
         ),
         Expr::CatalogColumns(_, table, named, broken) => node(
             "catalog-columns",

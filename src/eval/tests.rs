@@ -648,8 +648,14 @@ fn percent_is_the_allowlisted_primitive() {
 // Testing, Parity).
 #[test]
 fn the_interpreter_matches_the_e2e_fixtures() {
-    // Native-only behavior: `L077`. The tail calls have a test of their own, less deep.
-    const NATIVE_ONLY: [&str; 3] = ["deep_recursion", "tail_recursion", "mutual_recursion"];
+    // Native-only behavior: `L077`. The tail calls have a test of their own, less deep. `run_main`
+    // has no files; tests/build_stdio.rs compares `lingua run` with the binary on them.
+    const NATIVE_ONLY: [&str; 4] = [
+        "deep_recursion",
+        "tail_recursion",
+        "mutual_recursion",
+        "fs_files",
+    ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e");
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
@@ -1140,7 +1146,7 @@ fn run_config(argv: &[&str]) -> super::RunConfig {
         program_name: "prog.lf".to_owned(),
         fuel: None,
         live_clock: true,
-        live_stdio: false,
+        live_host: false,
         trace: false,
     }
 }
@@ -1363,5 +1369,126 @@ end fn main
     assert_eq!(
         super::run_main(&program, 1_000).as_deref(),
         Some("one\ntwo;three\nfour\nend\n")
+    );
+}
+
+// The design's `trim_file`
+fn trim_file() -> String {
+    let doc = include_str!("../../docs/runtime-resources.md");
+    let (_, rest) = doc.split_once("```lingua\nfn trim_file").unwrap();
+    format!("fn trim_file{}", rest.split_once("```").unwrap().0)
+}
+
+#[test]
+fn fs_examples_run_on_a_model_of_the_host() {
+    assert_eq!(summaries(&trim_file()), [""; 0]);
+    let wrong = trim_file().replace(r#"text: "hi")"#, r#"text: "ho")"#);
+    assert_eq!(
+        diagnostics(&wrong)[0].to_string(),
+        r#"L043: example "trims in place" expected "ho" got "hi" at path "a.txt"
+  --> m.lf:9:5
+   |
+ 9 |     -> Ok(nothing)
+   |     ^^^^^^^^^^^^^^
+   |
+   = help: at fs.after["a.txt"]: expected "ho", got "hi"
+"#
+    );
+    // The arrow is compared first
+    let both = wrong.replacen("-> Ok(nothing)", "-> Err(PathNotFound(\"b\"))", 1);
+    assert_eq!(
+        summaries(&both),
+        ["L043: example \"trims in place\" expected Err(PathNotFound(\"b\")) got Ok(nothing)"]
+    );
+}
+
+fn fs_fn(before: &str, after: &str, expect: &str, body: &str) -> String {
+    let files = |files: &str| {
+        let files = files.split_whitespace().map(|file| {
+            let (path, text) = file.split_once('=').unwrap();
+            format!("TextFile(path: \"{path}\", text: \"{text}\")")
+        });
+        files.collect::<Vec<_>>().join(", ")
+    };
+    let (before, after) = (files(before), files(after));
+    format!(
+        "fn f() -> Result<Text, IoError>
+  writes fs
+  example \"e\"
+    fs: FsScript(before: [{before}], after: [{after}])
+    -> {expect}
+  end
+
+{body}
+end fn f
+"
+    )
+}
+
+#[test]
+fn files_compare_as_a_set_and_the_last_text_wins() {
+    let write = "  fs.write_text(path: \"b\", text: \"2\") or return
+  let a = fs.read_text(\"a\") or return
+  fs.write_text(text: a, path: \"./a\") or return
+  return fs.read_text(\"b\")";
+    let run = |before, after| summaries(&fs_fn(before, after, "Ok(\"2\")", write));
+    assert_eq!(run("a=0 a=1", "b=2 ./a=1 a=1"), [""; 0]);
+    assert_eq!(run("a=0 a=1", "b=0 ./a=1 a=1 b=2"), [""; 0]);
+    assert_eq!(
+        run("a=1 c=3", "a=1 ./a=1 b=2"),
+        ["L043: example \"e\" expected no file got \"3\" at path \"c\""]
+    );
+    assert_eq!(
+        run("a=1", "a=1 ./a=1 b=2 d=4"),
+        ["L043: example \"e\" expected \"4\" got no file at path \"d\""]
+    );
+    // After an expected exception too
+    let fails = "  fs.write_text(path: \"a\", text: \"1\") or return\n  fail \"stop\"";
+    let run = |after| summaries(&fs_fn("", after, "exception \"stop\"", fails));
+    assert_eq!(run("a=1"), [""; 0]);
+    assert_eq!(
+        run(""),
+        ["L043: example \"e\" expected no file got \"1\" at path \"a\""]
+    );
+}
+
+#[test]
+fn file_texts_count_toward_the_heap() {
+    let body = "  var text: Text = \"0123456789abcdef\"
+  for i in 0 until 20
+    set text = \"{text}{text}\"
+  end
+  for i in 0 until 5
+    fs.write_text(path: \"{i}\", text: \"{text}{i}\") or return
+  end
+  return Ok(\"\")";
+    assert_eq!(
+        summaries(&fs_fn("", "", "Ok(\"\")", body)),
+        ["L047: example \"e\" exceeded the 64 MiB heap limit"]
+    );
+}
+
+#[test]
+fn the_playground_has_no_files() {
+    let source = "fn main() -> Nothing
+  writes fs
+
+  match fs.write_text(path: \"a\", text: \"\")
+    Err(AccessDenied(path)) -> log(\"write {path}\")
+    Ok(_) -> log(\"ok\")
+    Err(_) -> log(\"other\")
+  end
+  match fs.read_text(\"/etc/hosts\")
+    Err(AccessDenied(path)) -> log(\"read {path}\")
+    Ok(_) -> log(\"ok\")
+    Err(_) -> log(\"other\")
+  end
+  return nothing
+end fn main
+";
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    assert_eq!(
+        super::run_main(&program, 1_000).as_deref(),
+        Some("write a\nread /etc/hosts\n")
     );
 }

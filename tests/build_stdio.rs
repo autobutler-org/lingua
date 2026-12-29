@@ -1,4 +1,4 @@
-//! `stdio` in a native binary against `lingua run`: for each program and way of starting it, both
+//! `stdio` and runtime `fs` in a native binary against `lingua run`: for each program and way of starting it, both
 //! must write the same stdout and stderr and exit with the same code. Every link mode of this host
 //! runs, each in both profiles.
 #![cfg(any(
@@ -52,6 +52,46 @@ fn main() -> Nothing
 
   log(shown(EndOfInput))
   return nothing
+end fn main
+";
+
+/// Reads the file stdin names, writes it trimmed to that path and `.out`, and says what happened.
+const FILES: &str = "fn shown(error: IoError) -> Text
+  pure
+  example \"a refused file\"
+    error: AccessDenied(\"a\")
+    -> \"denied <a>\"
+  end
+
+  match error
+    PathNotFound(path) -> return \"not found <{path}>\"
+    AccessDenied(path) -> return \"denied <{path}>\"
+    NotUtf8(path) -> return \"not utf8 <{path}>\"
+    IoFailed(path) -> return \"failed <{path}>\"
+  end
+end fn shown
+
+fn main() -> Int in 0 through 255
+  writes stdio
+  writes fs
+
+  let path = stdio.read_all() or return 9
+  let read = fs.read_text(path)
+  let text = match read
+    Ok(got) -> trim(got)
+    Err(_) -> \"new\"
+  end
+  let said = match read
+    Ok(_) -> \"\"
+    Err(error) -> \"read: {shown(error)}\\n\"
+  end
+  stdio.write_stdout(said) or return 9
+  match fs.write_text(path: \"{path}.out\", text: text)
+    Ok(_) -> return 0
+    Err(error) ->
+      stdio.write_stdout(\"write: {shown(error)}\\n\") or return 9
+      return 1
+  end
 end fn main
 ";
 
@@ -255,4 +295,126 @@ fn a_program_can_name_the_end_of_input_without_stdio() {
     let (dir, commands) = commands("unread", UNREAD);
     let got = same(&commands, |words| command(&dir, words).output().unwrap());
     assert_eq!(got, (String::new(), "end\n".to_owned(), 0));
+}
+
+#[test]
+fn files_are_read_and_written_the_same_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, commands) = commands("files", FILES);
+    let path = |name: &str| dir.join(name);
+    let long = "é".repeat(200_000);
+    std::fs::write(path("long"), format!(" {long}\n")).unwrap();
+    std::fs::write(path("empty"), "").unwrap();
+    std::fs::write(path("bad"), b"a\xff").unwrap();
+    std::fs::write(path("refused"), "x").unwrap();
+    std::fs::create_dir(path("dir")).unwrap();
+    std::fs::create_dir(path("dir2.out")).unwrap();
+    std::fs::set_permissions(path("refused"), PermissionsExt::from_mode(0o000)).unwrap();
+    let absolute = path("long").to_str().unwrap().to_owned();
+    // The path, what the program prints, and what it leaves in `PATH.out`
+    let mut cases = vec![
+        ("long", String::new(), Some(&*long)),
+        (&*absolute, String::new(), Some(&*long)),
+        ("./dir/../empty", String::new(), Some("")),
+        (
+            "missing",
+            "read: not found <missing>\n".to_owned(),
+            Some("new"),
+        ),
+        ("bad", "read: not utf8 <bad>\n".to_owned(), Some("new")),
+        ("dir", "read: failed <dir>\n".to_owned(), Some("new")),
+        (
+            "dir2",
+            "read: not found <dir2>\nwrite: failed <dir2.out>\n".to_owned(),
+            None,
+        ),
+        (
+            "none/a",
+            "read: not found <none/a>\nwrite: not found <none/a.out>\n".to_owned(),
+            None,
+        ),
+        (
+            "long/a",
+            "read: failed <long/a>\nwrite: failed <long/a.out>\n".to_owned(),
+            None,
+        ),
+        // Cut at the U+0000, this would read `long` and write over it
+        (
+            "long\0",
+            "read: not found <long\0>\nwrite: not found <long\0.out>\n".to_owned(),
+            None,
+        ),
+    ];
+    // Nothing is refused to root
+    if File::open(path("refused")).is_err() {
+        cases.push((
+            "refused",
+            "read: denied <refused>\n".to_owned(),
+            Some("new"),
+        ));
+    }
+    for (name, stdout, left) in cases {
+        let out = path(&format!("{}.out", name.replace('\0', "")));
+        let got = same(&commands, |words| {
+            // Longer than what replaces it, which is truncated
+            if left.is_some() {
+                std::fs::write(&out, "x".repeat(500_000)).unwrap();
+            }
+            let output = piped(&dir, words, name.as_bytes());
+            if let Some(left) = left {
+                assert!(
+                    std::fs::read_to_string(&out).unwrap() == left,
+                    "{words:?}: {name:?}"
+                );
+            }
+            output
+        });
+        assert_eq!(
+            got,
+            (stdout, String::new(), i32::from(left.is_none())),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(path("long")).unwrap(),
+        format!(" {long}\n")
+    );
+}
+
+#[test]
+fn a_refused_write_and_the_mode_of_a_new_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, commands) = commands("modes", FILES);
+    let out = dir.join("a.out");
+    let expected = dir.join("expected");
+    File::create(&expected).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode();
+    let got = same(&commands, |words| {
+        let _ = std::fs::remove_file(&out);
+        let output = piped(&dir, words, b"a");
+        assert_eq!(mode(&out), mode(&expected), "{words:?}");
+        output
+    });
+    assert_eq!(got.2, 0);
+    std::fs::set_permissions(&out, PermissionsExt::from_mode(0o444)).unwrap();
+    // Nothing is refused to root
+    if File::options().write(true).open(&out).is_err() {
+        let got = same(&commands, |words| piped(&dir, words, b"a"));
+        let stdout = "read: not found <a>\nwrite: denied <a.out>\n";
+        assert_eq!(got, (stdout.to_owned(), String::new(), 1));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+    }
+}
+
+// In a closed stdout's place, the file would receive what the program prints
+#[test]
+fn a_file_does_not_take_a_closed_descriptor() {
+    let (dir, commands) = commands("closed_files", FILES);
+    let got = same(&commands, |words| {
+        let shell = ["sh", "-c", "exec \"$@\" >&-", "sh"].map(str::to_owned);
+        let output = piped(&dir, &[&shell[..], words].concat(), b"a");
+        assert_eq!(std::fs::read_to_string(dir.join("a.out")).unwrap(), "new");
+        output
+    });
+    assert_eq!(got, (String::new(), String::new(), 0));
 }

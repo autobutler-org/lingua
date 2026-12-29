@@ -430,6 +430,8 @@ impl Names<'_> {
                     HostOp::StdioReadLine => "stdio-read-line",
                     HostOp::StdioReadAll => "stdio-read-all",
                     HostOp::StdioWriteStdout => "stdio-write-stdout",
+                    HostOp::FsReadText => "fs-read-text",
+                    HostOp::FsWriteText => "fs-write-text",
                 }))
                 .chain(args.iter().map(|arg| self.expr(arg)))
                 .collect(),
@@ -600,6 +602,7 @@ fn effect(effect: &Effect) -> Sexpr {
         Effect::ReadsNet => atom("reads-net"),
         Effect::ReadsFs => atom("reads-fs"),
         Effect::ReadsCatalog => atom("reads-catalog"),
+        Effect::WritesFs => atom("writes-fs"),
         Effect::Reads(resource) => node("reads", [string(resource)]),
         Effect::Writes(resource) => node("writes", [string(resource)]),
     }

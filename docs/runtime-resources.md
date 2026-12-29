@@ -242,7 +242,7 @@ end fn trim_file
 - `write_stdout` appends to an output text and returns `Ok(nothing)`.
 - `read_text` of a path that is not in the set is `Err(PathNotFound(path))`. `write_text` adds the file or replaces its text. Paths compare as text, with no normalization.
 - A list of `TextFile`s is applied as writes in list order, so a repeated path takes the last text. The order of `after` does not matter.
-- When the body ends, by a return or by an expected exception, the runner compares the arrow first, then the output text with `stdout`, or the file set with `after`. A difference is `L043`, and its `help:` path starts at `stdio.stdout` or `fs.after`.
+- When the body ends, by a return or by an expected exception, the runner compares the arrow first, then the output text with `stdout`, or the file set with `after`. A difference is `L043`, and its `help:` path starts at `stdio.stdout`, or at `fs.after["a.txt"]` for the first path whose file differs.
 - One operation costs one step of fuel. The texts count toward the 64 MiB heap.
 
 A `main` with several effect lines binds each resource it names. `main` may still have zero examples.

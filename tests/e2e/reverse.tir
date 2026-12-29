@@ -3,23 +3,23 @@
   (module "reverse" "reverse.lf"
     (functions
       (fn "show"
-        (params (param "xs#76" (list text)))
+        (params (param "xs#82" (list text)))
         text
         pure
         (examples
           (example "two" function
             (inputs
-              (input "xs#76"
+              (input "xs#82"
                 (list (text "a" : text) (text "b" : text) : (list text))))
             (value (text "2 [a] [b]" : text))))
         (statements
           (let "shown"
             (concat
-              (call "length" (local "xs#76" : (list text)) : (bound 0 int-max))
+              (call "length" (local "xs#82" : (list text)) : (bound 0 int-max))
               :
               text))
           (for-list "x"
-            (local "xs#76" : (list text))
+            (local "xs#82" : (list text))
             (statements
               (set "shown"
                 (concat
@@ -36,7 +36,7 @@
         pure
         (examples)
         (statements
-          (let "xs#79"
+          (let "xs#85"
             (list
               (concat (int 1 : int) : text)
               (text "é" : text)
@@ -46,7 +46,7 @@
           (expr
             (log
               (call "show"
-                (call "reverse" (local "xs#79" : (list text)) : (list text))
+                (call "reverse" (local "xs#85" : (list text)) : (list text))
                 :
                 text)
               :
@@ -55,7 +55,7 @@
             (log
               (call "show"
                 (call "reverse"
-                  (call "reverse" (local "xs#79" : (list text)) : (list text))
+                  (call "reverse" (local "xs#85" : (list text)) : (list text))
                   :
                   (list text))
                 :
@@ -63,7 +63,7 @@
               :
               nothing))
           (expr
-            (log (call "show" (local "xs#79" : (list text)) : text) : nothing))
+            (log (call "show" (local "xs#85" : (list text)) : text) : nothing))
           (expr
             (log
               (call "show"

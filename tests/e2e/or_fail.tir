@@ -18,8 +18,8 @@
                 (result (bound 1 100) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#75"))
-                  (expr (local "ok#75" : (bound 1 100))))
+                  (variant "Ok" (bind "ok#81"))
+                  (expr (local "ok#81" : (bound 1 100))))
                 (arm (variant "Err" wild) (statements (fail "not a percent"))))
               :
               (bound 1 100)))
@@ -42,8 +42,8 @@
                 (result (bound 1 100) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#77"))
-                  (expr (local "ok#77" : (bound 1 100))))
+                  (variant "Ok" (bind "ok#83"))
+                  (expr (local "ok#83" : (bound 1 100))))
                 (arm (variant "Err" wild) (statements (fail "not a percent"))))
               :
               (bound 1 100)))

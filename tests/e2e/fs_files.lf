@@ -1,0 +1,51 @@
+// Reads and writes files in the working directory, with counted paths and texts
+fn shown(result: Result<Text, IoError>) -> Text
+  pure
+  example "a text"
+    result: Ok("a")
+    -> "<a>"
+  end
+
+  match result
+    Ok(text) -> return "<{text}>"
+    Err(PathNotFound(path)) -> return "not found: {path}"
+    Err(AccessDenied(path)) -> return "denied: {path}"
+    Err(NotUtf8(path)) -> return "not utf8: {path}"
+    Err(IoFailed(path)) -> return "failed: {path}"
+  end
+end fn shown
+
+fn trim_file(path: Text) -> Result<Nothing, IoError>
+  writes fs
+  example "trims in place"
+    fs: FsScript(
+      before: [TextFile(path: "a.txt", text: " hi \n")],
+      after: [TextFile(path: "a.txt", text: "hi")],
+    )
+    path: "a.txt"
+    -> Ok(nothing)
+  end
+  example "a missing file"
+    fs: FsScript(before: [], after: [])
+    path: "a.txt"
+    -> Err(PathNotFound("a.txt"))
+  end
+
+  let text = fs.read_text(path) or return
+  return fs.write_text(path: path, text: trim(text))
+end fn trim_file
+
+fn main() -> Int in 0 through 255
+  writes fs
+
+  for i in 0 until 3
+    let path = "file{i}.txt"
+    log(shown(fs.read_text(path)))
+    fs.write_text(path: path, text: " text {i}\n") or return 1
+    log(shown(fs.read_text(path)))
+    trim_file(path) or return 2
+    log(shown(fs.read_text(path)))
+  end
+  log(shown(fs.read_text("file3.txt")))
+  return 0
+end fn main

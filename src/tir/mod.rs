@@ -209,7 +209,8 @@ pub struct TirExample {
     pub kind: ExampleKind,
     pub inputs: Vec<(SymbolId, TirExpr)>,
     /// The binding for each resource or clock effect; at most one, except on `main`. A list of
-    /// returns, or `Text` for `reads stdio` and `StdioScript` for `writes stdio`.
+    /// returns, or a model of the host: `Text` for `reads stdio`, `StdioScript` for `writes stdio`,
+    /// `List<TextFile>` for `reads fs`, and `FsScript` for `writes fs`.
     pub scripts: Vec<(Effect, TirExpr)>,
     /// A package example's statements; empty for a function example.
     pub body: Vec<TirStmt>,
@@ -314,6 +315,10 @@ pub enum HostOp {
     StdioReadAll,
     /// `Result<Nothing, IoError>`, of one `Text`
     StdioWriteStdout,
+    /// `Result<Text, IoError>`, of a path
+    FsReadText,
+    /// `Result<Nothing, IoError>`, of a path and a text
+    FsWriteText,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -373,7 +378,7 @@ pub enum TirKind {
     /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
     /// only; never in the runtime residue.
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
-    /// An operation of the prelude resource `stdio`, performed by the host.
+    /// An operation of the prelude resource `stdio` or `fs`, performed by the host.
     HostCall(HostOp, Vec<TirExpr>),
     /// An operation of a user resource, which `TirProgram.resources` describes.
     ResourceCall(SymbolId, Vec<TirExpr>),
@@ -544,8 +549,12 @@ pub mod prelude {
     pub const NET_ERROR: SymbolId = 71;
     pub const NET_UNAVAILABLE: SymbolId = 72;
     pub const BAD_STATUS: SymbolId = 73;
+    /// For examples. Its fields, `path` and `text`, follow it.
+    pub const TEXT_FILE: SymbolId = 74;
+    /// For examples. Its fields, `before` and `after`, follow it.
+    pub const FS_SCRIPT: SymbolId = 77;
     /// The first id after the prelude.
-    pub const END: SymbolId = 74;
+    pub const END: SymbolId = 80;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -760,6 +769,23 @@ pub mod prelude {
             variant("NetUnavailable", NET_ERROR, 0, Some(Type::Text)),
             variant("BadStatus", NET_ERROR, 1, Some(Type::Int)),
         ]);
+        let files = Type::List(Box::new(Type::Nominal(TEXT_FILE)));
+        symbols.extend([
+            symbol(
+                "TextFile",
+                SymbolKind::Type(TypeKind::Product),
+                Type::Nominal(TEXT_FILE),
+            ),
+            field("path", TEXT_FILE, 0, Type::Text),
+            field("text", TEXT_FILE, 1, Type::Text),
+            symbol(
+                "FsScript",
+                SymbolKind::Type(TypeKind::Product),
+                Type::Nominal(FS_SCRIPT),
+            ),
+            field("before", FS_SCRIPT, 0, files.clone()),
+            field("after", FS_SCRIPT, 1, files),
+        ]);
         symbols
     }
 
@@ -858,6 +884,10 @@ pub mod prelude {
             assert_eq!(
                 [STDIO, END_OF_INPUT, IO_ERROR, IO_FAILED, STDIO_SCRIPT].map(name),
                 ["stdio", "EndOfInput", "IoError", "IoFailed", "StdioScript"]
+            );
+            assert_eq!(
+                [TEXT_FILE, TEXT_FILE + 2, FS_SCRIPT, FS_SCRIPT + 2].map(name),
+                ["TextFile", "text", "FsScript", "after"]
             );
         }
     }

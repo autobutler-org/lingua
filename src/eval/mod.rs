@@ -34,7 +34,7 @@ use crate::tir::{
 };
 pub use coverage::{Coverage, CoverageReport, FnCoverage};
 pub use profile::{Costs, RootCost, examples_table};
-use vm::{Machine, Stdout};
+use vm::{Disk, Machine, Stdout, TextFiles};
 
 /// Each product's field names and types, in declaration order.
 pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
@@ -104,6 +104,26 @@ impl std::ops::Deref for Text {
     type Target = str;
     fn deref(&self) -> &str {
         &self.0.data
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Text {}
+
+impl PartialOrd for Text {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Text {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        str::cmp(self, other)
     }
 }
 
@@ -421,6 +441,18 @@ pub(crate) fn diff_values(
     }
 }
 
+// The files a list of `TextFile`s writes, in list order
+fn text_files(items: &[Value]) -> Eval<TextFiles> {
+    let file = |item: &Value| match item {
+        Value::Record(prelude::TEXT_FILE, fields) => match &fields[..] {
+            [Value::Text(path), Value::Text(text)] => Ok((path.clone(), text.clone())),
+            _ => Err(internal("a `TextFile` without two texts")),
+        },
+        v => Err(internal(&format!("expected a `TextFile`, found {v:?}"))),
+    };
+    items.iter().map(file).collect()
+}
+
 // The source text `span` covers on its first line
 pub(crate) fn snippet(source: &str, span: Span) -> String {
     let line = source
@@ -573,8 +605,33 @@ impl<'a> Machine<'a> {
         Some(self.diagnostic(summary.0, arrow, summary.1))
     }
 
-    // `L043` when the example wrote other text to stdout than its `StdioScript` says
+    // `L043` when the example left other output or files than its scripts say
     fn unwritten(&self, label: &str, arrow: At) -> Option<Diagnostic> {
+        self.wrong_stdout(label, arrow)
+            .or_else(|| self.wrong_files(label, arrow))
+    }
+
+    // At the first path, in text order, whose file differs
+    fn wrong_files(&self, label: &str, arrow: At) -> Option<Diagnostic> {
+        let (Some(want), Disk::Model(got)) = (&self.want_files, &self.disk) else {
+            return None;
+        };
+        let path = want
+            .keys()
+            .chain(got.keys())
+            .filter(|path| want.get(*path) != got.get(*path))
+            .min()?;
+        let shown = |files: &TextFiles| {
+            let file = files.get(path).map(|text| quote(text));
+            file.unwrap_or_else(|| "no file".to_owned())
+        };
+        let (want, got, path) = (shown(want), shown(got), quote(path));
+        let summary = format!("example \"{label}\" expected {want} got {got} at path {path}");
+        let help = format!("at fs.after[{path}]: expected {want}, got {got}");
+        Some(self.diagnostic("L043", arrow, summary).help(help))
+    }
+
+    fn wrong_stdout(&self, label: &str, arrow: At) -> Option<Diagnostic> {
         let (Some(want), Stdout::Text(got)) = (&self.want_stdout, &self.stdout) else {
             return None;
         };
@@ -655,9 +712,22 @@ impl<'a> Machine<'a> {
         for (effect, script) in &ex.scripts {
             let name = match effect {
                 Effect::Reads(resource) | Effect::Writes(resource) => resource,
+                Effect::ReadsFs | Effect::WritesFs => "fs",
                 _ => "clock",
             };
             let items = match &self.eval(m, &[], Some(script))? {
+                Value::List(items) if name == "fs" => {
+                    self.disk = Disk::Model(text_files(items)?);
+                    continue;
+                }
+                Value::Record(prelude::FS_SCRIPT, fields) => {
+                    let [Value::List(before), Value::List(after)] = &fields[..] else {
+                        return Err(internal("an `FsScript` without two lists"));
+                    };
+                    self.disk = Disk::Model(text_files(before)?);
+                    self.want_files = Some(text_files(after)?);
+                    continue;
+                }
                 Value::List(items) => items.iter().cloned().collect(),
                 Value::Text(stdin) => {
                     self.script_stdin(script.span, stdin)?;
@@ -994,7 +1064,7 @@ pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<St
         program_name: String::new(),
         fuel: Some(fuel),
         live_clock: false,
-        live_stdio: false,
+        live_host: false,
         trace: false,
     };
     let help = "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap";
@@ -1012,9 +1082,10 @@ pub struct RunConfig {
     pub fuel: Option<u64>,
     /// `clock.now` reads the host's Unix seconds.
     pub live_clock: bool,
-    /// `stdio` acts on the process's stdin and stdout, and `log` writes each line to stderr as
-    /// it runs. Otherwise stdin is empty, and what both write is buffered in call order.
-    pub live_stdio: bool,
+    /// `stdio` acts on the process's stdin and stdout, `fs` on the host's files, and `log` writes
+    /// each line to stderr as it runs. Otherwise stdin is empty, what `stdio` and `log` write is
+    /// buffered in call order, and `fs` is refused.
+    pub live_host: bool,
     /// Adds a table of what each function used after everything else.
     pub trace: bool,
 }
@@ -1102,7 +1173,7 @@ fn interpret_main(
 ) -> (String, u8) {
     let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
     machine.live_clock = config.live_clock;
-    machine.stream_logs = config.live_stdio;
+    machine.stream_logs = config.live_host;
     let Some((_, f)) = machine.function(program.main) else {
         return ("internal error: the program has no `main`\n".to_owned(), 1);
     };
@@ -1114,7 +1185,9 @@ fn interpret_main(
     let fuel = config.fuel.unwrap_or(u64::MAX);
     machine.reset(fuel);
     machine.stdout = Stdout::Logs;
-    if config.live_stdio {
+    machine.disk = Disk::Refused;
+    if config.live_host {
+        machine.disk = Disk::Host;
         let (stdin, stdout) = match host_stdio() {
             Ok(streams) => streams,
             Err(error) => return (format!("error: cannot open stdin and stdout: {error}\n"), 1),

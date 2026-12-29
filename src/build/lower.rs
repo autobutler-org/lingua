@@ -833,6 +833,8 @@ impl<'a> FnLowerer<'a, '_> {
                     HostOp::StdioReadLine => "rt.stdin_line",
                     HostOp::StdioReadAll => "rt.stdin_all",
                     HostOp::StdioWriteStdout => "rt.stdout_write",
+                    HostOp::FsReadText => "rt.fs_read",
+                    HostOp::FsWriteText => "rt.fs_write",
                 };
                 self.b.call(routine, &values)
             }
@@ -1417,9 +1419,9 @@ fn lower_fn<'a>(
     })
 }
 
-// rt.entry: `rt.host_init` if the program uses `stdio` or an adapter, `Process` if `main` takes it,
-// `main` (padded to `width`), then exit with its integer, or 0 when it returns `Nothing`. `exit` is
-// the shim: with an adapter, the one that flushes C stdio
+// rt.entry: `rt.host_init` if the program uses `stdio`, `fs`, or an adapter, `Process` if `main`
+// takes it, `main` (padded to `width`), then exit with its integer, or 0 when it returns `Nothing`.
+// `exit` is the shim: with an adapter, the one that flushes C stdio
 fn entry(
     main: &str,
     takes_process: bool,

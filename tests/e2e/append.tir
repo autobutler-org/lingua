@@ -4,23 +4,23 @@
     (types (type "Cents" (newtype int (range 0 int-max))))
     (functions
       (fn "show"
-        (params (param "xs#77" (list text)))
+        (params (param "xs#83" (list text)))
         text
         pure
         (examples
           (example "two" function
             (inputs
-              (input "xs#77"
+              (input "xs#83"
                 (list (text "a" : text) (text "b" : text) : (list text))))
             (value (text "2 [a] [b]" : text))))
         (statements
           (let "shown"
             (concat
-              (call "length" (local "xs#77" : (list text)) : (bound 0 int-max))
+              (call "length" (local "xs#83" : (list text)) : (bound 0 int-max))
               :
               text))
           (for-list "x"
-            (local "xs#77" : (list text))
+            (local "xs#83" : (list text))
             (statements
               (set "shown"
                 (concat
@@ -37,15 +37,15 @@
         pure
         (examples)
         (statements
-          (let "xs#80" (list : (list text)))
+          (let "xs#86" (list : (list text)))
           (for-range "i"
             (int 0 : int)
             (int 4 : int)
             (statements
-              (let "before" (local "xs#80" : (list text)))
-              (set "xs#80"
+              (let "before" (local "xs#86" : (list text)))
+              (set "xs#86"
                 (call "append"
-                  (local "xs#80" : (list text))
+                  (local "xs#86" : (list text))
                   (concat (local "i" : (bound 0 3)) : text)
                   :
                   (list text)))
@@ -54,20 +54,20 @@
                   (concat
                     (call "show" (local "before" : (list text)) : text)
                     (text " then " : text)
-                    (call "show" (local "xs#80" : (list text)) : text)
+                    (call "show" (local "xs#86" : (list text)) : text)
                     :
                     text)
                   :
                   nothing))))
           (let "two"
             (call "append"
-              (local "xs#80" : (list text))
+              (local "xs#86" : (list text))
               (text "é" : text)
               :
               (list text)))
           (let "other"
             (call "append"
-              (local "xs#80" : (list text))
+              (local "xs#86" : (list text))
               (text "è" : text)
               :
               (list text)))

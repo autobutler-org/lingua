@@ -48,8 +48,8 @@ pub struct LirProgram {
     pub sites: Vec<Site>,
     /// The types of heap blocks, for `opt::rc`. `Release` only.
     pub shapes: Vec<Shape>,
-    /// The module index and span of the first operation of `stdio` or a user resource. `None` for a
-    /// program that has none, which links nothing of [`runtime::host`](super::runtime::host).
+    /// The module index and span of the first operation of `stdio`, `fs`, or a user resource. `None`
+    /// for a program that has none, which links nothing of [`runtime::host`](super::runtime::host).
     pub host: Option<(u32, Span)>,
     /// The functions that the host stubs call through import slots, which host adapters export.
     pub imports: Vec<SymName>,

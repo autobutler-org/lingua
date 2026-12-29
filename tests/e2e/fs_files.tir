@@ -1,0 +1,240 @@
+(program
+  (main "main")
+  (module "fs_files" "fs_files.lf"
+    (functions
+      (fn "shown"
+        (params (param "result" (result text (nominal "IoError"))))
+        text
+        pure
+        (examples
+          (example "a text" function
+            (inputs
+              (input "result"
+                (variant "Ok"
+                  (text "a" : text)
+                  :
+                  (result text (nominal "IoError")))))
+            (value (text "<a>" : text))))
+        (statements
+          (match
+            (local "result" : (result text (nominal "IoError")))
+            (arms
+              (arm
+                (variant "Ok" (bind "text#85"))
+                (statements
+                  (return
+                    (concat
+                      (text "<" : text)
+                      (local "text#85" : text)
+                      (text ">" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "PathNotFound" (bind "path#86")))
+                (statements
+                  (return
+                    (concat
+                      (text "not found: " : text)
+                      (local "path#86" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "AccessDenied" (bind "path#87")))
+                (statements
+                  (return
+                    (concat
+                      (text "denied: " : text)
+                      (local "path#87" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "NotUtf8" (bind "path#88")))
+                (statements
+                  (return
+                    (concat
+                      (text "not utf8: " : text)
+                      (local "path#88" : text)
+                      :
+                      text))))
+              (arm
+                (variant "Err" (variant "IoFailed" (bind "path#89")))
+                (statements
+                  (return
+                    (concat
+                      (text "failed: " : text)
+                      (local "path#89" : text)
+                      :
+                      text))))))))
+      (fn "trim_file"
+        (params (param "path#84" text))
+        (result nothing (nominal "IoError"))
+        writes-fs
+        (examples
+          (example "trims in place" function
+            (inputs (input "path#84" (text "a.txt" : text)))
+            (script writes-fs
+              (record "FsScript"
+                (list
+                  (record "TextFile"
+                    (text "a.txt" : text)
+                    (text " hi \n" : text)
+                    :
+                    (nominal "TextFile"))
+                  :
+                  (list (nominal "TextFile")))
+                (list
+                  (record "TextFile"
+                    (text "a.txt" : text)
+                    (text "hi" : text)
+                    :
+                    (nominal "TextFile"))
+                  :
+                  (list (nominal "TextFile")))
+                :
+                (nominal "FsScript")))
+            (value
+              (variant "Ok"
+                (nothing : nothing)
+                :
+                (result nothing (nominal "IoError")))))
+          (example "a missing file" function
+            (inputs (input "path#84" (text "a.txt" : text)))
+            (script writes-fs
+              (record "FsScript"
+                (list : (list (nominal "TextFile")))
+                (list : (list (nominal "TextFile")))
+                :
+                (nominal "FsScript")))
+            (value
+              (variant "Err"
+                (variant "PathNotFound"
+                  (text "a.txt" : text)
+                  :
+                  (nominal "IoError"))
+                :
+                (result nothing (nominal "IoError"))))))
+        (statements
+          (let "text#92"
+            (match
+              (host-call fs-read-text
+                (local "path#84" : text)
+                :
+                (result text (nominal "IoError")))
+              (arms
+                (arm
+                  (variant "Ok" (bind "ok#91"))
+                  (expr (local "ok#91" : text)))
+                (arm
+                  (variant "Err" (bind "err"))
+                  (statements
+                    (return
+                      (variant "Err"
+                        (local "err" : (nominal "IoError"))
+                        :
+                        (result nothing (nominal "IoError")))))))
+              :
+              text))
+          (return
+            (host-call fs-write-text
+              (local "path#84" : text)
+              (call "trim" (local "text#92" : text) : text)
+              :
+              (result nothing (nominal "IoError"))))))
+      (fn "main"
+        (params)
+        (bound 0 255)
+        writes-fs
+        (examples)
+        (statements
+          (for-range "i"
+            (int 0 : int)
+            (int 3 : int)
+            (statements
+              (let "path#94"
+                (concat
+                  (text "file" : text)
+                  (local "i" : (bound 0 2))
+                  (text ".txt" : text)
+                  :
+                  text))
+              (expr
+                (log
+                  (call "shown"
+                    (host-call fs-read-text
+                      (local "path#94" : text)
+                      :
+                      (result text (nominal "IoError")))
+                    :
+                    text)
+                  :
+                  nothing))
+              (expr
+                (match
+                  (host-call fs-write-text
+                    (local "path#94" : text)
+                    (concat
+                      (text " text " : text)
+                      (local "i" : (bound 0 2))
+                      (text "\n" : text)
+                      :
+                      text)
+                    :
+                    (result nothing (nominal "IoError")))
+                  (arms
+                    (arm
+                      (variant "Ok" (bind "ok#95"))
+                      (expr (local "ok#95" : nothing)))
+                    (arm
+                      (variant "Err" wild)
+                      (statements (return (int 1 : (bound 0 255))))))
+                  :
+                  nothing))
+              (expr
+                (log
+                  (call "shown"
+                    (host-call fs-read-text
+                      (local "path#94" : text)
+                      :
+                      (result text (nominal "IoError")))
+                    :
+                    text)
+                  :
+                  nothing))
+              (expr
+                (match
+                  (call "trim_file"
+                    (local "path#94" : text)
+                    :
+                    (result nothing (nominal "IoError")))
+                  (arms
+                    (arm
+                      (variant "Ok" (bind "ok#96"))
+                      (expr (local "ok#96" : nothing)))
+                    (arm
+                      (variant "Err" wild)
+                      (statements (return (int 2 : (bound 0 255))))))
+                  :
+                  nothing))
+              (expr
+                (log
+                  (call "shown"
+                    (host-call fs-read-text
+                      (local "path#94" : text)
+                      :
+                      (result text (nominal "IoError")))
+                    :
+                    text)
+                  :
+                  nothing))))
+          (expr
+            (log
+              (call "shown"
+                (host-call fs-read-text
+                  (text "file3.txt" : text)
+                  :
+                  (result text (nominal "IoError")))
+                :
+                text)
+              :
+              nothing))
+          (return (int 0 : (bound 0 255))))))))

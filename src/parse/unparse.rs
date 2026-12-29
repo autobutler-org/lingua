@@ -442,6 +442,10 @@ impl Printer {
             Effect::ReadsNet => reads(self, kw(Keyword::Net)),
             Effect::ReadsFs => reads(self, kw(Keyword::Fs)),
             Effect::ReadsCatalog => reads(self, kw(Keyword::Catalog)),
+            Effect::WritesFs => {
+                self.w(kw(Keyword::Writes));
+                self.w(kw(Keyword::Fs));
+            }
             Effect::Reads(name) => reads(self, name_kind(name)),
             Effect::Writes(name) => {
                 self.w(kw(Keyword::Writes));
@@ -753,6 +757,18 @@ impl Printer {
             }
             // A sole broken list or call argument the author started on the `(` line hugs the
             // parentheses, as in `sum_from_variants([` ... `])`
+            Expr::HostFs(_, op, args, broken) => {
+                self.t(kw(Keyword::Fs));
+                self.t(TokenKind::Dot);
+                self.t(TokenKind::Identifier(op.name().to_string()));
+                self.delimited(
+                    (TokenKind::LeftParen, TokenKind::RightParen),
+                    args,
+                    *broken,
+                    true,
+                    Self::arg,
+                );
+            }
             Expr::Call(_, callee, args, true) if matches!(args.as_slice(), [arg] if hugs(arg, callee)) =>
             {
                 self.expr(callee, POSTFIX);

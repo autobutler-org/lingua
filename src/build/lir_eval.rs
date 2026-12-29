@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, LirProgram, RoData, Term, site_symbol};
+use super::target::linux_amd64::OPEN_FLAGS;
 use super::{Profile, runtime};
 
 const NULL_PAGE: usize = 0x1000;
@@ -37,6 +38,12 @@ pub struct Machine<'a> {
     /// What each `sys_read` gives: bytes, of which a short buffer leaves the rest for the next, or
     /// a negative error number. No bytes, or nothing left here, is the end of input.
     pub stdin: VecDeque<Result<Vec<u8>, i64>>,
+    /// The files by path, in place of the host's.
+    pub files: HashMap<Vec<u8>, Vec<u8>>,
+    /// What opening a file, reading one, or writing one returns instead.
+    pub file_fails: [Option<i64>; 3],
+    // The path each descriptor over 2 was opened with, and how much of the file it has read
+    opened: HashMap<u64, (Vec<u8>, usize)>,
     /// The open descriptors.
     pub descriptors: BTreeSet<u64>,
     pub open_fails: bool,
@@ -73,6 +80,9 @@ impl<'a> Machine<'a> {
             writes: 0,
             stdout_fails: None,
             stdin: VecDeque::new(),
+            files: HashMap::new(),
+            file_fails: [None; 3],
+            opened: HashMap::new(),
             descriptors: [0, 1, 2].into(),
             open_fails: false,
             sigpipe_ignored: false,
@@ -207,6 +217,7 @@ impl<'a> Machine<'a> {
         self.call("rt.die", &[report]).unwrap_err()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn shim(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         Ok(match name {
             "rt.sys_write" => {
@@ -223,12 +234,30 @@ impl<'a> Machine<'a> {
                 let bytes = self.mem[at..at + len].to_vec();
                 match args[0] {
                     1 => self.stdout.extend(bytes),
-                    _ => self.stderr.extend(bytes),
+                    2 => self.stderr.extend(bytes),
+                    fd => {
+                        if let Some(error) = self.file_fails[2] {
+                            return Ok(error.cast_unsigned());
+                        }
+                        let (path, _) = &self.opened[&fd];
+                        self.files.get_mut(path).unwrap().extend(bytes);
+                    }
                 }
                 len as u64
             }
             "rt.sys_read" => {
-                assert_eq!(args[0], 0, "only stdin is modeled");
+                if let Some((path, read)) = self.opened.get_mut(&args[0]) {
+                    if let Some(error) = self.file_fails[1] {
+                        return Ok(error.cast_unsigned());
+                    }
+                    let rest = &self.files[path][*read..];
+                    let bytes = rest[..rest.len().min(usize::try_from(args[2]).unwrap())].to_vec();
+                    *read += bytes.len();
+                    let at = self.index(args[1], bytes.len());
+                    self.mem[at..at + bytes.len()].copy_from_slice(&bytes);
+                    return Ok(bytes.len() as u64);
+                }
+                assert_eq!(args[0], 0, "a read of a descriptor that is not open");
                 let mut bytes = match self.stdin.pop_front() {
                     None => return Ok(0),
                     Some(Err(error)) => return Ok(error.cast_unsigned()),
@@ -245,14 +274,35 @@ impl<'a> Machine<'a> {
             }
             "rt.sys_open" if self.open_fails => (-2i64).cast_unsigned(),
             "rt.sys_open" => {
-                let at = self.index(args[0], 10);
-                assert_eq!(&self.mem[at..at + 10], b"/dev/null\0");
+                let at = self.index(args[0], 1);
+                let len = self.mem[at..].iter().position(|&byte| byte == 0).unwrap();
+                let path = self.mem[at..at + len].to_vec();
+                let file = path != b"/dev/null";
+                if file {
+                    if let Some(error) = self.file_fails[0] {
+                        return Ok(error.cast_unsigned());
+                    }
+                    assert_eq!(args[2], 0o666);
+                    let flags = args[1].cast_signed();
+                    if flags == OPEN_FLAGS.write {
+                        self.files.insert(path.clone(), Vec::new());
+                    } else {
+                        assert_eq!(flags, OPEN_FLAGS.read);
+                        if !self.files.contains_key(&path) {
+                            return Ok((-2i64).cast_unsigned());
+                        }
+                    }
+                }
                 let fd = (0..64).find(|fd| !self.descriptors.contains(fd)).unwrap();
                 self.descriptors.insert(fd);
+                if file {
+                    self.opened.insert(fd, (path, 0));
+                }
                 fd
             }
             "rt.sys_close" => {
                 assert!(self.descriptors.remove(&args[0]), "close of {}", args[0]);
+                self.opened.remove(&args[0]);
                 0
             }
             "rt.sys_ignore_sigpipe" => {
@@ -517,7 +567,7 @@ pub fn run_with_stdin(
         .chain([&program.entry])
         .cloned()
         .chain(runtime::functions(profile))
-        .chain(runtime::host::functions(profile))
+        .chain(runtime::host::functions(profile, &OPEN_FLAGS))
         .collect();
     let mut machine = Machine::new(&owned, &program.rodata, profile);
     machine.max_depth = max_depth;

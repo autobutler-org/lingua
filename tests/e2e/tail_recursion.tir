@@ -3,28 +3,28 @@
   (module "tail_recursion" "tail_recursion.lf"
     (functions
       (fn "depth"
-        (params (param "n#77" int) (param "acc#78" int))
+        (params (param "n#83" int) (param "acc#84" int))
         int
         pure
         (examples
           (example "three levels" function
-            (inputs (input "n#77" (int 3 : int)) (input "acc#78" (int 0 : int)))
+            (inputs (input "n#83" (int 3 : int)) (input "acc#84" (int 0 : int)))
             (value (int 3 : int))))
         (statements
           (if
-            (cmp eq (local "n#77" : int) (int 0 : int) : bool)
-            (then (return (local "acc#78" : int)))
+            (cmp eq (local "n#83" : int) (int 0 : int) : bool)
+            (then (return (local "acc#84" : int)))
             (else))
           (return
             (call "depth"
               (sub
-                (local "n#77" : int)
+                (local "n#83" : int)
                 (int 1 : int)
                 :
                 int
                 (range int-min 9223372036854775806))
               (add
-                (local "acc#78" : int)
+                (local "acc#84" : int)
                 (int 1 : int)
                 :
                 int
@@ -32,40 +32,40 @@
               :
               int))))
       (fn "count"
-        (params (param "n#79" int) (param "acc#80" int))
+        (params (param "n#85" int) (param "acc#86" int))
         int
         pure
         (examples
           (example "named arguments out of order" function
-            (inputs (input "n#79" (int 3 : int)) (input "acc#80" (int 0 : int)))
+            (inputs (input "n#85" (int 3 : int)) (input "acc#86" (int 0 : int)))
             (value (int 3 : int))))
         (statements
           (if
-            (cmp eq (local "n#79" : int) (int 0 : int) : bool)
-            (then (return (local "acc#80" : int)))
+            (cmp eq (local "n#85" : int) (int 0 : int) : bool)
+            (then (return (local "acc#86" : int)))
             (else))
           (return
             (let
               (bindings
-                (binding "arg#81"
+                (binding "arg#87"
                   (range -9223372036854775807 int-max)
                   (add
-                    (local "acc#80" : int)
+                    (local "acc#86" : int)
                     (int 1 : int)
                     :
                     int
                     (range -9223372036854775807 int-max)))
-                (binding "arg#82"
+                (binding "arg#88"
                   (range int-min 9223372036854775806)
                   (sub
-                    (local "n#79" : int)
+                    (local "n#85" : int)
                     (int 1 : int)
                     :
                     int
                     (range int-min 9223372036854775806))))
               (call "count"
-                (local "arg#82" : int (range int-min 9223372036854775806))
-                (local "arg#81" : int (range -9223372036854775807 int-max))
+                (local "arg#88" : int (range int-min 9223372036854775806))
+                (local "arg#87" : int (range -9223372036854775807 int-max))
                 :
                 int)
               :
