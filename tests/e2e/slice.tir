@@ -3,23 +3,23 @@
   (module "slice" "slice.lf"
     (functions
       (fn "show"
-        (params (param "xs#73" (list text)))
+        (params (param "xs#77" (list text)))
         text
         pure
         (examples
           (example "two" function
             (inputs
-              (input "xs#73"
+              (input "xs#77"
                 (list (text "a" : text) (text "b" : text) : (list text))))
             (value (text "2 [a] [b]" : text))))
         (statements
           (let "shown"
             (concat
-              (call "length" (local "xs#73" : (list text)) : (bound 0 int-max))
+              (call "length" (local "xs#77" : (list text)) : (bound 0 int-max))
               :
               text))
           (for-list "x"
-            (local "xs#73" : (list text))
+            (local "xs#77" : (list text))
             (statements
               (set "shown"
                 (concat
@@ -32,35 +32,35 @@
           (return (local "shown" : text))))
       (fn "cut"
         (params
-          (param "xs#74" (list text))
-          (param "low#75" int)
+          (param "xs#78" (list text))
+          (param "low#79" int)
           (param "high" int))
         text
         pure
         (examples
           (example "middle" function
             (inputs
-              (input "xs#74"
+              (input "xs#78"
                 (list
                   (text "a" : text)
                   (text "b" : text)
                   (text "c" : text)
                   :
                   (list text)))
-              (input "low#75" (int 1 : int))
+              (input "low#79" (int 1 : int))
               (input "high" (int 2 : int)))
             (value (text "1 [b]" : text)))
           (example "high is past the end" function
             (inputs
-              (input "xs#74" (list (text "a" : text) : (list text)))
-              (input "low#75" (int 0 : int))
+              (input "xs#78" (list (text "a" : text) : (list text)))
+              (input "low#79" (int 0 : int))
               (input "high" (int 2 : int)))
             (value (text "out of range" : text))))
         (statements
           (match
             (call "slice"
-              (local "xs#74" : (list text))
-              (local "low#75" : int)
+              (local "xs#78" : (list text))
+              (local "low#79" : int)
               (local "high" : int)
               :
               (result (list text) (nominal "BoundsError")))
@@ -78,25 +78,25 @@
         pure
         (examples)
         (statements
-          (let "xs#80"
+          (let "xs#84"
             (list
               (concat (int 1 : int) : text)
               (text "é" : text)
               (concat (int 3 : int) : text)
               :
               (list text)))
-          (for-range "low#81"
+          (for-range "low#85"
             (int -1 : int)
             (int 5 : int)
             (statements
               (expr
                 (log
                   (concat
-                    (local "low#81" : (bound -1 4))
+                    (local "low#85" : (bound -1 4))
                     (text ": " : text)
                     (call "cut"
-                      (local "xs#80" : (list text))
-                      (local "low#81" : (bound -1 4))
+                      (local "xs#84" : (list text))
+                      (local "low#85" : (bound -1 4))
                       (int 3 : int)
                       :
                       text)
@@ -107,7 +107,7 @@
           (expr
             (log
               (call "cut"
-                (local "xs#80" : (list text))
+                (local "xs#84" : (list text))
                 (int 0 : int)
                 (int 2 : int)
                 :
@@ -117,7 +117,7 @@
           (expr
             (log
               (call "cut"
-                (local "xs#80" : (list text))
+                (local "xs#84" : (list text))
                 (int 2 : int)
                 (int 1 : int)
                 :
@@ -127,7 +127,7 @@
           (expr
             (log
               (call "cut"
-                (local "xs#80" : (list text))
+                (local "xs#84" : (list text))
                 (int 0 : int)
                 (int 4 : int)
                 :
@@ -137,7 +137,7 @@
           (expr
             (log
               (call "cut"
-                (local "xs#80" : (list text))
+                (local "xs#84" : (list text))
                 (int 0 : int)
                 (int -1 : int)
                 :
@@ -157,7 +157,7 @@
           (expr
             (log
               (call "cut"
-                (local "xs#80" : (list text))
+                (local "xs#84" : (list text))
                 (int -9223372036854775807 : int)
                 (int int-max : int)
                 :
@@ -192,5 +192,5 @@
             (statements
               (expr (log (concat (local "n" : int) : text) : nothing))))
           (expr
-            (log (call "show" (local "xs#80" : (list text)) : text) : nothing))
+            (log (call "show" (local "xs#84" : (list text)) : text) : nothing))
           (return (nothing : nothing)))))))

@@ -2276,16 +2276,6 @@ impl Checker<'_> {
                     TirKind::Variant(id, Some(bx(arg))),
                 ))
             }
-            Some(Binding::Comptime)
-                if name == "http_get" && cx.comptime && cx.effects.contains(&Effect::ReadsNet) =>
-            {
-                self.not_yet(m, *nspan, "`http_get` (lingua has no HTTPS client yet)");
-                None
-            }
-            Some(Binding::Comptime) if name == "http_get" => {
-                self.report(m, "L025", *nspan, "`http_get` needs `reads net`, which only a const or a generative type can declare".into());
-                None
-            }
             Some(Binding::Comptime) => {
                 self.not_yet(
                     m,
@@ -2536,6 +2526,30 @@ impl Checker<'_> {
                 Some(self.in_source_order(cx, &matched.order, args, |args| {
                     tx(ty, span, TirKind::Call(id, args))
                 }))
+            }
+            prelude::HTTP_GET => {
+                if !(cx.comptime && cx.effects.contains(&Effect::ReadsNet)) {
+                    let at = word_at(span, name.len());
+                    self.report(m, "L025", at, "`http_get` needs `reads net`, which only a const, a generative type, or a package `comptime` block can declare".into());
+                    return None;
+                }
+                let params = [("url".to_owned(), Type::Text)];
+                let matched = self.match_args(cx, span, name, &params, args)?;
+                let args = self.checked_args(cx, &matched, &params)?;
+                if !self.loaded.sockets {
+                    self.report_help(
+                        m,
+                        "L072",
+                        span,
+                        "this compiler was built without sockets, so it cannot perform `http_get`"
+                            .into(),
+                        "run `lingua check` on your own machine; no flag adds sockets".into(),
+                    );
+                    return None;
+                }
+                let error = Type::Nominal(prelude::NET_ERROR);
+                let ty = Type::Result(Box::new(Type::Text), Box::new(error));
+                Some(tx(ty, span, TirKind::Call(id, args)))
             }
             prelude::SLICE
             | prelude::REVERSE

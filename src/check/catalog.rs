@@ -107,7 +107,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L047",
-        "Implementation limit (file size, depth, heap, list length, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span",
+        "Implementation limit (file size, depth, heap, list length, `http_get` body or calls, diagnostic cap). In the native binary, heap exhaustion: `fault L047: out of memory`, with no span",
     ),
     (
         "L049",
@@ -125,7 +125,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L058",
-        "Exception aborted a const, provider, macro, or other comptime root. The check fails",
+        "Exception aborted a const, provider, macro, or other comptime root. The check fails. When a provider operation failed in the same root, `help:` names the operation and the reason",
     ),
     (
         "L059",
@@ -168,7 +168,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L072",
-        "A declared provider effect cannot be performed by the host at all, or `lingua build` sees a runtime resource operation with no backend (`open_orders`). A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable(\"timeout\"))` or `Err(DbUnavailable(\"timeout\"))`. Neither is this code",
+        "A declared provider effect cannot be performed by the host at all (`http_get` in a compiler built without sockets), or `lingua build` sees a runtime resource operation with no backend (`open_orders`). A missing `[db] url` is `Err(NotConfigured)`. A timeout is `Err(NetUnavailable(\"timeout\"))` or `Err(DbUnavailable(\"timeout\"))`. Neither is this code",
     ),
     (
         "L073",

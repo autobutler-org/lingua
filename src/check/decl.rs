@@ -218,6 +218,10 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
                     "DbMetaError" => Binding::Type(prelude::DB_META_ERROR),
                     "NotConfigured" => Binding::Variant(prelude::NOT_CONFIGURED),
                     "DbUnavailable" => Binding::Variant(prelude::DB_UNAVAILABLE),
+                    "http_get" => Binding::PreludeFn(prelude::HTTP_GET),
+                    "NetError" => Binding::Type(prelude::NET_ERROR),
+                    "NetUnavailable" => Binding::Variant(prelude::NET_UNAVAILABLE),
+                    "BadStatus" => Binding::Variant(prelude::BAD_STATUS),
                     "Column" => Binding::Type(prelude::COLUMN),
                     "SumVariant" => Binding::Type(prelude::SUM_VARIANT),
                     "RecordField" => Binding::Type(prelude::RECORD_FIELD),
@@ -331,6 +335,10 @@ impl<'a> Checker<'a> {
         variants.insert(
             prelude::DB_META_ERROR,
             vec![prelude::NOT_CONFIGURED, prelude::DB_UNAVAILABLE],
+        );
+        variants.insert(
+            prelude::NET_ERROR,
+            vec![prelude::NET_UNAVAILABLE, prelude::BAD_STATUS],
         );
         variants.insert(
             prelude::STDIN_LINE,
@@ -1242,7 +1250,7 @@ impl<'a> Checker<'a> {
         match effect {
             Effect::Pure => {}
             Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog => {
-                let Some(by) = self.loaded.cache.refuses(effect) else {
+                let Some(by) = self.loaded.refuses(effect) else {
                     return self.fold_file_const(m, id, ty, effect, init);
                 };
                 // ponytail: lingua1.md caches only generated declarations, so an effectful
