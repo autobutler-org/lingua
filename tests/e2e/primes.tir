@@ -22,6 +22,7 @@
             (then (return (bool false : bool)))
             (else))
           (for-range "divisor"
+            (range 2 9223372036854775806)
             (int 2 : int)
             (local "n" : int)
             (statements
@@ -29,9 +30,12 @@
                 (cmp eq
                   (rem
                     (local "n" : int)
-                    (local "divisor" : (bound 2 int-max))
+                    (local "divisor" :
+                      (bound 2 int-max)
+                      (range 2 9223372036854775806))
                     :
-                    (bound -9223372036854775806 9223372036854775806))
+                    (bound -9223372036854775806 9223372036854775806)
+                    (range -9223372036854775805 9223372036854775805))
                   (int 0 : int)
                   :
                   bool)
@@ -57,7 +61,13 @@
                       (concat (local "candidate" : (bound 2 49)) : text)
                       :
                       nothing))
-                  (set "found" (add (local "found" : int) (int 1 : int) : int)))
+                  (set "found"
+                    (add
+                      (local "found" : int)
+                      (int 1 : int)
+                      :
+                      int
+                      (range -9223372036854775807 int-max))))
                 (else))))
           (expr
             (log

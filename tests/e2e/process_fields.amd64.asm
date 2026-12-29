@@ -28,7 +28,6 @@ TEXT process_fields.base_name(SB)
   MOVQ  -48(BP), AX
   MOVQ  -56(BP), CX
   SUBQ  CX, AX
-  JOS   L7
   MOVQ  AX, -64(BP)
   MOVQ  -32(BP), AX
   MOVQ  AX, 0(SP)
@@ -84,7 +83,7 @@ LABEL L3
   MOVQ  AX, -40(BP)
   JMP   L1
 LABEL L4
-  LEAQ  site.3(SB), AX
+  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
 LABEL L5
   MOVQ  -72(BP), AX
@@ -95,9 +94,6 @@ LABEL L5
   JMP   L1
 LABEL L6
   LEAQ  site.0(SB), AX
-  JMP   rt.fault(SB)
-LABEL L7
-  LEAQ  site.2(SB), AX
   JMP   rt.fault(SB)
 
 TEXT process_fields.main(SB)
@@ -380,5 +376,5 @@ LABEL L9
   POPQ  BP
   RET
 LABEL L10
-  LEAQ  site.4(SB), AX
+  LEAQ  site.3(SB), AX
   JMP   rt.fault(SB)

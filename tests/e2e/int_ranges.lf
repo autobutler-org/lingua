@@ -1,0 +1,66 @@
+type Percent = Int in 0 through 100
+
+fn mean(a: Int in 1 through 10, b: Int in 1 through 10) -> Int
+  pure
+  example "rounds down"
+    a: 3
+    b: 8
+    -> 5
+  end
+
+  let total = a + b
+  return total / 2
+end fn mean
+
+fn left(p: Percent) -> Int
+  pure
+  example "thirty used"
+    p: 30
+    -> 70
+  end
+
+  let all = 100
+  return all - p
+end fn left
+
+fn wide(a: Int in 1 through 10) -> Int
+  pure
+  example "an annotation resets the range"
+    a: 2
+    -> 6
+  end
+
+  let total: Int = a + 1
+  return total + total
+end fn wide
+
+fn spread(n: Int in -4 through 4, d: Int in -3 through 3) -> Int
+  pure
+  example "all operators"
+    n: 4
+    d: -3
+    -> -8
+  end
+
+  let product = n * d
+  let rest = product % 100
+  let greatest = max(a: rest, b: -n)
+  return greatest * 2
+end fn spread
+
+fn main() -> Nothing
+  pure
+
+  log("mean {mean(a: 1, b: 10)} {mean(a: 10, b: 10)}")
+  log("left {left(100)}")
+  log("wide {wide(10)}")
+  log("spread {spread(n: -4, d: 3)} {spread(n: 4, d: 3)}")
+  let count: Int in 0 through 5 = 3
+  for i in 1 until count
+    log("next {i + 1}")
+  end
+  var sum = 1 + 1
+  set sum += 1
+  log("sum {sum + 1}")
+  return nothing
+end fn main

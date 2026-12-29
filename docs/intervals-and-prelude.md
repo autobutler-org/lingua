@@ -5,7 +5,7 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed. Nothing here is implemented, and the [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed, except step 2 of the [Implementation Plan](#implementation-plan): ranges are computed and drop overflow checks, but do not decide acceptance yet. The [amendments](#proposed-amendments-to-lingua1md) are not applied. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
 The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so it does not check as `Int in 0 through 100`. Every open-ended loop declares a dummy `type Loop` and writes `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
@@ -499,7 +499,7 @@ Matching bytes is correct for `contains`, `replace`, `starts_with`, and `ends_wi
 
 ### Stage dumps
 
-The range must be visible, as every pass result is. `.tir` prints the range of an integer expression or a `let` symbol where it is narrower than the range of its type. `.lir` shows a dropped check as `bin` in place of `chk`. `.ast` does not change.
+The range must be visible, as every pass result is. `.tir` prints `(range lo hi)` after the type of an integer expression, and after the name of a `let` or a `for` binder, where the range is narrower than that of the type. An integer literal is its own range, which is not printed again. `.lir` shows a dropped check as `bin` in place of `chk`. `.ast` does not change.
 
 ### Diagnostics
 
@@ -642,7 +642,7 @@ None is applied by this document. Each lands with its step in the [Implementatio
 Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and can start now. The rest are `lingua1` too, by the decision in [Compatibility](#compatibility).
 
 1. **Loop idioms in `euler/`.** Rewrite the `Loop` loops with the two [idioms](#loop-idioms) and delete `type Loop`. The existing examples and `tests/euler.rs` are the tests.
-2. **Range arithmetic, no language change.** The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering.
+2. **Range arithmetic, no language change.** Done in #193. The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering. The range functions of `min` and `abs` come with step 7, which adds the names.
 3. **Ranges decide acceptance.** Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
 4. **Guaranteed faults.** Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
 5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.

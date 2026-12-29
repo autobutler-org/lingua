@@ -12,7 +12,12 @@
           (let "neg" (int -42 : int))
           (let "top" (int int-max : int))
           (let "bottom"
-            (sub (int -9223372036854775807 : int) (int 1 : int) : int))
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
           (expr
             (log
               (concat (text "zero=" : text) (local "zero" : int) : text)

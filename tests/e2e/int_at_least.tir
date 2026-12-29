@@ -114,7 +114,12 @@
         (statements
           (let "top" (int int-max : int))
           (let "bottom"
-            (sub (int -9223372036854775807 : int) (int 1 : int) : int))
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
           (let "samples"
             (list
               (int 5 : int)

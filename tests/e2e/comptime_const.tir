@@ -67,6 +67,7 @@
         (statements
           (let "out" (list : (list int)))
           (for-range "i"
+            (range 0 9223372036854775806)
             (int 0 : int)
             (local "n#59" : int)
             (statements
@@ -75,8 +76,12 @@
                   (local "out" : (list int))
                   (list
                     (mul
-                      (local "i" : (bound 0 int-max))
-                      (local "i" : (bound 0 int-max))
+                      (local "i" :
+                        (bound 0 int-max)
+                        (range 0 9223372036854775806))
+                      (local "i" :
+                        (bound 0 int-max)
+                        (range 0 9223372036854775806))
                       :
                       (bound 0 int-max))
                     :
@@ -175,12 +180,18 @@
               :
               nothing))
           (let "marked"
-            (add (int 8 : (bound 1 int-max)) (int 1 : int) : (bound 0 int-max)))
+            (range 9 9)
+            (add
+              (int 8 : (bound 1 int-max))
+              (int 1 : int)
+              :
+              (bound 0 int-max)
+              (range 9 9)))
           (expr
             (log
               (concat
                 (text "marked " : text)
-                (local "marked" : (bound 0 int-max))
+                (local "marked" : (bound 0 int-max) (range 9 9))
                 :
                 text)
               :

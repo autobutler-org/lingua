@@ -138,7 +138,7 @@ b0:
   v109 = const 2
   v110 = const 100
   v111 = div.chk v110, v1 @site.19
-  v112 = add.chk v109, v111 @site.20
+  v112 = add v109, v111
   v113 = call rt.int_to_text(v112)
   v114 = const 16
   v115 = call rt.alloc(v114)
@@ -170,4 +170,3 @@ site.16 fault L040 int_div_rem.lf:23:9
 site.17 fault L076 fault L040 int_div_rem.lf:24:9
 site.18 fault L076 fault L040 int_div_rem.lf:24:9
 site.19 fault L076 fault L040 int_div_rem.lf:25:13
-site.20 fault L040 int_div_rem.lf:25:9

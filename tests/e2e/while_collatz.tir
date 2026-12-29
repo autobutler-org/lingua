@@ -25,7 +25,13 @@
                 (cmp eq (local "n" : int) (int 1 : int) : bool)
                 (then (set "state" (variant "Finished" : (nominal "Collatz"))))
                 (else
-                  (set "steps" (add (local "steps" : int) (int 1 : int) : int))
+                  (set "steps"
+                    (add
+                      (local "steps" : int)
+                      (int 1 : int)
+                      :
+                      int
+                      (range -9223372036854775807 int-max)))
                   (if
                     (cmp eq
                       (rem (local "n" : int) (int 2 : int) : (bound -1 1))
@@ -49,7 +55,8 @@
                             (mul (int 3 : int) (local "n" : int) : int)
                             (int 1 : int)
                             :
-                            int)
+                            int
+                            (range -9223372036854775807 int-max))
                           :
                           (nominal "Collatz")))))))))
           (expr

@@ -233,7 +233,8 @@
                 (local "sum" : (nominal "Cents"))
                 (local "off" : (nominal "Cents"))
                 :
-                int)
+                int
+                (range -9223372036854775807 int-max))
               :
               (nominal "Cents")))))
       (fn "parse_discount"

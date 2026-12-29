@@ -61,6 +61,7 @@ impl Program {
             name: name.to_owned(),
             kind,
             ty,
+            range: None,
             effect: None,
             mutable: false,
             span: AT,
@@ -154,7 +155,12 @@ pub fn stmts(mut body: Vec<TirStmt>) -> TirBody {
 }
 
 pub fn expr(ty: Type, kind: TirKind) -> TirExpr {
-    TirExpr { ty, span: AT, kind }
+    TirExpr {
+        ty,
+        range: None,
+        span: AT,
+        kind,
+    }
 }
 
 /// Moves an expression to a span.

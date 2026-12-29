@@ -42,7 +42,8 @@
               (local "paid" : (nominal "Cents"))
               (local "owed" : (nominal "Cents"))
               :
-              int))))
+              int
+              (range -9223372036854775807 int-max)))))
       (fn "main"
         (params)
         nothing
@@ -120,7 +121,12 @@
             (log
               (concat
                 (text "widened " : text)
-                (add (local "widened" : int) (int -2000 : int) : int)
+                (add
+                  (local "widened" : int)
+                  (int -2000 : int)
+                  :
+                  int
+                  (range int-min 9223372036854773807))
                 :
                 text)
               :

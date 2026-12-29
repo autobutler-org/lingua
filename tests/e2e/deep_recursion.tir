@@ -18,9 +18,18 @@
           (return
             (add
               (int 1 : int)
-              (call "depth" (sub (local "n" : int) (int 1 : int) : int) : int)
+              (call "depth"
+                (sub
+                  (local "n" : int)
+                  (int 1 : int)
+                  :
+                  int
+                  (range int-min 9223372036854775806))
+                :
+                int)
               :
-              int))))
+              int
+              (range -9223372036854775807 int-max)))))
       (fn "main"
         (params)
         nothing

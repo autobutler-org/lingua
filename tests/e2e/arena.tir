@@ -51,7 +51,8 @@
                           (bound 0 int-max))
                         (int 1 : int)
                         :
-                        int)
+                        int
+                        (range -1 9223372036854775806))
                       :
                       int))))))))
       (fn "digits_from"
@@ -75,7 +76,12 @@
                 (int 10 : int)
                 :
                 (bound -922337203685477580 922337203685477580))
-              (add (local "seen" : int) (int 1 : int) : int)
+              (add
+                (local "seen" : int)
+                (int 1 : int)
+                :
+                int
+                (range -9223372036854775807 int-max))
               :
               int))))
       (fn "same"
@@ -173,7 +179,12 @@
             (record "Pair"
               (call "label" (local "n#64" : int) : text)
               (call "label"
-                (add (local "n#64" : int) (int 1 : int) : int)
+                (add
+                  (local "n#64" : int)
+                  (int 1 : int)
+                  :
+                  int
+                  (range -9223372036854775807 int-max))
                 :
                 text)
               :
@@ -189,6 +200,7 @@
         (statements
           (let "total#70" (int 0 : int))
           (for-range "i#71"
+            (range 0 9223372036854775806)
             (int 0 : int)
             (local "n#65" : int)
             (statements
@@ -199,7 +211,9 @@
                     (add
                       (local "total#70" : int)
                       (call "price"
-                        (local "i#71" : (bound 0 int-max))
+                        (local "i#71" :
+                          (bound 0 int-max)
+                          (range 0 9223372036854775806))
                         :
                         (nominal "Cents"))
                       :

@@ -424,6 +424,7 @@ impl<'a> Checker<'a> {
             name: name.to_owned(),
             kind,
             ty,
+            range: None,
             effect: None,
             mutable: false,
             span,

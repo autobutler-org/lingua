@@ -17,8 +17,18 @@
             (else))
           (return
             (call "depth"
-              (sub (local "n#48" : int) (int 1 : int) : int)
-              (add (local "acc#49" : int) (int 1 : int) : int)
+              (sub
+                (local "n#48" : int)
+                (int 1 : int)
+                :
+                int
+                (range int-min 9223372036854775806))
+              (add
+                (local "acc#49" : int)
+                (int 1 : int)
+                :
+                int
+                (range -9223372036854775807 int-max))
               :
               int))))
       (fn "count"
@@ -38,10 +48,26 @@
             (let
               (bindings
                 (binding "arg#52"
-                  (add (local "acc#51" : int) (int 1 : int) : int))
+                  (range -9223372036854775807 int-max)
+                  (add
+                    (local "acc#51" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max)))
                 (binding "arg#53"
-                  (sub (local "n#50" : int) (int 1 : int) : int)))
-              (call "count" (local "arg#53" : int) (local "arg#52" : int) : int)
+                  (range int-min 9223372036854775806)
+                  (sub
+                    (local "n#50" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range int-min 9223372036854775806))))
+              (call "count"
+                (local "arg#53" : int (range int-min 9223372036854775806))
+                (local "arg#52" : int (range -9223372036854775807 int-max))
+                :
+                int)
               :
               int))))
       (fn "main"

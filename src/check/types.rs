@@ -1,7 +1,8 @@
 //! Integer ranges, elimination (`S <: T`), and how types print in diagnostics
 //! (docs/lingua1.md, Types > Ranges, Elimination and introduction, Arithmetic).
 
-use crate::tir::{Range, Symbol, SymbolKind, Type, TypeKind};
+use crate::ast::BinOp;
+use crate::tir::{Range, Symbol, SymbolKind, TirExpr, TirKind, Type, TypeKind};
 
 pub const FULL: Range = Range {
     lo: i64::MIN,
@@ -117,8 +118,7 @@ pub fn comptime_only(ty: &Type) -> bool {
 }
 
 /// Folds integer arithmetic for a comptime bound; `None` on overflow or a zero divisor.
-pub fn fold(op: crate::ast::BinOp, a: i64, b: i64) -> Option<i64> {
-    use crate::ast::BinOp;
+pub fn fold(op: BinOp, a: i64, b: i64) -> Option<i64> {
     match op {
         BinOp::Add => a.checked_add(b),
         BinOp::Sub => a.checked_sub(b),
@@ -130,8 +130,7 @@ pub fn fold(op: crate::ast::BinOp, a: i64, b: i64) -> Option<i64> {
 }
 
 /// The static result of `+ - * / %` from the operand ranges.
-pub fn arith(op: crate::ast::BinOp, a: Range, b: Range) -> Type {
-    use crate::ast::BinOp;
+pub fn arith(op: BinOp, a: Range, b: Range) -> Type {
     let natural = |r: Range| r.lo >= 0;
     match op {
         BinOp::Add | BinOp::Mul if natural(a) && natural(b) => of_range(Range {
@@ -154,10 +153,127 @@ pub fn arith(op: crate::ast::BinOp, a: Range, b: Range) -> Type {
     }
 }
 
+/// An inclusive interval over the mathematical integers. Every end that an operator computes
+/// from two `i64` ranges fits in an `i128`.
+pub type Interval = (i128, i128);
+
+/// What of `interval` fits in `int`, the range of the machine integer: a result outside faults,
+/// so no value that survives the operation is lost. `None` if every result faults.
+pub fn clip((lo, hi): Interval, int: Range) -> Option<Range> {
+    let (lo, hi) = (lo.max(int.lo.into()), hi.min(int.hi.into()));
+    if lo > hi {
+        return None;
+    }
+    let (lo, hi) = (i64::try_from(lo).ok()?, i64::try_from(hi).ok()?);
+    Some(Range { lo, hi })
+}
+
+// The least through the greatest of `op` on an end of `a` and an end of `b`
+fn corners(a: Range, b: Range, op: fn(i128, i128) -> i128) -> Interval {
+    let at = |x: i64, y: i64| op(x.into(), y.into());
+    let all = [
+        at(a.lo, b.lo),
+        at(a.lo, b.hi),
+        at(a.hi, b.lo),
+        at(a.hi, b.hi),
+    ];
+    all.iter()
+        .fold((all[0], all[0]), |(lo, hi), &n| (lo.min(n), hi.max(n)))
+}
+
+/// The results of `a op b` before the overflow check (docs/intervals-and-prelude.md,
+/// Operators). `None` if the only divisor is 0, or `op` is not arithmetic.
+pub fn interval(op: BinOp, a: Range, b: Range) -> Option<Interval> {
+    // The divisors below 0 and above it
+    let below = (b.lo < 0).then(|| Range {
+        lo: b.lo,
+        hi: b.hi.min(-1),
+    });
+    let above = (b.hi > 0).then(|| Range {
+        lo: b.lo.max(1),
+        hi: b.hi,
+    });
+    let divisors = [below, above].into_iter().flatten();
+    match op {
+        BinOp::Add => Some(corners(a, b, |x, y| x + y)),
+        BinOp::Sub => Some(corners(a, b, |x, y| x - y)),
+        BinOp::Mul => Some(corners(a, b, |x, y| x * y)),
+        // Truncating division is monotone in each operand while the divisor keeps its sign
+        BinOp::Div => divisors
+            .map(|b| corners(a, b, |x, y| x / y))
+            .reduce(|(lo, hi), (l, h)| (lo.min(l), hi.max(h))),
+        BinOp::Rem => divisors
+            .reduce(|below, above| Range {
+                lo: below.lo,
+                hi: above.hi,
+            })
+            .map(|b| remainder(a, b)),
+        _ => None,
+    }
+}
+
+// `a % b`, for a `b` that is not `{0}` and has no end at 0
+fn remainder(a: Range, b: Range) -> Interval {
+    let (lo, hi) = (i128::from(a.lo), i128::from(a.hi));
+    if b.lo == b.hi {
+        let k = i128::from(b.lo);
+        if lo / k == hi / k {
+            return (lo % k, hi % k);
+        }
+    }
+    let ends = [b.lo.unsigned_abs(), b.hi.unsigned_abs()];
+    let spans_zero = b.lo < 0 && b.hi > 0;
+    let least = if spans_zero { 1 } else { ends[0].min(ends[1]) };
+    if a.lo.unsigned_abs().max(a.hi.unsigned_abs()) < least {
+        return (lo, hi);
+    }
+    // The sign of the dividend, and smaller than both operands
+    let most = i128::from(ends[0].max(ends[1])) - 1;
+    (lo.max(-most).min(0), hi.min(most).max(0))
+}
+
+/// The results of unary `-` before the overflow check.
+pub fn negated(a: Range) -> Interval {
+    (-i128::from(a.hi), -i128::from(a.lo))
+}
+
+/// The exact range of `a op b`; `None` if it faults for every pair of operands.
+pub fn exact(op: BinOp, a: Range, b: Range) -> Option<Range> {
+    clip(interval(op, a, b)?, FULL)
+}
+
+/// Whether `a op b` is an `Int` for every pair of operands. Only for `+`, `-`, and `*`.
+pub fn never_overflows(op: BinOp, a: Range, b: Range) -> bool {
+    interval(op, a, b)
+        .is_some_and(|(lo, hi)| i128::from(FULL.lo) <= lo && hi <= i128::from(FULL.hi))
+}
+
+pub fn max(a: Range, b: Range) -> Range {
+    Range {
+        lo: a.lo.max(b.lo),
+        hi: a.hi.max(b.hi),
+    }
+}
+
+/// The range of `i` in `for i in low until high`; `None` if the body never runs.
+pub fn binder(low: Range, high: Range) -> Option<Range> {
+    (low.lo < high.hi).then(|| Range {
+        lo: low.lo,
+        hi: high.hi - 1,
+    })
+}
+
+/// The exact range of an integer expression, inside the range of its type.
+pub fn exact_range(symbols: &[Symbol], e: &TirExpr) -> Option<Range> {
+    match e.kind {
+        TirKind::Int(v) => Some(Range { lo: v, hi: v }),
+        _ => e.range.or_else(|| range(symbols, &e.ty)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::BinOp;
 
     fn r(lo: i64, hi: i64) -> Range {
         Range { lo, hi }
@@ -202,6 +318,120 @@ mod tests {
             arith(BinOp::Div, r(0, 100), r(2, 2)),
             Type::Bound { lo: 0, hi: 50 }
         );
+    }
+
+    // Every range of a 4-bit integer, and the checked operators over it
+    const SMALL: Range = Range { lo: -8, hi: 7 };
+
+    fn small_ranges() -> impl Iterator<Item = Range> + Clone {
+        (SMALL.lo..=SMALL.hi).flat_map(|lo| (lo..=SMALL.hi).map(move |hi| Range { lo, hi }))
+    }
+
+    fn survivors(op: BinOp, a: Range, b: Range) -> impl Iterator<Item = i64> {
+        (a.lo..=a.hi)
+            .flat_map(move |x| (b.lo..=b.hi).map(move |y| (x, y)))
+            .filter_map(move |(x, y)| match op {
+                BinOp::Rem if (x, y) == (SMALL.lo, -1) => None,
+                _ => fold(op, x, y),
+            })
+            .filter(|v| (SMALL.lo..=SMALL.hi).contains(v))
+    }
+
+    #[test]
+    fn every_small_result_is_in_the_interval_and_the_interval_is_in_the_type() {
+        for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem] {
+            for a in small_ranges() {
+                for b in small_ranges() {
+                    let interval = interval(op, a, b);
+                    let clipped = interval.and_then(|i| clip(i, SMALL));
+                    let mut least_most: Option<Range> = None;
+                    for v in survivors(op, a, b) {
+                        assert!(
+                            clipped.is_some_and(|r| contains(r, Range { lo: v, hi: v })),
+                            "{op:?} {a:?} {b:?}: {v} is outside {clipped:?}"
+                        );
+                        let seen = least_most.unwrap_or(Range { lo: v, hi: v });
+                        least_most = Some(Range {
+                            lo: seen.lo.min(v),
+                            hi: seen.hi.max(v),
+                        });
+                    }
+                    let Some(r) = clipped else { continue };
+                    let lingua1 = range(&[], &arith(op, a, b)).unwrap();
+                    assert!(contains(lingua1, r), "{op:?} {a:?} {b:?}: {r:?}");
+                    // Exact unless something was clipped
+                    if op != BinOp::Rem && interval == Some((r.lo.into(), r.hi.into())) {
+                        assert_eq!(least_most, Some(r), "{op:?} {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_small_negation_and_max_is_in_its_interval() {
+        for a in small_ranges() {
+            let survivors = || (a.lo..=a.hi).map(|v| -v).filter(|v| *v <= SMALL.hi);
+            let want = survivors().min().zip(survivors().max());
+            assert_eq!(
+                clip(negated(a), SMALL),
+                want.map(|(lo, hi)| Range { lo, hi })
+            );
+            for b in small_ranges() {
+                let all = || (a.lo..=a.hi).flat_map(|x| (b.lo..=b.hi).map(move |y| x.max(y)));
+                assert_eq!(
+                    Some(max(a, b)),
+                    all()
+                        .min()
+                        .zip(all().max())
+                        .map(|(lo, hi)| Range { lo, hi })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_small_iteration_is_in_the_binder_range() {
+        for low in small_ranges() {
+            for high in small_ranges() {
+                let binder = binder(low, high);
+                let values = (low.lo..=low.hi).flat_map(|l| (l..high.hi).map(move |i| (l, i)));
+                let least = values.clone().map(|(_, i)| i).min();
+                let most = values.map(|(_, i)| i).max();
+                assert_eq!(binder, least.zip(most).map(|(lo, hi)| Range { lo, hi }));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_ranges_follow_the_design_examples() {
+        let int_max = i64::MAX;
+        let cents = r(0, int_max);
+        for (op, a, b, want) in [
+            (BinOp::Add, r(1, 10), r(1, 10), r(2, 20)),
+            (BinOp::Sub, r(1, 10), r(1, 10), r(-9, 9)),
+            (BinOp::Sub, r(100, 100), r(1, 100), r(0, 99)),
+            (BinOp::Sub, cents, cents, r(-int_max, int_max)),
+            (BinOp::Mul, r(-3, 4), r(-5, 2), r(-20, 15)),
+            (BinOp::Div, r(1, 100), r(2, 5), r(0, 50)),
+            (BinOp::Div, r(10, 20), r(-2, 2), r(-20, 20)),
+            (BinOp::Rem, r(0, 7), r(100, 100), r(0, 7)),
+            (BinOp::Rem, r(203, 207), r(100, 100), r(3, 7)),
+            (BinOp::Rem, FULL, r(-7, 7), r(-6, 6)),
+            // At the limits of `Int`
+            (BinOp::Mul, FULL, FULL, FULL),
+            (BinOp::Rem, FULL, FULL, r(-int_max, int_max)),
+            (BinOp::Div, FULL, r(-1, -1), r(-int_max, int_max)),
+        ] {
+            assert_eq!(exact(op, a, b), Some(want), "{op:?} {a:?} {b:?}");
+        }
+        let min = r(i64::MIN, i64::MIN);
+        assert_eq!(exact(BinOp::Add, r(int_max, int_max), r(1, 1)), None);
+        assert_eq!(exact(BinOp::Div, min, r(-1, 0)), None);
+        assert_eq!(exact(BinOp::Div, cents, r(0, 0)), None);
+        assert_eq!(exact(BinOp::Rem, cents, r(0, 0)), None);
+        assert_eq!(clip(negated(min), FULL), None);
+        assert_eq!(binder(FULL, min), None);
     }
 
     #[test]

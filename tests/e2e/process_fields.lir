@@ -6,7 +6,7 @@ b0:
   v4 = move v3
   v6 = load v4, 0
   v7 = const 1
-  v8 = sub.chk v6, v7 @site.2
+  v8 = sub v6, v7
   v9 = call rt.list_index(v4, v8)
   v10 = load v9, 0
   v11 = const 0
@@ -25,13 +25,13 @@ b3:
   v5 = move v14
   jump b1
 b4:
-  raise site.3
+  raise site.2
 b5:
   v18 = load v9, 8
   v5 = move v0
   jump b1
 
-fn process_fields.main params=1 vregs=57 stack=site.4
+fn process_fields.main params=1 vregs=57 stack=site.3
 b0:
   v1 = addr str.1
   v2 = load v0, 16
@@ -126,6 +126,5 @@ b9:
 
 site.0 fault L077 process_fields.lf:1:1
 site.1 fault L046 process_fields.lf:12:16
-site.2 fault L040 process_fields.lf:13:23
-site.3 internal process_fields.lf:13:10
-site.4 fault L077 process_fields.lf:19:1
+site.2 internal process_fields.lf:13:10
+site.3 fault L077 process_fields.lf:19:1

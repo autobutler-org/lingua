@@ -27,7 +27,8 @@
                     (bound 0 int-max))
                   (int 1 : int)
                   :
-                  int)
+                  int
+                  (range -1 9223372036854775806))
                 true
                 :
                 (result text (nominal "BoundsError")))
