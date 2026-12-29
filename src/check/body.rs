@@ -5,7 +5,7 @@
 use super::decl::{Binding, Checker, Sig, alternatives, find_word, word_at};
 use super::query::Refers;
 use super::types::{self, comptime_only, contains};
-use crate::ast::print::op_text;
+use crate::ast::print::{self, op_text};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
     Pattern, Span, Stmt, TextPart, TypeExpr,
@@ -167,46 +167,98 @@ pub(super) fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module
     }
 }
 
-// Whether a path through `stmts` can reach the end without `set var`; `None` if every path
-// leaves the function (docs/lingua1.md, `while` definite assignment)
-fn reaches_end(stmts: &[Stmt], var: &str, assigned: bool) -> Option<bool> {
-    let mut assigned = assigned;
+// What the paths from the top of a `while` body to one point have done to its variable
+#[derive(Clone, Copy)]
+struct Assigned {
+    /// Every path has set it. An inner loop may run zero times, so its `set`s do not count.
+    all: bool,
+    /// Some path has set it.
+    any: bool,
+}
+
+impl Assigned {
+    const NO: Assigned = Assigned {
+        all: false,
+        any: false,
+    };
+
+    fn join(self, other: Assigned) -> Assigned {
+        Assigned {
+            all: self.all && other.all,
+            any: self.any || other.any,
+        }
+    }
+}
+
+// Walks a `while` body for the `set`s of `var` (docs/lingua1.md, `while` definite assignment).
+// The result is the state at the end, `None` if every path leaves the function. `first`
+// collects the span and value of each plain `set` that no other `set` can come before, where
+// `var` still holds what the `while` matched
+fn assigned_at_end<'s>(
+    stmts: &'s [Stmt],
+    var: &str,
+    start: Assigned,
+    first: &mut Vec<(Span, &'s Expr)>,
+) -> Option<Assigned> {
+    let mut now = start;
     for stmt in stmts {
         match stmt {
-            Stmt::Set { name, .. } if name == var => assigned = true,
+            Stmt::Set {
+                span,
+                name,
+                op,
+                value,
+            } if name == var => {
+                if !now.any && *op == AssignOp::Assign {
+                    first.push((*span, value));
+                }
+                now = Assigned {
+                    all: true,
+                    any: true,
+                };
+            }
             Stmt::Return { .. } | Stmt::Fail { .. } => return None,
             Stmt::ExprStmt {
                 expr: Expr::Match(_, _, arms, ArmKind::StmtArms),
                 ..
             } => {
-                let mut out: Option<bool> = None;
+                let mut out: Option<Assigned> = None;
                 for arm in arms {
                     if let ArmBody::StmtArm(body) = &arm.body
-                        && let Some(a) = reaches_end(body, var, assigned)
+                        && let Some(a) = assigned_at_end(body, var, now, first)
                     {
-                        out = Some(out.unwrap_or(true) && a);
+                        out = Some(out.map_or(a, |o| o.join(a)));
                     }
                 }
-                {
-                    let a = out?;
-                    assigned = a;
-                }
+                now = out?;
             }
             Stmt::If {
                 then, otherwise, ..
             } => {
-                let t = reaches_end(then, var, assigned);
-                let e = reaches_end(otherwise.as_deref().unwrap_or(&[]), var, assigned);
-                match (t, e) {
-                    (None, None) => return None,
-                    (Some(a), None) | (None, Some(a)) => assigned = a,
-                    (Some(a), Some(b)) => assigned = a && b,
+                let t = assigned_at_end(then, var, now, first);
+                let e = assigned_at_end(otherwise.as_deref().unwrap_or(&[]), var, now, first);
+                now = match (t, e) {
+                    (Some(a), Some(b)) => a.join(b),
+                    (a, b) => a.or(b)?,
+                };
+            }
+            Stmt::ForList { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::WhileIs { body, .. } => {
+                let before = first.len();
+                let end = assigned_at_end(body, var, now, first);
+                let repeats = end.is_some_and(|end| end.any);
+                // A `set` in an earlier iteration comes before every one in the body, and an
+                // inner `while` over `var` checks its own
+                if repeats || matches!(stmt, Stmt::WhileIs { name, .. } if name == var) {
+                    first.truncate(before);
                 }
+                now.any |= repeats;
             }
             _ => {}
         }
     }
-    Some(assigned)
+    Some(now)
 }
 
 /// Arguments in parameter order, by the positional-call rule.
@@ -1037,7 +1089,9 @@ impl Checker<'_> {
         }
         let (body_tir, _) = self.block(cx, body);
         cx.scopes.pop();
-        if reaches_end(body, name, false) == Some(false) {
+        let mut first = Vec::new();
+        let end = assigned_at_end(body, name, Assigned::NO, &mut first);
+        if end.is_some_and(|end| !end.all) {
             self.report(
                 m,
                 "L030",
@@ -1048,6 +1102,23 @@ impl Checker<'_> {
             );
         }
         let (id, (variant, _)) = (id?, found?);
+        if ok {
+            // As source, the pattern is also the expression for the value it matched, except
+            // that no expression is spelled `V(_)`
+            let held = print::pattern(pattern);
+            for (at, value) in first {
+                let value = print::expr(value);
+                if value == name || value == held {
+                    self.report_help(
+                        m,
+                        "L083",
+                        at,
+                        format!("`set {name} = {value}` changes nothing: `{name}` is already `{held}` here"),
+                        "carry the loop's progress in the variant, or use `for ... until` with an early `return`".into(),
+                    );
+                }
+            }
+        }
         ok.then_some(TirStmt::WhileIs {
             span,
             scrutinee: id,
