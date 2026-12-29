@@ -716,9 +716,10 @@ impl Parser {
         Ok(Decl::Resource { span, name, op })
     }
 
-    // fn-decl = "fn" ident params "->" type-expr newline effect { newline }
+    // fn-decl = "fn" ident params "->" type-expr newline fn-effects { newline }
     //           fn-examples { newline } fn-tail "end" "fn" ident newline
-    // fn-examples may be empty only when the function is `main`
+    // fn-effects is one effect, or more when the function is `main`; fn-examples may be empty
+    // only then
     fn parse_fn_decl(&mut self) -> Parsed<Decl> {
         let start = self.expect_keyword(Keyword::Fn)?;
         let name = self.expect_ident("a function name")?;
@@ -726,7 +727,10 @@ impl Parser {
         self.expect(&TokenKind::Arrow)?;
         let ret = self.parse_type_expr()?;
         self.expect_newline()?;
-        let effect = self.parse_effect()?;
+        let mut effects = vec![self.parse_effect()?];
+        while name == "main" && effect_first(self.peek()) {
+            effects.push(self.parse_effect()?);
+        }
         self.skip_blank_lines();
         if name != "main" && !self.at_keyword(Keyword::Example) {
             return Err(syntax_error(
@@ -757,7 +761,7 @@ impl Parser {
             name,
             params,
             ret,
-            effect,
+            effects,
             examples,
             body,
         })

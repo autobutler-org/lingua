@@ -53,8 +53,8 @@ pub struct Symbol {
     /// The exact range of an unannotated `let`, a `for` binder, or an argument temporary, where
     /// the checker knows more than `ty` says.
     pub range: Option<Range>,
-    /// Functions and resource ops.
-    pub effect: Option<Effect>,
+    /// Functions and resource ops; empty for the rest.
+    pub effects: Vec<Effect>,
     /// `var` only.
     pub mutable: bool,
     pub span: Span,
@@ -152,7 +152,8 @@ pub struct TirFn {
     pub id: SymbolId,
     /// The function header, which `L077` points at.
     pub span: Span,
-    pub effect: Effect,
+    /// One, except on `main`.
+    pub effects: Vec<Effect>,
     pub params: Vec<SymbolId>,
     pub ret: Type,
     pub body: TirBody,
@@ -171,8 +172,8 @@ pub struct TirExample {
     pub span: Span,
     pub kind: ExampleKind,
     pub inputs: Vec<(SymbolId, TirExpr)>,
-    /// The resource or clock list.
-    pub script: Option<TirExpr>,
+    /// The list for each resource or clock effect; at most one, except on `main`.
+    pub scripts: Vec<(Effect, TirExpr)>,
     /// A package example's statements; empty for a function example.
     pub body: Vec<TirStmt>,
     pub expect: TirExpect,
@@ -431,7 +432,7 @@ pub mod prelude {
             kind,
             ty,
             range: None,
-            effect: None,
+            effects: Vec::new(),
             mutable: false,
             span: NOWHERE,
             module: "prelude".to_owned(),

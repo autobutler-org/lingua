@@ -463,7 +463,7 @@ fn runnable(loaded: &Loaded, diagnostics: &[Diagnostic]) -> HashSet<String> {
 }
 
 /// `lingua build`: checks `paths`, then applies the link-set rules: exactly one `main`
-/// (`L074`) with the entry signature (`L075`) and effect (`L025`), and no resource operation
+/// (`L074`) with the entry signature (`L075`), and no resource operation
 /// in the residue (`L072`). The link set is every module checked.
 ///
 /// # Errors
@@ -565,7 +565,7 @@ fn field_symbols(
                 kind: crate::tir::SymbolKind::Field { parent, index },
                 ty,
                 range: None,
-                effect: None,
+                effects: Vec::new(),
                 mutable: false,
                 span: Span { start, end: start },
                 module: String::new(),

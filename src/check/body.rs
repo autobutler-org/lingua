@@ -19,7 +19,8 @@ use crate::tir::{
 /// The enclosing function, and the local scopes from outermost to innermost.
 pub(super) struct FnCx {
     pub m: usize,
-    pub effect: Effect,
+    /// One, except in `main`.
+    pub effects: Vec<Effect>,
     pub ret: Type,
     pub scopes: Vec<Vec<(String, SymbolId)>>,
     /// Inside a function example's inputs or expected value.
@@ -37,7 +38,7 @@ impl FnCx {
     pub(super) fn root(m: usize, effect: Effect) -> Self {
         FnCx {
             m,
-            effect,
+            effects: vec![effect],
             ret: Type::Nothing,
             scopes: vec![Vec::new()],
             example: false,
@@ -50,7 +51,7 @@ impl FnCx {
     pub(super) fn comptime(&self) -> Self {
         FnCx {
             m: self.m,
-            effect: self.effect.clone(),
+            effects: self.effects.clone(),
             ret: self.ret.clone(),
             scopes: self.scopes.clone(),
             example: self.example,
@@ -150,8 +151,14 @@ pub(super) fn effect_text(effect: &Effect) -> String {
     }
 }
 
+// Several effects inside one pair of backticks: "reads db` and `reads clock"
+fn effects_text(effects: &[Effect]) -> String {
+    let all: Vec<String> = effects.iter().map(effect_text).collect();
+    all.join("` and `")
+}
+
 // The effect lattice: pure < reads R < writes R; pure < reads clock. Resources are per module.
-fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module: usize) -> bool {
+pub(super) fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module: usize) -> bool {
     match (to, from) {
         (Effect::Pure, _) | (Effect::ReadsClock, Effect::ReadsClock) => true,
         (Effect::Reads(r), Effect::Reads(c) | Effect::Writes(c))
@@ -310,7 +317,7 @@ impl Checker<'_> {
             span,
             name,
             ret,
-            effect,
+            effects,
             examples,
             body,
             ..
@@ -334,7 +341,7 @@ impl Checker<'_> {
         let comptime_body = comptime_only(&sig.ret);
         let mut cx = FnCx {
             m,
-            effect: effect.clone(),
+            effects: effects.clone(),
             ret: sig.ret.clone(),
             scopes: vec![
                 sig.params
@@ -368,7 +375,7 @@ impl Checker<'_> {
         Some(TirFn {
             id,
             span: header,
-            effect: effect.clone(),
+            effects: effects.clone(),
             params: sig.ids.clone(),
             ret: sig.ret,
             body,
@@ -381,20 +388,27 @@ impl Checker<'_> {
     fn example(&mut self, m: usize, sig: &Sig, ex: &Example) -> Option<TirExample> {
         let mut cx = FnCx {
             m,
-            effect: sig.effect.clone(),
+            effects: sig.effects.clone(),
             ret: sig.ret.clone(),
             scopes: vec![Vec::new()],
             example: true,
             comptime: false,
             macro_body: false,
         };
-        let resource = match &sig.effect {
-            Effect::Reads(r) | Effect::Writes(r) => Some(r.clone()),
-            Effect::ReadsClock => Some("clock".to_owned()),
-            _ => None,
-        };
+        let mut resources: Vec<(&str, &Effect)> = Vec::new();
+        for effect in &sig.effects {
+            let name = match effect {
+                Effect::Reads(r) | Effect::Writes(r) => r,
+                Effect::ReadsClock => "clock",
+                _ => continue,
+            };
+            // A redundant line, `L025`, names a resource again
+            if resources.iter().all(|(n, _)| *n != name) {
+                resources.push((name, effect));
+            }
+        }
         let mut inputs = Vec::new();
-        let mut script = None;
+        let mut scripts = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
         let mut ok = true;
         for bind in &ex.bindings {
@@ -415,12 +429,14 @@ impl Checker<'_> {
                     Some(e) => inputs.push((sig.ids[i], e)),
                     None => ok = false,
                 }
-            } else if resource.as_deref() == Some(bind.name.as_str()) {
-                script = self.script(&mut cx, sig, &bind.value);
-                ok &= script.is_some();
+            } else if let Some((_, effect)) = resources.iter().find(|(n, _)| *n == bind.name) {
+                match self.script(&mut cx, effect, &bind.value) {
+                    Some(e) => scripts.push(((*effect).clone(), e)),
+                    None => ok = false,
+                }
             } else {
                 let mut names: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
-                names.extend(resource.clone());
+                names.extend(resources.iter().map(|(n, _)| (*n).to_owned()));
                 let summary = format!(
                     "`{}` is not a parameter or the effect's resource",
                     bind.name
@@ -436,15 +452,15 @@ impl Checker<'_> {
                 ok = false;
             }
         }
-        if let Some(r) = &resource
-            && !seen.contains(&r.as_str())
-        {
-            let summary = format!(
-                "example \"{}\" does not bind the script for `{r}`",
-                ex.label
-            );
-            self.report(m, "L044", label_span, summary);
-            ok = false;
+        for (r, _) in &resources {
+            if !seen.contains(r) {
+                let summary = format!(
+                    "example \"{}\" does not bind the script for `{r}`",
+                    ex.label
+                );
+                self.report(m, "L044", label_span, summary);
+                ok = false;
+            }
         }
         let expect = match &ex.expect {
             Expect::Value(e) => TirExpect::Value(self.check(&mut cx, e, &sig.ret)?),
@@ -457,7 +473,7 @@ impl Checker<'_> {
             span: ex.span,
             kind: ExampleKind::Function,
             inputs,
-            script,
+            scripts,
             body: Vec::new(),
             expect,
         })
@@ -465,15 +481,15 @@ impl Checker<'_> {
 
     // The script is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
     // wrapped in `Ok`
-    fn script(&mut self, cx: &mut FnCx, sig: &Sig, value: &Expr) -> Option<TirExpr> {
-        let ret = match &sig.effect {
+    fn script(&mut self, cx: &mut FnCx, effect: &Effect, value: &Expr) -> Option<TirExpr> {
+        let ret = match effect {
             Effect::ReadsClock => Type::Int,
             _ => self
                 .resource_ops
                 .values()
                 .find(|op| {
                     self.sigs.get(op).is_some_and(|s| {
-                        s.module == cx.m && matches!((&s.effect, &sig.effect), (Effect::Reads(a) | Effect::Writes(a), Effect::Reads(b) | Effect::Writes(b)) if a == b)
+                        s.module == cx.m && matches!((s.effects.as_slice(), effect), ([Effect::Reads(a) | Effect::Writes(a)], Effect::Reads(b) | Effect::Writes(b)) if a == b)
                     })
                 })
                 .map(|op| self.sigs[op].ret.clone())?,
@@ -1519,7 +1535,7 @@ impl Checker<'_> {
             Expr::IntIn(span, source, lo, hi) => self.int_in(cx, *span, source, lo, Some(hi)),
             Expr::IntAtLeast(span, source, lo) => self.int_in(cx, *span, source, lo, None),
             Expr::ClockNow(span) => {
-                if cx.example || cx.effect != Effect::ReadsClock {
+                if cx.example || !cx.effects.contains(&Effect::ReadsClock) {
                     self.report(m, "L025", *span, "`clock.now()` needs `reads clock`".into());
                     return None;
                 }
@@ -1530,7 +1546,9 @@ impl Checker<'_> {
                 }
                 Some(tx(Type::Int, *span, TirKind::ClockNow))
             }
-            Expr::FsRead(span, path, ..) if cx.comptime && cx.effect == Effect::ReadsFs => {
+            Expr::FsRead(span, path, ..)
+                if cx.comptime && cx.effects.contains(&Effect::ReadsFs) =>
+            {
                 let path = self.check(cx, path, &Type::Text)?;
                 let ty = Type::Result(
                     Box::new(Type::Text),
@@ -1539,7 +1557,7 @@ impl Checker<'_> {
                 Some(tx(ty, *span, TirKind::FsRead(bx(path))))
             }
             Expr::CatalogColumns(span, table, ..)
-                if cx.comptime && cx.effect == Effect::ReadsCatalog =>
+                if cx.comptime && cx.effects.contains(&Effect::ReadsCatalog) =>
             {
                 let table = self.check(cx, table, &Type::Text)?;
                 let columns = Type::List(Box::new(Type::Nominal(prelude::COLUMN)));
@@ -1985,7 +2003,7 @@ impl Checker<'_> {
         cx: &FnCx,
         span: Span,
         what: &str,
-        effect: &Effect,
+        effects: &[Effect],
         module: usize,
     ) -> bool {
         if cx.example {
@@ -1999,25 +2017,29 @@ impl Checker<'_> {
             );
             return false;
         }
-        if may_call(&cx.effect, cx.m, effect, module) {
-            if cx.comptime && *effect != Effect::Pure {
+        let refused = effects.iter().find(|to| {
+            let mut lines = cx.effects.iter();
+            !lines.any(|from| may_call(from, cx.m, to, module))
+        });
+        let Some(refused) = refused else {
+            if cx.comptime && effects != [Effect::Pure] {
                 self.report(
                     cx.m,
                     "L060",
                     span,
                     format!(
                         "`{what}` is `{}`, which needs a runtime resource; a comptime context can call only `pure` functions",
-                        effect_text(effect)
+                        effects_text(effects)
                     ),
                 );
                 return false;
             }
             return true;
-        }
+        };
         let summary = format!(
             "a `{}` function cannot call `{what}`, which is `{}`",
-            effect_text(&cx.effect),
-            effect_text(effect)
+            effects_text(&cx.effects),
+            effect_text(refused)
         );
         self.report(cx.m, "L025", span, summary);
         false
@@ -2077,7 +2099,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let matched = self.match_args(cx, span, name, &sig.params, args);
-                let effect_ok = self.effect_check(cx, *nspan, name, &sig.effect, sig.module);
+                let effect_ok = self.effect_check(cx, *nspan, name, &sig.effects, sig.module);
                 let matched = matched?;
                 let args = self.checked_args(cx, &matched, &sig.params)?;
                 (effect_ok && !self.is_poisoned(id)).then(|| {
@@ -2162,7 +2184,7 @@ impl Checker<'_> {
                 ))
             }
             Some(Binding::Comptime)
-                if name == "http_get" && cx.comptime && cx.effect == Effect::ReadsNet =>
+                if name == "http_get" && cx.comptime && cx.effects.contains(&Effect::ReadsNet) =>
             {
                 self.not_yet(m, *nspan, "`http_get` (lingua has no HTTPS client yet)");
                 None
@@ -2209,7 +2231,7 @@ impl Checker<'_> {
         let sig = self.sigs.get(&op_id)?.clone();
         let what = format!("{r}.{op}");
         let matched = self.match_args(cx, span, &what, &sig.params, args);
-        let effect_ok = self.effect_check(cx, rspan, &what, &sig.effect, sig.module);
+        let effect_ok = self.effect_check(cx, rspan, &what, &sig.effects, sig.module);
         let args = self.checked_args(cx, &matched?, &sig.params)?;
         if !effect_ok || self.is_poisoned(op_id) {
             return None;

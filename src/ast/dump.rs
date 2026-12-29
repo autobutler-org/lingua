@@ -181,7 +181,7 @@ fn decl_sexpr(decl: &Decl) -> Sexpr {
             name,
             params,
             ret,
-            effect,
+            effects,
             examples,
             body,
             ..
@@ -191,7 +191,7 @@ fn decl_sexpr(decl: &Decl) -> Sexpr {
                 string(name),
                 labeled("params", params, param_sexpr),
                 type_sexpr(ret),
-                effect_sexpr(effect),
+                effects_sexpr(effects),
                 labeled("examples", examples, example_sexpr),
                 match body {
                     FnBody::Primitive => atom("primitive"),
@@ -220,6 +220,14 @@ fn decl_sexpr(decl: &Decl) -> Sexpr {
             [effect_sexpr(effect), labeled("body", body, stmt_sexpr)],
         ),
         Decl::Provide { name, init, .. } => node("provide", [string(name), expr_sexpr(init)]),
+    }
+}
+
+// One effect prints alone; only `main` has more
+fn effects_sexpr(effects: &[Effect]) -> Sexpr {
+    match effects {
+        [effect] => effect_sexpr(effect),
+        effects => labeled("effects", effects, effect_sexpr),
     }
 }
 

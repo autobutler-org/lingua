@@ -1,0 +1,41 @@
+(module "main_with_effects"
+  (imports)
+  (decls
+    (resource "db"
+      (resource-op "count"
+        (params (param "table" (named "Text")))
+        (named "Int")
+        read))
+    (resource "outbox"
+      (resource-op "send"
+        (params (param "body" (named "Text")))
+        (named "Nothing")
+        write))
+    (fn "main"
+      (params)
+      (named "Nothing")
+      (effects reads-clock (reads "db") (writes "outbox"))
+      (examples
+        (example "one of each"
+          (bindings
+            (binding "clock" (list (items (int 1)) false))
+            (binding "db" (list (items (int 2)) false))
+            (binding "outbox" (list (items (nothing)) false)))
+          (body)
+          (value (nothing))))
+      (statements
+        (expr-stmt
+          (call
+            (field (name "outbox") "send")
+            (args
+              (arg nil
+                (text
+                  (hole (clock-now))
+                  (literal " ")
+                  (hole
+                    (call
+                      (field (name "db") "count")
+                      (args (arg nil (text (literal "orders"))))
+                      false)))))
+            false))
+        (return (nothing))))))

@@ -25,7 +25,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::PoisonError;
 
-use crate::ast::Span;
+use crate::ast::{Effect, Span};
 use crate::check::Diagnostic;
 use crate::tir::{
     ExampleKind, Symbol, SymbolId, TirExample, TirExpect, TirExpr, TirFn, TirModule, TirStmt, Type,
@@ -619,13 +619,18 @@ impl<'a> Machine<'a> {
         Some(self.diagnostic(code, arrow, summary))
     }
 
-    // The script, the inputs in source order, then the call
+    // The scripts, the inputs in source order, then the call
     fn call_example(&mut self, m: usize, f: &'a TirFn, ex: &'a TirExample) -> Eval<Value> {
-        if let Some(script) = &ex.script {
-            self.script = match &self.eval(m, &[], Some(script))? {
+        for (effect, script) in &ex.scripts {
+            let name = match effect {
+                Effect::Reads(resource) | Effect::Writes(resource) => resource,
+                _ => "clock",
+            };
+            let items = match &self.eval(m, &[], Some(script))? {
                 Value::List(items) => items.iter().cloned().collect(),
                 v => return Err(internal(&format!("expected a list, found {v:?}"))),
             };
+            self.scripts.insert(name, items);
         }
         let mut inputs = HashMap::new();
         for (param, e) in &ex.inputs {

@@ -2,7 +2,7 @@
 //! frame stack, so Lingua recursion uses no Rust stack. `compile.rs` is the instruction set.
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::compile::{Code, NONE, Op, Pat};
@@ -38,7 +38,8 @@ pub(super) struct Machine<'a> {
     stack: Vec<Value>,
     /// The callers of the running frame.
     frames: Vec<Frame>,
-    pub script: VecDeque<Value>,
+    /// What is left of each script, by resource name or `clock`.
+    pub scripts: HashMap<&'a str, VecDeque<Value>>,
     pub logs: Vec<String>,
     /// The submit op and the values it received, in order. A call of that op records its
     /// argument instead of popping a script.
@@ -110,7 +111,7 @@ impl<'a> Machine<'a> {
             profile: None,
             stack: Vec::new(),
             frames: Vec::new(),
-            script: VecDeque::new(),
+            scripts: HashMap::new(),
             logs: Vec::new(),
             sink: None,
             module: 0,
@@ -130,7 +131,7 @@ impl<'a> Machine<'a> {
         self.fuel = fuel;
         self.live = Rc::default();
         self.profile = None;
-        self.script.clear();
+        self.scripts.clear();
         self.logs.clear();
     }
 
@@ -805,10 +806,13 @@ impl<'a> Machine<'a> {
 
     // The next script element, or `L041`
     fn unscript(&mut self, span: Span, resource: &str) -> Eval<Value> {
-        self.script.pop_front().ok_or_else(|| Stop::Script {
-            resource: resource.to_owned(),
-            at: self.at(span),
-        })
+        let script = self.scripts.get_mut(resource);
+        script
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| Stop::Script {
+                resource: resource.to_owned(),
+                at: self.at(span),
+            })
     }
 
     // A prelude function of `args`
