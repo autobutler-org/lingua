@@ -444,8 +444,8 @@ fn every_e2e_program_is_valid_and_prints_its_expected_stderr() {
         if source.extension().is_none_or(|ext| ext != "lf") {
             continue;
         }
-        // The module's interface has no stdin or stdout yet; the next test covers these
-        if source.with_extension("stdin").exists() {
+        // The module's interface has no stdin, stdout, or files yet; the next test covers these
+        if source.with_extension("stdin").exists() || source.ends_with("fs_files.lf") {
             continue;
         }
         let expected = |ext| std::fs::read_to_string(source.with_extension(ext));
@@ -472,11 +472,14 @@ fn every_e2e_program_is_valid_and_prints_its_expected_stderr() {
 }
 
 #[test]
-fn stdio_is_a_diagnostic_and_not_a_module() {
+fn stdio_and_fs_are_a_diagnostic_and_not_a_module() {
+    let fs = "fn main() -> Nothing\n  reads fs\n\n  let r = fs.read_text(\"a\")\n  return nothing\nend fn main\n";
+    let text = playground::compile_wasm("m", fs).unwrap_err();
+    assert!(text.contains("--> m.lf:4:11"), "{text}");
     let source = std::fs::read_to_string(e2e().join("stdio_reads.lf")).unwrap();
     let text = playground::compile_wasm("m", &source).unwrap_err();
     assert!(
-        text.contains("`stdio` is not supported on wasm32"),
+        text.contains("`stdio` and runtime `fs` are not supported on wasm32"),
         "{text}"
     );
     assert!(text.contains("--> m.lf:21:16"), "{text}");

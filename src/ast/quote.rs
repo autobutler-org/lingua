@@ -214,6 +214,13 @@ pub fn expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
             }
             v.span(span);
         }
+        Expr::HostFs(span, _, args, _) => {
+            for Arg { span, value, .. } in args {
+                expr_mut(v, value);
+                v.span(span);
+            }
+            v.span(span);
+        }
         Expr::Field(span, base, _)
         | Expr::UnaryNeg(span, base)
         | Expr::Comptime(span, base)

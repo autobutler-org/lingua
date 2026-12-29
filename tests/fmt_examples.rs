@@ -396,6 +396,37 @@ const columns = catalog.columns(
     );
 }
 
+#[test]
+fn runtime_fs_calls_effects_and_bindings_round_trip() {
+    let source = "\
+fn copy(source: Text, to: Text) -> Result<Nothing, IoError>
+  writes fs
+  example \"copies\"
+    fs: FsScript(before: [], after: [])
+    source: \"a\"
+    to: \"b\"
+    -> Err(PathNotFound(\"a\"))
+  end
+
+  let text = fs.read_text(source) or return
+  return fs.write_text(
+    path: to,
+    text: text,
+  )
+end fn copy
+";
+    assert_canonical(source);
+    let dumped = dump(&parse_source(source.as_bytes(), "t").unwrap());
+    let words = dumped.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "writes-fs",
+        "(host-fs read-text (args (arg nil (name \"source\"))) false)",
+        "(host-fs write-text (args (arg \"path\" (name \"to\")) (arg \"text\" (name \"text\"))) true)",
+    ] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+}
+
 fn packed_line(items: &[&str]) -> String {
     let mut line = String::from("  ");
     for (i, item) in items.iter().enumerate() {

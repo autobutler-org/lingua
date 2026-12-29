@@ -1,8 +1,9 @@
-//! The `stdio` routines run through the LIR evaluator, in both profiles.
+//! The `stdio` and `fs` routines run through the LIR evaluator, in both profiles.
 
 use super::*;
 use crate::build::lir_eval::{Machine, Stop};
 use crate::build::runtime;
+use crate::build::target::linux_amd64::OPEN_FLAGS;
 
 const PROFILES: [Profile; 2] = [Profile::Debug, Profile::Release];
 const EIO: i64 = 5;
@@ -10,7 +11,7 @@ const EPIPE: i64 = 32;
 
 fn with_machine(test: impl Fn(&mut Machine)) {
     for profile in PROFILES {
-        let functions = [runtime::functions(profile), functions(profile)].concat();
+        let functions = [runtime::functions(profile), functions(profile, &OPEN_FLAGS)].concat();
         test(&mut Machine::new(&functions, &[], profile));
     }
 }
@@ -185,6 +186,102 @@ fn stdout_write_writes_every_byte_or_says_why_not() {
     });
 }
 
+fn read(m: &mut Machine, path: &[u8]) -> String {
+    let path = m.text(path);
+    let result = m.call("rt.fs_read", &[path]).unwrap();
+    assert!(m.descriptors.iter().eq(&[0, 1, 2]), "it is closed");
+    shown(m, result, |m, at| format!("[{}]", text(m, at)))
+}
+
+fn write(m: &mut Machine, path: &[u8], bytes: &[u8]) -> String {
+    let (path, bytes) = (m.text(path), m.text(bytes));
+    let result = m.call("rt.fs_write", &[path, bytes]).unwrap();
+    assert!(m.descriptors.iter().eq(&[0, 1, 2]), "it is closed");
+    shown(m, result, |_, nothing| format!("ok {nothing}"))
+}
+
+#[test]
+fn a_file_reads_back_whole_whatever_its_length() {
+    let room = usize::try_from(FILE_ROOM).unwrap();
+    for len in [0, 1, room - 1, room, room + 1, 2 * room, 100_000] {
+        let bytes: Vec<u8> = (b'a'..=b'w').cycle().take(len).collect();
+        with_machine(|m| {
+            m.short_writes = Some(3000);
+            assert_eq!(write(m, b"d/a.txt", b"longer than some of them"), "ok 0");
+            assert_eq!(write(m, b"d/a.txt", &bytes), "ok 0");
+            assert!(m.files[&b"d/a.txt"[..]] == bytes, "{len}");
+            m.live.clear();
+            let want = String::from_utf8(bytes.clone()).unwrap();
+            assert!(read(m, b"d/a.txt") == format!("[{want}]"), "{len}");
+            // `Ok` and its text: the copy of the path and what the text outgrew are freed
+            assert!(m.live.is_empty() || m.live.len() == 2, "{:?}", m.live);
+        });
+    }
+}
+
+#[test]
+fn a_path_with_a_nul_opens_nothing() {
+    with_machine(|m| {
+        m.files.insert(b"a".to_vec(), b"kept".to_vec());
+        for path in [&b"a\0"[..], b"a\0b", b"\0"] {
+            let shown = String::from_utf8(path.to_vec()).unwrap();
+            assert_eq!(read(m, path), format!("PathNotFound {shown}"));
+            assert_eq!(write(m, path, b"x"), format!("PathNotFound {shown}"));
+        }
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(read(m, b"a"), "[kept]");
+    });
+}
+
+#[test]
+fn a_file_that_fails_names_its_path() {
+    for (errno, want) in [
+        (ENOENT, "PathNotFound a"),
+        (EACCES, "AccessDenied a"),
+        (EPERM, "AccessDenied a"),
+        (EIO, "IoFailed a"),
+    ] {
+        with_machine(|m| {
+            m.files.insert(b"a".to_vec(), b"text".to_vec());
+            let error = Some(-errno);
+            for (fails, reads, writes) in [
+                ([error, None, None], want, want),
+                ([None, error, None], want, "ok 0"),
+                ([None, None, error], "[]", want),
+            ] {
+                m.file_fails = fails;
+                assert_eq!(read(m, b"a"), reads);
+                assert_eq!(write(m, b"a", b"x"), writes);
+                m.files.insert(b"a".to_vec(), Vec::new());
+            }
+        });
+    }
+    with_machine(|m| {
+        m.files.insert(b"a".to_vec(), b"a\xff".to_vec());
+        assert_eq!(read(m, b"a"), "NotUtf8 a");
+        // `Err` and `NotUtf8`: the text itself is gone
+        assert!(m.live.is_empty() || m.live.len() == 2, "{:?}", m.live);
+        assert_eq!(read(m, b"b"), "PathNotFound b");
+    });
+}
+
+// The error is one more owner of the path, which its caller still drops
+#[test]
+fn an_error_shares_a_counted_path() {
+    let functions = [
+        runtime::functions(Profile::Release),
+        functions(Profile::Release, &OPEN_FLAGS),
+    ]
+    .concat();
+    let mut m = Machine::new(&functions, &[], Profile::Release);
+    let path = m.call("rt.int_to_text", &[7]).unwrap();
+    let text = m.text(b"x");
+    m.call("rt.fs_read", &[path]).unwrap();
+    assert_eq!(m.load(path - 8), 2);
+    m.call("rt.fs_write", &[path, text]).unwrap();
+    assert_eq!(m.load(path - 8), 2);
+}
+
 #[test]
 fn utf8_valid_agrees_with_rust() {
     // Every one- and two-byte input, and the edges of the longer forms
@@ -203,7 +300,7 @@ fn utf8_valid_agrees_with_rust() {
     inputs.push("aé日😀z".as_bytes().to_vec());
     let functions = [
         runtime::functions(Profile::Debug),
-        functions(Profile::Debug),
+        functions(Profile::Debug, &OPEN_FLAGS),
     ]
     .concat();
     let mut m = Machine::new(&functions, &[], Profile::Debug);
@@ -247,6 +344,10 @@ fn host_init_ignores_sigpipe_and_fills_the_closed_descriptors() {
 #[test]
 fn every_host_routine_is_nosplit() {
     for profile in PROFILES {
-        assert!(functions(profile).iter().all(|f| f.stack_site.is_none()));
+        assert!(
+            functions(profile, &OPEN_FLAGS)
+                .iter()
+                .all(|f| f.stack_site.is_none())
+        );
     }
 }

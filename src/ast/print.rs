@@ -125,6 +125,7 @@ fn effect_text(effect: &Effect) -> String {
         Effect::ReadsNet => "reads net".into(),
         Effect::ReadsFs => "reads fs".into(),
         Effect::ReadsCatalog => "reads catalog".into(),
+        Effect::WritesFs => "writes fs".into(),
         Effect::Reads(r) => format!("reads {r}"),
         Effect::Writes(r) => format!("writes {r}"),
     }
@@ -462,6 +463,7 @@ impl Printer<'_> {
             Expr::TypeQuote(_, ty) => format!("type({})", self.ty(ty)),
             Expr::ClockNow(_) => "clock.now()".into(),
             Expr::FsRead(_, path, ..) => format!("fs.read({})", self.expr(path, indent)),
+            Expr::HostFs(_, op, a, _) => format!("fs.{}({})", op.name(), args(a)),
             Expr::CatalogColumns(_, table, ..) => {
                 format!("catalog.columns({})", self.expr(table, indent))
             }

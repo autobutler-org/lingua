@@ -3,8 +3,8 @@
 
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Bind, Decl, Effect, Example, Expect, Expr, Field,
-    FnBody, Import, Module, Param, Pattern, QuoteBody, ResourceEffect, ResourceOp, Span, Stmt,
-    TextPart, TypeExpr, Variant,
+    FnBody, HostFsOp, Import, Module, Param, Pattern, QuoteBody, ResourceEffect, ResourceOp, Span,
+    Stmt, TextPart, TypeExpr, Variant,
 };
 use crate::lex::{
     Keyword, LexError, Lexer, Location, StringPart, Token, TokenKind, lex_source, lexeme,
@@ -789,7 +789,7 @@ impl Parser {
     }
 
     // effect = ( "pure" | "reads" ( "clock" | "net" | "fs" | "catalog" | ident )
-    //          | "writes" ident ) newline
+    //          | "writes" ( "fs" | ident ) ) newline
     fn parse_effect(&mut self) -> Parsed<Effect> {
         let effect = match self.peek() {
             TokenKind::Keyword(Keyword::Pure) => {
@@ -815,7 +815,12 @@ impl Parser {
             }
             TokenKind::Keyword(Keyword::Writes) => {
                 self.advance();
-                Effect::Writes(self.expect_ident("a resource name after `writes`")?)
+                if self.at_keyword(Keyword::Fs) {
+                    self.advance();
+                    Effect::WritesFs
+                } else {
+                    Effect::Writes(self.expect_ident("`fs` or a resource name after `writes`")?)
+                }
             }
             _ => return Err(self.error_here("an effect (`pure`, `reads`, or `writes`)")),
         };
@@ -902,22 +907,23 @@ impl Parser {
         })
     }
 
-    // A `reads clock` example binds `clock`, a keyword, so it is accepted beside ident
+    // `clock` and `fs` are keywords, so an example binds them beside ident
     fn bind_first(&self) -> bool {
         matches!(
             self.peek(),
-            TokenKind::Identifier(_) | TokenKind::Keyword(Keyword::Clock)
+            TokenKind::Identifier(_) | TokenKind::Keyword(Keyword::Clock | Keyword::Fs)
         ) && *self.peek_at(1) == TokenKind::Colon
     }
 
-    // example-bind = ( ident | "clock" ) ":" { newline } expr newline
+    // example-bind = ( ident | "clock" | "fs" ) ":" { newline } expr newline
     fn parse_example_bind(&mut self) -> Parsed<Bind> {
         let start = self.location();
-        let name = if self.at_keyword(Keyword::Clock) {
-            self.advance();
-            Keyword::Clock.spelling().to_string()
-        } else {
-            self.expect_ident("a binding name")?
+        let name = match *self.peek() {
+            TokenKind::Keyword(keyword @ (Keyword::Clock | Keyword::Fs)) => {
+                self.advance();
+                keyword.spelling().to_string()
+            }
+            _ => self.expect_ident("a binding name")?,
         };
         self.expect(&TokenKind::Colon)?;
         self.skip_blank_lines();
@@ -1544,7 +1550,7 @@ impl Parser {
         Ok((expr, named, broken))
     }
 
-    // keyword "." member, as in `clock.now`, `fs.read`, `catalog.columns`
+    // keyword "." member, as in `clock.now`, `catalog.columns`
     fn parse_member(&mut self, member: &str) -> Parsed<()> {
         self.advance();
         self.expect(&TokenKind::Dot)?;
@@ -1631,10 +1637,30 @@ impl Parser {
                 Expr::ClockNow(self.span_from(start))
             }
             // fs-read = "fs" "." "read" "(" [ "path" ":" ] expr ")"
+            // host-fs = "fs" "." ( "read_text" | "write_text" ) call-suffix
             TokenKind::Keyword(Keyword::Fs) => {
-                self.parse_member("read")?;
-                let (path, named, broken) = self.parse_parenthesized(Some("path"))?;
-                Expr::FsRead(self.span_from(start), Box::new(path), named, broken)
+                self.advance();
+                self.expect(&TokenKind::Dot)?;
+                let at = |word: &str| *self.peek() == TokenKind::Identifier(word.to_string());
+                let host = [HostFsOp::ReadText, HostFsOp::WriteText]
+                    .into_iter()
+                    .find(|op| at(op.name()));
+                if host.is_none() && !at("read") {
+                    return Err(self.error_here("`read`, `read_text`, or `write_text` after `fs.`"));
+                }
+                self.advance();
+                if let Some(op) = host {
+                    let (args, broken) = self.parse_delimited(
+                        &TokenKind::LeftParen,
+                        &TokenKind::RightParen,
+                        true,
+                        Self::parse_arg,
+                    )?;
+                    Expr::HostFs(self.span_from(start), op, args, broken)
+                } else {
+                    let (path, named, broken) = self.parse_parenthesized(Some("path"))?;
+                    Expr::FsRead(self.span_from(start), Box::new(path), named, broken)
+                }
             }
             // catalog-columns = "catalog" "." "columns" "(" [ "table" ":" ] expr ")"
             TokenKind::Keyword(Keyword::Catalog) => {

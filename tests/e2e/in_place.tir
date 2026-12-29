@@ -4,166 +4,166 @@
     (types (type "Kept" product))
     (functions
       (fn "show"
-        (params (param "xs#83" (list text)))
+        (params (param "xs#89" (list text)))
         text
         pure
         (examples
           (example "two" function
             (inputs
-              (input "xs#83"
+              (input "xs#89"
                 (list (text "a" : text) (text "b" : text) : (list text))))
             (value (text "[a][b]" : text))))
         (statements
           (let "shown" (text "" : text))
-          (for-list "x#94"
-            (local "xs#83" : (list text))
+          (for-list "x#100"
+            (local "xs#89" : (list text))
             (statements
               (set "shown"
                 (concat
                   (local "shown" : text)
                   (text "[" : text)
-                  (local "x#94" : text)
+                  (local "x#100" : text)
                   (text "]" : text)
                   :
                   text))))
           (return (local "shown" : text))))
       (fn "same"
-        (params (param "xs#84" (list text)))
+        (params (param "xs#90" (list text)))
         (list text)
         pure
         (examples
           (example "one" function
-            (inputs (input "xs#84" (list (text "a" : text) : (list text))))
+            (inputs (input "xs#90" (list (text "a" : text) : (list text))))
             (value (list (text "a" : text) : (list text)))))
-        (statements (return (local "xs#84" : (list text)))))
+        (statements (return (local "xs#90" : (list text)))))
       (fn "first_or"
-        (params (param "xs#85" (list text)) (param "other#86" text))
+        (params (param "xs#91" (list text)) (param "other#92" text))
         text
         pure
         (examples
           (example "none" function
             (inputs
-              (input "xs#85" (list : (list text)))
-              (input "other#86" (text "z" : text)))
+              (input "xs#91" (list : (list text)))
+              (input "other#92" (text "z" : text)))
             (value (text "z" : text))))
         (statements
           (match
             (index
-              (local "xs#85" : (list text))
+              (local "xs#91" : (list text))
               (int 0 : int)
               true
               :
               (result text (nominal "BoundsError")))
             (arms
               (arm
-                (variant "Ok" (bind "x#95"))
-                (statements (return (local "x#95" : text))))
+                (variant "Ok" (bind "x#101"))
+                (statements (return (local "x#101" : text))))
               (arm
                 (variant "Err" wild)
-                (statements (return (local "other#86" : text))))))))
+                (statements (return (local "other#92" : text))))))))
       (fn "put_or_same"
-        (params (param "start#87" (list text)) (param "index#88" int))
+        (params (param "start#93" (list text)) (param "index#94" int))
         (list text)
         pure
         (examples
           (example "outside" function
             (inputs
-              (input "start#87" (list (text "a" : text) : (list text)))
-              (input "index#88" (int 1 : int)))
+              (input "start#93" (list (text "a" : text) : (list text)))
+              (input "index#94" (int 1 : int)))
             (value (list (text "a" : text) (text "b" : text) : (list text))))
           (example "inside" function
             (inputs
-              (input "start#87" (list (text "a" : text) : (list text)))
-              (input "index#88" (int 0 : int)))
+              (input "start#93" (list (text "a" : text) : (list text)))
+              (input "index#94" (int 0 : int)))
             (value (list (text "d" : text) (text "c" : text) : (list text)))))
         (statements
-          (let "xs#96" (local "start#87" : (list text)))
-          (set "xs#96"
+          (let "xs#102" (local "start#93" : (list text)))
+          (set "xs#102"
             (call "append"
-              (local "xs#96" : (list text))
+              (local "xs#102" : (list text))
               (text "b" : text)
               :
               (list text)))
-          (set "xs#96"
+          (set "xs#102"
             (match
               (call "put"
-                (local "xs#96" : (list text))
-                (mul (local "index#88" : int) (int 2 : int) : int)
+                (local "xs#102" : (list text))
+                (mul (local "index#94" : int) (int 2 : int) : int)
                 (text "c" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#97"))
-                  (expr (local "ok#97" : (list text))))
+                  (variant "Ok" (bind "ok#103"))
+                  (expr (local "ok#103" : (list text))))
                 (arm
                   (variant "Err" wild)
-                  (statements (return (local "xs#96" : (list text))))))
+                  (statements (return (local "xs#102" : (list text))))))
               :
               (list text)))
-          (set "xs#96"
+          (set "xs#102"
             (match
               (call "put"
-                (local "xs#96" : (list text))
-                (local "index#88" : int)
+                (local "xs#102" : (list text))
+                (local "index#94" : int)
                 (text "d" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#98"))
-                  (expr (local "ok#98" : (list text))))
+                  (variant "Ok" (bind "ok#104"))
+                  (expr (local "ok#104" : (list text))))
                 (arm
                   (variant "Err" wild)
                   (statements (return (list : (list text))))))
               :
               (list text)))
-          (set "xs#96"
+          (set "xs#102"
             (match
               (call "put"
-                (local "xs#96" : (list text))
+                (local "xs#102" : (list text))
                 (int 1 : int)
                 (text "c" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#99"))
-                  (expr (local "ok#99" : (list text))))
+                  (variant "Ok" (bind "ok#105"))
+                  (expr (local "ok#105" : (list text))))
                 (arm
                   (variant "Err" wild)
                   (statements (return (list : (list text))))))
               :
               (list text)))
-          (return (local "xs#96" : (list text)))))
+          (return (local "xs#102" : (list text)))))
       (fn "put_or_error"
-        (params (param "start#89" (list int)) (param "index#90" int))
+        (params (param "start#95" (list int)) (param "index#96" int))
         (result (list int) (nominal "BoundsError"))
         pure
         (examples
           (example "outside" function
             (inputs
-              (input "start#89" (list (int 1 : int) : (list int)))
-              (input "index#90" (int 1 : int)))
+              (input "start#95" (list (int 1 : int) : (list int)))
+              (input "index#96" (int 1 : int)))
             (value
               (variant "Err"
                 (variant "OutOfRange" : (nominal "BoundsError"))
                 :
                 (result (list int) (nominal "BoundsError"))))))
         (statements
-          (let "xs#100" (local "start#89" : (list int)))
-          (set "xs#100"
+          (let "xs#106" (local "start#95" : (list int)))
+          (set "xs#106"
             (match
               (call "put"
-                (local "xs#100" : (list int))
-                (local "index#90" : int)
+                (local "xs#106" : (list int))
+                (local "index#96" : int)
                 (int 9 : int)
                 :
                 (result (list int) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#102"))
-                  (expr (local "ok#102" : (list int))))
+                  (variant "Ok" (bind "ok#108"))
+                  (expr (local "ok#108" : (list int))))
                 (arm
                   (variant "Err" (bind "err"))
                   (statements
@@ -176,54 +176,54 @@
               (list int)))
           (return
             (variant "Ok"
-              (local "xs#100" : (list int))
+              (local "xs#106" : (list int))
               :
               (result (list int) (nominal "BoundsError"))))))
       (fn "aliases"
-        (params (param "count#91" int))
+        (params (param "count#97" int))
         int
         pure
         (examples
           (example "five" function
-            (inputs (input "count#91" (int 5 : int)))
+            (inputs (input "count#97" (int 5 : int)))
             (value (int 16 : int))))
         (statements
-          (let "xs#103" (list : (list text)))
-          (for-range "i#104"
+          (let "xs#109" (list : (list text)))
+          (for-range "i#110"
             (range 0 9223372036854775806)
             (int 0 : int)
-            (local "count#91" : int)
+            (local "count#97" : int)
             (statements
-              (set "xs#103"
+              (set "xs#109"
                 (call "append"
-                  (local "xs#103" : (list text))
+                  (local "xs#109" : (list text))
                   (concat
-                    (local "i#104" :
+                    (local "i#110" :
                       (bound 0 int-max)
                       (range 0 9223372036854775806))
                     :
                     text)
                   :
                   (list text)))))
-          (let "bound" (local "xs#103" : (list text)))
-          (set "xs#103"
+          (let "bound" (local "xs#109" : (list text)))
+          (set "xs#109"
             (call "append"
-              (local "xs#103" : (list text))
+              (local "xs#109" : (list text))
               (text "a" : text)
               :
               (list text)))
-          (set "xs#103"
+          (set "xs#109"
             (match
               (call "put"
-                (local "xs#103" : (list text))
+                (local "xs#109" : (list text))
                 (int 0 : int)
                 (text "let" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#106"))
-                  (expr (local "ok#106" : (list text))))
+                  (variant "Ok" (bind "ok#112"))
+                  (expr (local "ok#112" : (list text))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list text)))
@@ -232,31 +232,31 @@
               (concat
                 (call "show" (local "bound" : (list text)) : text)
                 (text " " : text)
-                (call "show" (local "xs#103" : (list text)) : text)
+                (call "show" (local "xs#109" : (list text)) : text)
                 :
                 text)
               :
               nothing))
           (let "passed"
-            (call "same" (local "xs#103" : (list text)) : (list text)))
-          (set "xs#103"
+            (call "same" (local "xs#109" : (list text)) : (list text)))
+          (set "xs#109"
             (match
               (call "put"
-                (local "xs#103" : (list text))
+                (local "xs#109" : (list text))
                 (int 0 : int)
                 (text "argument" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#108"))
-                  (expr (local "ok#108" : (list text))))
+                  (variant "Ok" (bind "ok#114"))
+                  (expr (local "ok#114" : (list text))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list text)))
-          (set "xs#103"
+          (set "xs#109"
             (call "append"
-              (local "xs#103" : (list text))
+              (local "xs#109" : (list text))
               (text "b" : text)
               :
               (list text)))
@@ -265,35 +265,35 @@
               (concat
                 (call "show" (local "passed" : (list text)) : text)
                 (text " " : text)
-                (call "show" (local "xs#103" : (list text)) : text)
+                (call "show" (local "xs#109" : (list text)) : text)
                 :
                 text)
               :
               nothing))
           (let "inside"
             (list
-              (local "xs#103" : (list text))
-              (local "xs#103" : (list text))
+              (local "xs#109" : (list text))
+              (local "xs#109" : (list text))
               :
               (list (list text))))
-          (set "xs#103"
+          (set "xs#109"
             (match
               (call "put"
-                (local "xs#103" : (list text))
+                (local "xs#109" : (list text))
                 (int 0 : int)
                 (text "element" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#110"))
-                  (expr (local "ok#110" : (list text))))
+                  (variant "Ok" (bind "ok#116"))
+                  (expr (local "ok#116" : (list text))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list text)))
-          (set "xs#103"
+          (set "xs#109"
             (call "append"
-              (local "xs#103" : (list text))
+              (local "xs#109" : (list text))
               (text "c" : text)
               :
               (list text)))
@@ -306,19 +306,19 @@
                   :
                   nothing))))
           (let "kept"
-            (record "Kept" (local "xs#103" : (list text)) : (nominal "Kept")))
-          (set "xs#103"
+            (record "Kept" (local "xs#109" : (list text)) : (nominal "Kept")))
+          (set "xs#109"
             (match
               (call "put"
-                (local "xs#103" : (list text))
+                (local "xs#109" : (list text))
                 (int 0 : int)
                 (text "field" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#113"))
-                  (expr (local "ok#113" : (list text))))
+                  (variant "Ok" (bind "ok#119"))
+                  (expr (local "ok#119" : (list text))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list text)))
@@ -330,92 +330,92 @@
                   :
                   text)
                 (text " " : text)
-                (call "show" (local "xs#103" : (list text)) : text)
+                (call "show" (local "xs#109" : (list text)) : text)
                 :
                 text)
               :
               nothing))
-          (let "other#114" (list : (list text)))
-          (set "other#114" (local "xs#103" : (list text)))
-          (set "xs#103"
+          (let "other#120" (list : (list text)))
+          (set "other#120" (local "xs#109" : (list text)))
+          (set "xs#109"
             (match
               (call "put"
-                (local "xs#103" : (list text))
+                (local "xs#109" : (list text))
                 (int 0 : int)
                 (text "set" : text)
                 :
                 (result (list text) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#115"))
-                  (expr (local "ok#115" : (list text))))
+                  (variant "Ok" (bind "ok#121"))
+                  (expr (local "ok#121" : (list text))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list text)))
-          (set "other#114"
+          (set "other#120"
             (call "append"
-              (local "other#114" : (list text))
+              (local "other#120" : (list text))
               (text "d" : text)
               :
               (list text)))
           (expr
             (log
               (concat
-                (call "show" (local "other#114" : (list text)) : text)
+                (call "show" (local "other#120" : (list text)) : text)
                 (text " " : text)
-                (call "show" (local "xs#103" : (list text)) : text)
+                (call "show" (local "xs#109" : (list text)) : text)
                 :
                 text)
               :
               nothing))
-          (for-list "x#116"
-            (local "xs#103" : (list text))
+          (for-list "x#122"
+            (local "xs#109" : (list text))
             (statements
-              (set "xs#103"
+              (set "xs#109"
                 (call "append"
-                  (local "xs#103" : (list text))
-                  (concat (local "x#116" : text) (text "!" : text) : text)
+                  (local "xs#109" : (list text))
+                  (concat (local "x#122" : text) (text "!" : text) : text)
                   :
                   (list text)))
-              (set "xs#103"
+              (set "xs#109"
                 (match
                   (call "put"
-                    (local "xs#103" : (list text))
+                    (local "xs#109" : (list text))
                     (int 1 : int)
-                    (local "x#116" : text)
+                    (local "x#122" : text)
                     :
                     (result (list text) (nominal "BoundsError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#117"))
-                      (expr (local "ok#117" : (list text))))
+                      (variant "Ok" (bind "ok#123"))
+                      (expr (local "ok#123" : (list text))))
                     (arm (variant "Err" wild) (statements (fail "inside"))))
                   :
                   (list text)))))
           (expr
-            (log (call "show" (local "xs#103" : (list text)) : text) : nothing))
+            (log (call "show" (local "xs#109" : (list text)) : text) : nothing))
           (return
-            (call "length" (local "xs#103" : (list text)) : (bound 0 int-max)))))
+            (call "length" (local "xs#109" : (list text)) : (bound 0 int-max)))))
       (fn "nested"
-        (params (param "count#92" int))
+        (params (param "count#98" int))
         int
         pure
         (examples
           (example "six" function
-            (inputs (input "count#92" (int 6 : int)))
+            (inputs (input "count#98" (int 6 : int)))
             (value (int 21 : int))))
         (statements
           (let "rows" (list : (list (list int))))
           (let "row" (list : (list int)))
-          (for-range "i#120"
+          (for-range "i#126"
             (range 0 9223372036854775806)
             (int 0 : int)
-            (local "count#92" : int)
+            (local "count#98" : int)
             (statements
               (set "row"
                 (call "append"
                   (local "row" : (list int))
-                  (local "i#120" :
+                  (local "i#126" :
                     (bound 0 int-max)
                     (range 0 9223372036854775806))
                   :
@@ -440,8 +440,8 @@
                     (result (list int) (nominal "BoundsError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#121"))
-                      (expr (local "ok#121" : (list int))))
+                      (variant "Ok" (bind "ok#127"))
+                      (expr (local "ok#127" : (list int))))
                     (arm (variant "Err" wild) (statements (fail "inside"))))
                   :
                   (list int))
@@ -449,8 +449,8 @@
                 (result (list (list int)) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#122"))
-                  (expr (local "ok#122" : (list (list int)))))
+                  (variant "Ok" (bind "ok#128"))
+                  (expr (local "ok#128" : (list (list int)))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list (list int))))
@@ -466,8 +466,8 @@
                   (result (list int) (nominal "BoundsError")))
                 (arms
                   (arm
-                    (variant "Ok" (bind "ok#123"))
-                    (expr (local "ok#123" : (list int))))
+                    (variant "Ok" (bind "ok#129"))
+                    (expr (local "ok#129" : (list int))))
                   (arm (variant "Err" wild) (statements (fail "inside"))))
                 :
                 (list int))
@@ -483,8 +483,8 @@
                 (result (list int) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#124"))
-                  (expr (local "ok#124" : (list int))))
+                  (variant "Ok" (bind "ok#130"))
+                  (expr (local "ok#130" : (list int))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list int)))
@@ -517,8 +517,8 @@
                 (result int (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#128"))
-                  (expr (local "ok#128" : int)))
+                  (variant "Ok" (bind "ok#134"))
+                  (expr (local "ok#134" : int)))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               int))
@@ -526,7 +526,7 @@
           (let "groups" (list : (list (nominal "Kept"))))
           (let "names"
             (list (concat (local "total" : int) : text) : (list text)))
-          (for-range "i#132"
+          (for-range "i#138"
             (int 0 : int)
             (int 3 : int)
             (statements
@@ -552,7 +552,7 @@
                   :
                   (list (nominal "Kept"))))
               (if
-                (cmp eq (local "i#132" : (bound 0 2)) (int 1 : int) : bool)
+                (cmp eq (local "i#138" : (bound 0 2)) (int 1 : int) : bool)
                 (then
                   (set "names"
                     (list
@@ -623,12 +623,12 @@
                 (result (list int) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "xs#134"))
+                  (variant "Ok" (bind "xs#140"))
                   (expr
                     (log
                       (concat
                         (call "length"
-                          (local "xs#134" : (list int))
+                          (local "xs#140" : (list int))
                           :
                           (bound 0 int-max))
                         :
@@ -640,7 +640,7 @@
                   (expr (log (text "out of range" : text) : nothing))))
               :
               nothing))
-          (for-list "x#136"
+          (for-list "x#142"
             (match
               (call "put_or_error"
                 (list (int 1 : int) (int 2 : int) : (list int))
@@ -649,13 +649,13 @@
                 (result (list int) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#135"))
-                  (expr (local "ok#135" : (list int))))
+                  (variant "Ok" (bind "ok#141"))
+                  (expr (local "ok#141" : (list int))))
                 (arm (variant "Err" wild) (statements (fail "inside"))))
               :
               (list int))
             (statements
-              (expr (log (concat (local "x#136" : int) : text) : nothing))))
+              (expr (log (concat (local "x#142" : int) : text) : nothing))))
           (let "none" (list : (list int)))
           (set "none"
             (match
@@ -667,8 +667,8 @@
                 (result (list int) (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#138"))
-                  (expr (local "ok#138" : (list int))))
+                  (variant "Ok" (bind "ok#144"))
+                  (expr (local "ok#144" : (list int))))
                 (arm
                   (variant "Err" wild)
                   (statements (fail "an empty list has no element"))))

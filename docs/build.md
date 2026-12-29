@@ -426,7 +426,7 @@ The span is the TIR node's span. A spliced node already has the call-site span (
 
 ### Runtime
 
-The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program, except for the `stdio` and host adapter routines in `src/build/runtime/host.rs`, which only a program that uses one of them links. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every other runtime routine (about 10 KiB).
+The runtime is built by Rust functions in `src/build/runtime.rs` that return `LirFn`s. It is added to every program, except for the `stdio`, `fs`, and host adapter routines in `src/build/runtime/host.rs`, which only a program that uses one of them links. Under `--profile release` it is trimmed by reachability like user code (see [Linker](#linker)). A debug binary links every other runtime routine (about 10 KiB).
 
 Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` takes one, calls `main`, and exits with `main`'s result word when `main` returns an integer, and 0 when it returns `Nothing`. rt0 calls it after switching stacks, so rt0 does not depend on `main`'s signature.
 
@@ -520,7 +520,7 @@ Each target supplies rt0 and one shim per system operation, written as `Prog` li
 
 `mmap` is called as `mmap(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)`. `MAP_ANON` is `0x20` on Linux and `0x1000` on darwin. `O_WRONLY` is `1` on both systems. `O_CREAT`, `O_TRUNC`, and `O_CLOEXEC` are `0x40`, `0x200`, and `0x80000` on Linux, and `0x200`, `0x400`, and `0x1000000` on darwin. C `open` is variadic, and on `darwin/arm64` a variadic argument goes on the stack, so that shim stores `mode` at `0(SP)` and not in `X2`. `rt.host_call` passes a second pointer that `release` does not take; both C ABIs ignore an extra integer register. A failed `sched_getaffinity` gives a parallelism of 1, because `Process.parallelism` is at least 1.
 
-A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `read`, `write`, and `open` return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. In a program that does not use `stdio`, the C `write` shim leaves out that call and its import, and returns `-1`: only `rt.log` and `rt.die` use it, and they give up on any error. `read` and `write` retry `EINTR`.
+A C shim keeps the raw shims' contract. It saves `SP` in `BX` (callee-saved in C, caller-saved in Lingua), aligns `SP` to 16 for the call, and restores it after. A C `int` result (`getpid`, `gettid`, `sched_getaffinity`) is zero-extended, because the upper half of `RAX` is undefined. glibc's `sched_getaffinity` returns 0 and zero-fills the rest of the mask, so the shim returns 128 bytes on success and `-1` on failure. `read`, `write`, and `open` return a negative error number on failure on every target. The raw calls already do. The C shims read it through `__errno_location` on glibc and `___error` on darwin. In a program that uses neither `stdio` nor `fs`, the C `write` shim leaves out that call and its import, and returns `-1`: only `rt.log` and `rt.die` use it, and they give up on any error. `read` and `write` retry `EINTR`.
 
 darwin has no affinity mask, only a CPU count. Its `rt.sys_getaffinity` writes one byte of `1` for each active CPU, up to the 128-byte buffer, and returns how many it wrote, so `rt.ncpu`'s popcount is the count.
 
@@ -1005,7 +1005,7 @@ src/build/lir.rs          LIR types, the builder, dump
 src/build/lower.rs        lowering from TIR, sites
 src/build/lower/host.rs   host stubs: the C layout, validation, L080
 src/build/runtime.rs      rt.* routines as LIR builders
-src/build/runtime/host.rs the rt.* routines only a program that uses stdio or an adapter links
+src/build/runtime/host.rs the rt.* routines only a program that uses stdio, fs, or an adapter links
 src/build/lir_eval.rs     test-only LIR evaluator
 src/build/prog.rs         Prog, Addr, As generic range, dump
 src/build/arch/amd64.rs   selection and encoding table
@@ -1080,7 +1080,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 ## Open Questions
 
-**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout and the exit code to the host are not specified. Until they are, a program that uses `stdio` is a diagnostic for this target, which suggests `lingua run`. A `main` that returns an integer compiles, and the module drops the value. An adapter for this target is `L081`, because it has no shared libraries.
+**wasm32 and runtime resources.** The module imports `log`, `fault`, and `clock_now`, and its `main` returns nothing. The [playground](runtime-resources.md#lingua-run-and-the-playground) has an empty stdin, a `write_stdout` that appends to the output it shows, and `Err(AccessDenied(path))` from both `fs` operations. The imports that would carry stdout, files, and the exit code to the host are not specified. Until they are, a program that uses `stdio` or runtime `fs` is a diagnostic for this target, which suggests `lingua run`. A `main` that returns an integer compiles, and the module drops the value. An adapter for this target is `L081`, because it has no shared libraries.
 
 **`L077` versus reusing `L047`.** `L047` is the implementation-limit code and already covers heap. Stack exhaustion could be `L047` with summary "stack overflow" instead of a new code. A new code keeps one meaning per code, which is the catalog's stated rule.
 

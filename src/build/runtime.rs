@@ -546,6 +546,16 @@ fn die(compact: bool) -> LirFn {
     b.finish()
 }
 
+// How many of `left` bytes to read or write in one system call: darwin refuses more than
+// `i32::MAX`
+fn at_once(b: &mut FnBuilder, left: VReg) -> VReg {
+    let size = var(b, left);
+    let most = b.konst(1 << 30);
+    let over = b.cmp(CmpOp::Lt, most, size);
+    b.if_(over, |b| b.mov(size, most));
+    size
+}
+
 // rt.write_all(fd, ptr, len) -> 0, or -errno: write until done, retrying EINTR. A write that
 // accepts nothing is an error too.
 fn write_all() -> LirFn {
@@ -558,7 +568,8 @@ fn write_all() -> LirFn {
             b.cmp(CmpOp::Lt, zero, left)
         },
         |b| {
-            let n = b.call("rt.sys_write", &[0, p, left]);
+            let size = at_once(b, left);
+            let n = b.call("rt.sys_write", &[0, p, size]);
             let zero = b.konst(0);
             let wrote = b.cmp(CmpOp::Lt, zero, n);
             b.if_else(

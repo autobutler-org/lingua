@@ -1137,6 +1137,102 @@ fn stdio_operations_need_their_effect() {
     );
 }
 
+// `fs.read_text`, `fs.write_text`, and each of their scripts
+const READ: &str = "  let text = fs.read_text(\"a\") or return";
+const WRITE: &str = "  fs.write_text(path: \"a\", text: \"\") or return";
+const FILES: &str = "    fs: [TextFile(path: \"a\", text: \"\")]\n";
+const FS_SCRIPT: &str = "    fs: FsScript(before: [], after: [])\n";
+
+#[test]
+fn runtime_fs_operations_need_their_effect() {
+    accepts(&stdio_fn("reads fs", FILES, READ));
+    accepts(&stdio_fn(
+        "reads fs",
+        FILES,
+        "  let text = fs.read_text(path: \"a\") or return",
+    ));
+    let script = "    fs: FsScript(before: [TextFile(path: \"a\", text: \"\")], after: [TextFile(path: \"a\", text: \"\")])\n";
+    accepts(&stdio_fn("writes fs", script, &format!("{READ}\n{WRITE}")));
+    rejects(&stdio_fn("reads fs", FILES, WRITE), "L025");
+    rejects(&stdio_fn("pure", "", READ), "L025");
+    rejects(&stdio_fn("reads stdio", "    stdio: \"\"\n", READ), "L025");
+    // Two `Text` parameters are named, and a failed write cannot be ignored
+    let call = |call: &str| stdio_fn("writes fs", FS_SCRIPT, call);
+    rejects(&call("  fs.write_text(\"a\", \"\") or return"), "L021");
+    rejects(&call("  fs.write_text(path: \"a\") or return"), "L028");
+    rejects(&call("  fs.write_text(path: \"a\", text: \"\")"), "L029");
+    rejects(&call("  fs.write(\"a\") or return"), "L001");
+    // Each effect has its own script type
+    rejects(&stdio_fn("reads fs", FS_SCRIPT, READ), "L020");
+    rejects(&stdio_fn("writes fs", FILES, READ), "L020");
+    rejects(&stdio_fn("reads fs", "", READ), "L044");
+    rejects(&stdio_fn("pure", FILES, ""), "L045");
+    // An example's inputs perform nothing
+    let input = "    fs: [TextFile(path: \"a\", text: fs.read_text(\"a\") or return)]\n";
+    rejects(&stdio_fn("reads fs", input, READ), "L025");
+}
+
+#[test]
+fn runtime_fs_is_one_resource_in_every_module() {
+    let helper = stdio_fn("reads fs", FILES, READ);
+    let main = |effect: &str| {
+        format!(
+            "import f from \"helper\"\n\nfn main() -> Nothing\n  {effect}\n\n  let r = f()\n  return nothing\nend fn main\n"
+        )
+    };
+    let codes = |effect: &str| codes_of(&[("helper.lf", &helper), ("m.lf", &main(effect))]);
+    assert_eq!(codes("reads fs"), [""; 0]);
+    assert_eq!(codes("writes fs"), [""; 0]);
+    assert_eq!(codes("reads fs\n  writes stdio"), [""; 0]);
+    assert_eq!(codes("writes stdio"), ["L025"]);
+    assert_eq!(codes("reads fs\n  writes fs"), ["L025"]);
+    // Never `L072`
+    let files = [("helper.lf", &*helper), ("m.lf", &*main("reads fs"))];
+    assert_eq!(build_codes(&files), [""; 0]);
+}
+
+#[test]
+fn runtime_fs_in_a_comptime_context() {
+    for effect in ["", "\n  reads fs\n "] {
+        let read = format!("const c{effect} = fs.read_text(\"a\") or fail \"no\"\n");
+        rejects(&read, "L060");
+        let write =
+            format!("const c{effect} = fs.write_text(path: \"a\", text: \"\") or fail \"no\"\n");
+        rejects(&write, "L060");
+    }
+    let inner = "  const c = fs.read_text(\"a\") or fail \"no\"";
+    rejects(&stdio_fn("reads fs", FILES, inner), "L060");
+    // Only a function may write
+    rejects("const c\n  writes fs\n  = 1\n", "L025");
+    rejects(
+        "type Row\n  writes fs\n  comptime\n    return record_from_columns([])\n  end\nend type Row\n",
+        "L025",
+    );
+}
+
+#[test]
+fn l025_fs_read_in_a_function_names_fs_read_text() {
+    for body in [
+        "  let text = fs.read(\"a\") or fail \"no\"",
+        "  const text = fs.read(\"a\") or fail \"no\"",
+    ] {
+        let root = package(&[("m.lf", &stdio_fn("reads fs", FILES, body))]);
+        let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+        assert_eq!(d[0].code, "L025", "{body}");
+        assert_eq!(
+            d[0].help.as_deref(),
+            Some("use `fs.read_text(path)` under `reads fs` to read a file when the program runs")
+        );
+    }
+}
+
+#[test]
+fn l017_fs_script_names_are_the_preludes() {
+    for name in ["TextFile", "FsScript"] {
+        rejects(&format!("type {name} = Int\n"), "L017");
+    }
+}
+
 #[test]
 fn stdio_is_one_resource_in_every_module() {
     let helper = stdio_fn("reads stdio", "    stdio: \"\"\n", "");
@@ -1892,12 +1988,8 @@ fn reads_fs_reads_under_the_source_root() {
     let consts = "const text: Text\n  reads fs\n  = fs.read(\"cols.txt\") or fail \"missing\"\n\nconst missing: Bool\n  reads fs\n  = match fs.read(\"nope.txt\")\n    Err(NotFound(\"nope.txt\")) -> true\n    Ok(_) -> false\n    Err(_) -> false\n  end\n\nconst escapes: Bool\n  reads fs\n  = match fs.read(\"../cols.txt\")\n    Err(EscapesRoot(_)) -> true\n    Ok(_) -> false\n    Err(_) -> false\n  end\n\nexample \"text\"\n  -> text == \"label\\n\"\nend\n\nexample \"missing\"\n  -> missing\nend\n\nexample \"escapes\"\n  -> escapes\nend\n";
     let root = package(&[("c.lf", consts), ("cols.txt", "label\n")]);
     assert_eq!(check_with(&root, super::Cache::Default), Vec::<&str>::new());
-    // `fs.read` needs `reads fs`: not in a pure const, not in a function
+    // `fs.read` needs `reads fs`: not in a pure const
     rejects("const t = fs.read(\"x\")\n", "L025");
-    rejects(
-        "fn f() -> Int\n  reads fs\n  example \"e\"\n    -> 1\n  end\n\n  return 1\nend fn f\n",
-        "L025",
-    );
 }
 
 #[test]

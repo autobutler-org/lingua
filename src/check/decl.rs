@@ -204,6 +204,8 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
         ("NotUtf8", Binding::Variant(prelude::NOT_UTF8)),
         ("IoFailed", Binding::Variant(prelude::IO_FAILED)),
         ("StdioScript", Binding::Type(prelude::STDIO_SCRIPT)),
+        ("TextFile", Binding::Type(prelude::TEXT_FILE)),
+        ("FsScript", Binding::Type(prelude::FS_SCRIPT)),
     ];
     names.extend(
         COMPTIME_PRELUDE
@@ -316,6 +318,8 @@ impl<'a> Checker<'a> {
             prelude::SUM_VARIANT,
             prelude::RECORD_FIELD,
             prelude::STDIO_SCRIPT,
+            prelude::TEXT_FILE,
+            prelude::FS_SCRIPT,
         ] {
             fields.insert(product, field_list(product));
         }
@@ -1351,13 +1355,13 @@ impl<'a> Checker<'a> {
         self.symbols[id as usize].kind = SymbolKind::Type(kind);
     }
 
-    // reads net / fs / catalog are not function effects; reads/writes R names a resource here
-    // or `stdio`
+    // reads net / catalog are not function effects; reads/writes R names a resource here or
+    // `stdio`
     fn check_effect(&mut self, m: usize, span: Span, effect: &Effect) {
         match effect {
-            Effect::Pure | Effect::ReadsClock => {}
-            Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog => {
-                self.report(m, "L025", span, "`reads net`, `reads fs`, and `reads catalog` are legal only on a const or a generative type, not on a function".into());
+            Effect::Pure | Effect::ReadsClock | Effect::ReadsFs | Effect::WritesFs => {}
+            Effect::ReadsNet | Effect::ReadsCatalog => {
+                self.report(m, "L025", span, "`reads net` and `reads catalog` are legal only on a const or a generative type, not on a function".into());
             }
             Effect::Reads(r) | Effect::Writes(r) => {
                 if !matches!(self.lookup(m, r), Some(Binding::Resource(_))) {

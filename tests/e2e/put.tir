@@ -3,23 +3,23 @@
   (module "put" "put.lf"
     (functions
       (fn "show"
-        (params (param "xs#77" (list text)))
+        (params (param "xs#83" (list text)))
         text
         pure
         (examples
           (example "two" function
             (inputs
-              (input "xs#77"
+              (input "xs#83"
                 (list (text "a" : text) (text "b" : text) : (list text))))
             (value (text "2 [a] [b]" : text))))
         (statements
           (let "shown"
             (concat
-              (call "length" (local "xs#77" : (list text)) : (bound 0 int-max))
+              (call "length" (local "xs#83" : (list text)) : (bound 0 int-max))
               :
               text))
           (for-list "x"
-            (local "xs#77" : (list text))
+            (local "xs#83" : (list text))
             (statements
               (set "shown"
                 (concat
@@ -32,7 +32,7 @@
           (return (local "shown" : text))))
       (fn "swap_in"
         (params
-          (param "xs#78" (list text))
+          (param "xs#84" (list text))
           (param "index" int)
           (param "item" text))
         text
@@ -40,7 +40,7 @@
         (examples
           (example "first" function
             (inputs
-              (input "xs#78"
+              (input "xs#84"
                 (list (text "a" : text) (text "b" : text) : (list text)))
               (input "index" (int 0 : int))
               (input "item" (text "c" : text)))
@@ -48,7 +48,7 @@
         (statements
           (match
             (call "put"
-              (local "xs#78" : (list text))
+              (local "xs#84" : (list text))
               (local "index" : int)
               (local "item" : text)
               :
@@ -67,27 +67,27 @@
         pure
         (examples)
         (statements
-          (let "xs#84"
+          (let "xs#90"
             (list
               (concat (int 1 : int) : text)
               (text "é" : text)
               (concat (int 3 : int) : text)
               :
               (list text)))
-          (for-range "i#85"
+          (for-range "i#91"
             (int -1 : int)
             (int 4 : int)
             (statements
               (expr
                 (log
                   (concat
-                    (local "i#85" : (bound -1 3))
+                    (local "i#91" : (bound -1 3))
                     (text ": " : text)
                     (call "swap_in"
-                      (local "xs#84" : (list text))
-                      (local "i#85" : (bound -1 3))
+                      (local "xs#90" : (list text))
+                      (local "i#91" : (bound -1 3))
                       (concat
-                        (local "i#85" : (bound -1 3))
+                        (local "i#91" : (bound -1 3))
                         (text "!" : text)
                         :
                         text)
@@ -110,7 +110,7 @@
           (expr
             (log
               (call "swap_in"
-                (local "xs#84" : (list text))
+                (local "xs#90" : (list text))
                 (int int-max : int)
                 (text "x" : text)
                 :
@@ -118,19 +118,19 @@
               :
               nothing))
           (expr
-            (log (call "show" (local "xs#84" : (list text)) : text) : nothing))
+            (log (call "show" (local "xs#90" : (list text)) : text) : nothing))
           (let "first"
             (match
               (index
-                (local "xs#84" : (list text))
+                (local "xs#90" : (list text))
                 (int 0 : int)
                 true
                 :
                 (result text (nominal "BoundsError")))
               (arms
                 (arm
-                  (variant "Ok" (bind "ok#86"))
-                  (expr (local "ok#86" : text)))
+                  (variant "Ok" (bind "ok#92"))
+                  (expr (local "ok#92" : text)))
                 (arm (variant "Err" wild) (statements (fail "three elements"))))
               :
               text))
@@ -139,15 +139,15 @@
               (call "show"
                 (match
                   (call "put"
-                    (local "xs#84" : (list text))
+                    (local "xs#90" : (list text))
                     (int 0 : int)
                     (local "first" : text)
                     :
                     (result (list text) (nominal "BoundsError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#88"))
-                      (expr (local "ok#88" : (list text))))
+                      (variant "Ok" (bind "ok#94"))
+                      (expr (local "ok#94" : (list text))))
                     (arm (variant "Err" wild) (statements (fail "inside"))))
                   :
                   (list text))
@@ -160,15 +160,15 @@
               (call "show"
                 (match
                   (call "put"
-                    (local "xs#84" : (list text))
+                    (local "xs#90" : (list text))
                     (int 2 : int)
                     (local "first" : text)
                     :
                     (result (list text) (nominal "BoundsError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#89"))
-                      (expr (local "ok#89" : (list text))))
+                      (variant "Ok" (bind "ok#95"))
+                      (expr (local "ok#95" : (list text))))
                     (arm (variant "Err" wild) (statements (fail "inside"))))
                   :
                   (list text))
@@ -178,7 +178,7 @@
               nothing))
           (let "nums"
             (list (int 1 : int) (int 2 : int) (int 3 : int) : (list int)))
-          (for-range "i#91"
+          (for-range "i#97"
             (int 0 : int)
             (int 3 : int)
             (statements
@@ -186,10 +186,10 @@
                 (match
                   (call "put"
                     (local "nums" : (list int))
-                    (local "i#91" : (bound 0 2))
+                    (local "i#97" : (bound 0 2))
                     (mul
-                      (local "i#91" : (bound 0 2))
-                      (local "i#91" : (bound 0 2))
+                      (local "i#97" : (bound 0 2))
+                      (local "i#97" : (bound 0 2))
                       :
                       (bound 0 int-max)
                       (range 0 4))
@@ -197,8 +197,8 @@
                     (result (list int) (nominal "BoundsError")))
                   (arms
                     (arm
-                      (variant "Ok" (bind "ok#92"))
-                      (expr (local "ok#92" : (list int))))
+                      (variant "Ok" (bind "ok#98"))
+                      (expr (local "ok#98" : (list int))))
                     (arm (variant "Err" wild) (statements (fail "inside"))))
                   :
                   (list int)))))

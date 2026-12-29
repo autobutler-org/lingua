@@ -1669,7 +1669,7 @@ end fn trim_file
 - `write_stdout` appends to an output text and returns `Ok(nothing)`.
 - `read_text` of a path that is not in the set is `Err(PathNotFound(path))`. `write_text` adds the file or replaces its text. Paths compare as text, with no normalization.
 - A list of `TextFile`s is applied as writes in list order, so a repeated path takes the last text. The order of `after` does not matter.
-- When the body ends, by a return or by an expected exception, the runner compares the arrow first, then the output text with `stdout`, or the file set with `after`. A difference is `L043`, and its `help:` path starts at `stdio.stdout` or `fs.after`.
+- When the body ends, by a return or by an expected exception, the runner compares the arrow first, then the output text with `stdout`, or the file set with `after`. A difference is `L043`, and its `help:` path starts at `stdio.stdout`, or at `fs.after["a.txt"]` for the first path whose file differs.
 - One operation costs one step of fuel. The texts count toward the 64 MiB heap.
 
 The model cannot produce `AccessDenied`, `NotUtf8`, or `IoFailed`. A function that maps those errors is tested by giving the mapping its own `pure` function. `sum.lf` in [Worked examples](runtime-resources.md#worked-examples) is the normative `stdio` program, with its examples, its output, and its exit codes.
@@ -2084,7 +2084,7 @@ L043: example "two cups" expected 1000 got 500
 
 No `help:` line for a scalar. Rendering is decimal for integers, double-quoted for text, `Name` / `Name(...)` for variants, `[...]` for lists, `Ok` / `Err` for results.
 
-When the values are records, lists, or the same variant, `help:` names where they first differ: `.field` for a record field, `[i]` for a list element, `Variant` for a payload, then `expected X, got Y`. Lists of different lengths report the length. For a `stdio` or `fs` script the path starts at `stdio.stdout` or `fs.after`, and a text there gets `help:` too. Different variants at the top have no path and no `help:`.
+When the values are records, lists, or the same variant, `help:` names where they first differ: `.field` for a record field, `[i]` for a list element, `Variant` for a payload, then `expected X, got Y`. Lists of different lengths report the length. For a `stdio` or `fs` script the path starts at `stdio.stdout`, or at `fs.after["a.txt"]` for the first path whose file differs, and a text there gets `help:` too. Different variants at the top have no path and no `help:`.
 
 ```text
 L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box(1)]))

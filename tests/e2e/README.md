@@ -136,6 +136,7 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `exit_max` | `main(process: Process)` returns 255 |
 | `exit_exception` | an exception in a `main` that returns an integer still exits 1 |
 | `stdio_sum` | `sum.lf` from `docs/runtime-resources.md`: `read_line` in a `while`, a U+000D before a newline, a last line with no newline, and `write_stdout` |
+| `fs_files` | `fs.read_text` and `fs.write_text`: a missing file, one written, trimmed in place, and read back, with paths and texts built at run time. wasm32 has no files, so its tests skip it |
 | `stdio_reads` | a line that is not UTF-8, a blank line, `read_all`, then the end of input |
 | `main_param_name` | the `Process` parameter can have any name |
 | `comptime_const` | file-level consts folded at check time and emitted as literals (`Int`, `Text`, `List<Int>`, a record, a `Result`), an inner `const`, a `comptime` call, a `comptime` bound. `comptime_const.expanded` is the `lingua expand` golden: each fold as a literal, checked by `tests/providers_cli.rs` |

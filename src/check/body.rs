@@ -9,7 +9,7 @@ use crate::ast::print::{self, op_text};
 use crate::ast::quote::{self, VisitMut};
 use crate::ast::{
     Arg, Arm, ArmBody, ArmKind, AssignOp, BinOp, Decl, Effect, Example, Expect, Expr, FnBody,
-    Pattern, Span, Stmt, TextPart, TypeExpr,
+    HostFsOp, Pattern, Span, Stmt, TextPart, TypeExpr,
 };
 use crate::lex::Location;
 use crate::tir::{
@@ -30,6 +30,8 @@ pub(super) struct FnCx {
     /// A comptime context: a `const` initializer, a bound, a `comptime` operand, or a package
     /// example. A runtime local here is `L060`, and `let` or `var` is `L062`.
     pub comptime: bool,
+    /// Inside a function, where `reads fs` grants `fs.read_text` and not `fs.read`.
+    pub function: bool,
     /// The body of a function that returns a comptime-only type, whose parameters are the
     /// call's comptime values. Not an inner `const` there, which folds at check time.
     pub macro_body: bool,
@@ -47,6 +49,7 @@ impl FnCx {
             scopes: vec![Vec::new()],
             example: false,
             comptime: true,
+            function: false,
             macro_body: false,
             spliced: false,
         }
@@ -61,6 +64,7 @@ impl FnCx {
             scopes: self.scopes.clone(),
             example: self.example,
             comptime: true,
+            function: self.function,
             macro_body: false,
             spliced: self.spliced,
         }
@@ -152,6 +156,7 @@ pub(super) fn effect_text(effect: &Effect) -> String {
         Effect::ReadsNet => "reads net".into(),
         Effect::ReadsFs => "reads fs".into(),
         Effect::ReadsCatalog => "reads catalog".into(),
+        Effect::WritesFs => "writes fs".into(),
         Effect::Reads(r) => format!("reads {r}"),
         Effect::Writes(r) => format!("writes {r}"),
     }
@@ -166,11 +171,14 @@ fn effects_text(effects: &[Effect]) -> String {
 /// The prelude resource, which is one resource in every module.
 pub(super) const STDIO: &str = "stdio";
 
-// The effect lattice: pure < reads R < writes R; pure < reads clock. A user's resources are per
-// module.
+// The effect lattice: pure < reads R < writes R, `fs` included; pure < reads clock. A user's
+// resources are per module.
 pub(super) fn may_call(from: &Effect, from_module: usize, to: &Effect, to_module: usize) -> bool {
     match (to, from) {
-        (Effect::Pure, _) | (Effect::ReadsClock, Effect::ReadsClock) => true,
+        (Effect::Pure, _)
+        | (Effect::ReadsClock, Effect::ReadsClock)
+        | (Effect::ReadsFs, Effect::ReadsFs | Effect::WritesFs)
+        | (Effect::WritesFs, Effect::WritesFs) => true,
         (Effect::Reads(r), Effect::Reads(c) | Effect::Writes(c))
         | (Effect::Writes(r), Effect::Writes(c)) => {
             r == c && (from_module == to_module || r == STDIO)
@@ -419,6 +427,7 @@ impl Checker<'_> {
             ],
             example: false,
             comptime: comptime_body,
+            function: true,
             macro_body: comptime_body,
             spliced: false,
         };
@@ -461,6 +470,7 @@ impl Checker<'_> {
             scopes: vec![Vec::new()],
             example: true,
             comptime: false,
+            function: true,
             macro_body: false,
             spliced: false,
         };
@@ -469,6 +479,7 @@ impl Checker<'_> {
             let name = match effect {
                 Effect::Reads(r) | Effect::Writes(r) => r,
                 Effect::ReadsClock => "clock",
+                Effect::ReadsFs | Effect::WritesFs => "fs",
                 _ => continue,
             };
             // A redundant line, `L025`, names a resource again
@@ -548,12 +559,19 @@ impl Checker<'_> {
         })
     }
 
-    // `stdio`'s script is a model of the host: `Text`, or a `StdioScript` when it may write. Any
-    // other is `List<Return>`; an element that checks as `S` of `Result<S, E>` is
-    // wrapped in `Ok`
+    // `stdio`'s script is a model of the host: `Text`, or a `StdioScript` when it may write. So is
+    // `fs`'s: `List<TextFile>`, or an `FsScript`. Any other is `List<Return>`; an element that
+    // checks as `S` of `Result<S, E>` is wrapped in `Ok`
     fn script(&mut self, cx: &mut FnCx, effect: &Effect, value: &Expr) -> Option<TirExpr> {
         let ret = match effect {
             Effect::ReadsClock => Type::Int,
+            Effect::ReadsFs => {
+                let files = Type::List(Box::new(Type::Nominal(prelude::TEXT_FILE)));
+                return self.check(cx, value, &files);
+            }
+            Effect::WritesFs => {
+                return self.check(cx, value, &Type::Nominal(prelude::FS_SCRIPT));
+            }
             Effect::Reads(r) if r == STDIO => return self.check(cx, value, &Type::Text),
             Effect::Writes(r) if r == STDIO => {
                 return self.check(cx, value, &Type::Nominal(prelude::STDIO_SCRIPT));
@@ -722,7 +740,7 @@ impl Checker<'_> {
                         self.comptime = outer;
                         true
                     }
-                    Expr::ClockNow(_) => {
+                    Expr::ClockNow(_) | Expr::HostFs(..) => {
                         self.runtime = true;
                         false
                     }
@@ -1784,6 +1802,13 @@ impl Checker<'_> {
                 }
                 Some(tx(Type::Int, *span, TirKind::ClockNow))
             }
+            Expr::HostFs(span, op, args, _) => self.host_fs(cx, *span, *op, args),
+            Expr::FsRead(span, ..) if cx.function => {
+                let summary = "`fs.read` runs during the check, for a const, a generative type, or a package `comptime` block; a function cannot call it";
+                let help = "use `fs.read_text(path)` under `reads fs` to read a file when the program runs";
+                self.report_help(m, "L025", *span, summary.into(), help.into());
+                None
+            }
             Expr::FsRead(span, path, ..)
                 if cx.comptime && cx.effects.contains(&Effect::ReadsFs) =>
             {
@@ -2469,19 +2494,69 @@ impl Checker<'_> {
             }
         };
         let what = format!("stdio.{op}");
+        let on = "stdin or stdout";
+        self.host_call(
+            cx,
+            span,
+            rspan,
+            (&what, on),
+            args,
+            (host, effect, &params, ok),
+        )
+    }
+
+    fn host_fs(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        op: HostFsOp,
+        args: &[Arg],
+    ) -> Option<TirExpr> {
+        let what = format!("fs.{}", op.name());
+        let [path, text] = ["path", "text"].map(|name| (name.to_owned(), Type::Text));
+        let both = [path, text];
+        let signature = match op {
+            HostFsOp::ReadText => (HostOp::FsReadText, Effect::ReadsFs, &both[..1], Type::Text),
+            HostFsOp::WriteText => (
+                HostOp::FsWriteText,
+                Effect::WritesFs,
+                &both[..],
+                Type::Nothing,
+            ),
+        };
+        let at = word_at(span, what.len());
+        self.host_call(cx, span, at, (&what, "files"), args, signature)
+    }
+
+    // A call of `what`, spelled at `at`, which acts on the running program's `on`. Its signature
+    // is the operation, its effect, its parameters, and its `Ok` type
+    fn host_call(
+        &mut self,
+        cx: &mut FnCx,
+        span: Span,
+        at: Span,
+        (what, on): (&str, &str),
+        args: &[Arg],
+        (host, effect, params, ok): (HostOp, Effect, &[(String, Type)], Type),
+    ) -> Option<TirExpr> {
         // `L060` even where no effect line could allow it, such as a file-level `const`
         if cx.comptime && !cx.example {
             let summary = format!(
-                "`{what}` acts on the running program's stdin or stdout; a comptime context cannot call it"
+                "`{what}` acts on the running program's {on}; a comptime context cannot call it"
             );
-            self.report(cx.m, "L060", rspan, summary);
+            self.report(cx.m, "L060", at, summary);
             return None;
         }
-        let matched = self.match_args(cx, span, &what, &params, args);
-        let effect_ok = self.effect_check(cx, rspan, &what, &[effect], cx.m);
-        let args = self.checked_args(cx, &matched?, &params)?;
+        let matched = self.match_args(cx, span, what, params, args);
+        let effect_ok = self.effect_check(cx, at, what, &[effect], cx.m);
+        let matched = matched?;
+        let args = self.checked_args(cx, &matched, params)?;
         let ty = Type::Result(Box::new(ok), Box::new(Type::Nominal(prelude::IO_ERROR)));
-        effect_ok.then(|| tx(ty, span, TirKind::HostCall(host, args)))
+        effect_ok.then(|| {
+            self.in_source_order(cx, &matched.order, args, |args| {
+                tx(ty, span, TirKind::HostCall(host, args))
+            })
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

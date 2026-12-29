@@ -93,15 +93,15 @@ pub fn lower_with(program: &TirProgram, profile: Profile, abi: Abi) -> Result<Li
     Ok(lowered)
 }
 
-/// Lowers for wasm32, which has no `stdio` and no host adapters.
-// ponytail: the module's imports for stdin and stdout are not specified (docs/build.md, Open
+/// Lowers for wasm32, which has no `stdio`, no runtime `fs`, and no host adapters.
+// ponytail: the module's imports for stdin, stdout, and files are not specified (docs/build.md, Open
 // Questions)
 fn lower_wasm(program: &TirProgram, profile: Profile) -> Result<LirProgram, Error> {
     let lowered = lower_with(program, profile, Abi::Stack)?;
     let host = lowered.host.and_then(|(file, span)| {
         let module = program.modules.get(usize::try_from(file).ok()?)?;
         let summary = if lowered.imports.is_empty() {
-            "`stdio` is not supported on wasm32 yet"
+            "`stdio` and runtime `fs` are not supported on wasm32 yet"
         } else {
             "a host adapter is not supported on wasm32 yet"
         };
@@ -270,6 +270,14 @@ fn build_with(
     .map_err(Error::Internal)
 }
 
+// The `open` flags of `target`; every linux architecture has the same ones
+fn open_flags(target: Target) -> &'static runtime::host::OpenFlags {
+    match target {
+        Target::DarwinArm64 => &darwin_arm64::OPEN_FLAGS,
+        _ => &linux_amd64::OPEN_FLAGS,
+    }
+}
+
 // What `build_with` links. [`Profile::Release`] drops what rt0 does not reach.
 fn objects(
     program: &TirProgram,
@@ -316,7 +324,7 @@ fn objects(
     };
     let mut runtime = runtime::functions(profile);
     if host {
-        runtime.extend(runtime::host::functions(profile));
+        runtime.extend(runtime::host::functions(profile, open_flags(target)));
     }
     let adapter_shims = match target {
         Target::LinuxAmd64 if adapters => linux_amd64::adapter_shims(abi),

@@ -14,9 +14,15 @@ use crate::build::arch::arm64::{
 use crate::build::lir::{RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, Prog, TEXT};
 use crate::build::runtime::OOM;
+use crate::build::runtime::host::OpenFlags;
 
 /// `MAP_PRIVATE | MAP_ANON`.
 const MAP_PRIVATE_ANON: i64 = 0x1002;
+/// `O_CLOEXEC`, and to write also `O_WRONLY`, `O_CREAT`, and `O_TRUNC`.
+pub const OPEN_FLAGS: OpenFlags = OpenFlags {
+    read: 0x100_0000,
+    write: 0x100_0000 | 0x1 | 0x200 | 0x400,
+};
 const ACTIVE_CPU: &str = "rt.activecpu";
 
 /// The `libSystem` functions the shims call, one import slot each.

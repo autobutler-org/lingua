@@ -61,7 +61,7 @@ fn comptime(symbols: &[Symbol], f: &TirFn) -> bool {
             .any(|p| types::comptime_only(&symbols[*p as usize].ty))
         || f.effects
             .iter()
-            .any(|e| matches!(e, Effect::ReadsNet | Effect::ReadsFs | Effect::ReadsCatalog))
+            .any(|e| matches!(e, Effect::ReadsNet | Effect::ReadsCatalog))
 }
 
 fn function(
