@@ -1304,9 +1304,8 @@ impl Checker<'_> {
             _ => {
                 let s = self.synth(cx, e)?;
                 let adoption = match e {
-                    Expr::Binary(_, BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem, ..) => {
-                        Some(false)
-                    }
+                    Expr::Binary(_, op, ..) if is_arithmetic(*op) => Some(false),
+                    Expr::UnaryNeg(..) => Some(false),
                     Expr::Call(_, callee, ..) if matches!(callee.as_ref(), Expr::Name(_, n) if n == "max" && self.lookup(cx.m, "max") == Some(Binding::PreludeFn(prelude::MAX))) => {
                         Some(false)
                     }
@@ -1324,7 +1323,8 @@ impl Checker<'_> {
     }
 
     /// A synthesized `s` against expected `t`: identity, elimination, then adoption for the
-    /// forms that allow it (`Some(equal_ranges)`), else `L023` or `L020`.
+    /// forms that allow it (`Some(equal_ranges)`), else `L023` or `L020`. The exact range of `s`
+    /// decides, not the range of its type.
     fn coerce(
         &mut self,
         cx: &FnCx,
@@ -1336,20 +1336,29 @@ impl Checker<'_> {
         if types::subtype(&self.symbols, &s.ty, t) {
             return Some(s);
         }
-        let (rs, rt) = (self.int_range(&s.ty), self.int_range(t));
-        if let (Some(equal), Some(rs), Some(rt)) = (adoption, rs, rt)
-            && (if equal { rs == rt } else { contains(rt, rs) })
-        {
-            s.ty = t.clone();
-            return Some(s);
-        }
-        if rs.is_some() && rt.is_some() && *t != Type::Int {
+        if let (Some(own), Some(rs), Some(rt)) = (
+            self.int_range(&s.ty),
+            self.exact_range(&s),
+            self.int_range(t),
+        ) {
+            if matches!(t, Type::Bound { .. }) && contains(rt, rs) {
+                return Some(s);
+            }
+            if adoption.is_some_and(|equal| if equal { rs == rt } else { contains(rt, rs) }) {
+                s.ty = t.clone();
+                return Some(s);
+            }
+            let exact = if rs == own {
+                String::new()
+            } else {
+                format!(" ({} through {})", rs.lo, rs.hi)
+            };
             let summary = format!(
-                "implicit narrowing from `{}` to `{}`",
+                "implicit narrowing from `{}`{exact} to `{}`",
                 self.show(&s.ty),
                 self.show(t)
             );
-            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, unary `-` of a literal, `int_at_least` / `int_in`, or `max` / `+` / `*` / `/` / `%` whose static range already fits".into());
+            self.report_help(cx.m, "L023", span, summary, "legal forms: a literal, `int_at_least` / `int_in`, or `max` / `+` / binary or unary `-` / `*` / `/` / `%` whose exact range already fits".into());
             return None;
         }
         self.mismatch(cx, span, t, &s.ty);
