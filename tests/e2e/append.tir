@@ -1,0 +1,141 @@
+(program
+  (main "main")
+  (module "append" "append.lf"
+    (types (type "Cents" (newtype int (range 0 int-max))))
+    (functions
+      (fn "show"
+        (params (param "xs#77" (list text)))
+        text
+        pure
+        (examples
+          (example "two" function
+            (inputs
+              (input "xs#77"
+                (list (text "a" : text) (text "b" : text) : (list text))))
+            (value (text "2 [a] [b]" : text))))
+        (statements
+          (let "shown"
+            (concat
+              (call "length" (local "xs#77" : (list text)) : (bound 0 int-max))
+              :
+              text))
+          (for-list "x"
+            (local "xs#77" : (list text))
+            (statements
+              (set "shown"
+                (concat
+                  (local "shown" : text)
+                  (text " [" : text)
+                  (local "x" : text)
+                  (text "]" : text)
+                  :
+                  text))))
+          (return (local "shown" : text))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "xs#80" (list : (list text)))
+          (for-range "i"
+            (int 0 : int)
+            (int 4 : int)
+            (statements
+              (let "before" (local "xs#80" : (list text)))
+              (set "xs#80"
+                (call "append"
+                  (local "xs#80" : (list text))
+                  (concat (local "i" : (bound 0 3)) : text)
+                  :
+                  (list text)))
+              (expr
+                (log
+                  (concat
+                    (call "show" (local "before" : (list text)) : text)
+                    (text " then " : text)
+                    (call "show" (local "xs#80" : (list text)) : text)
+                    :
+                    text)
+                  :
+                  nothing))))
+          (let "two"
+            (call "append"
+              (local "xs#80" : (list text))
+              (text "é" : text)
+              :
+              (list text)))
+          (let "other"
+            (call "append"
+              (local "xs#80" : (list text))
+              (text "è" : text)
+              :
+              (list text)))
+          (expr
+            (log (call "show" (local "two" : (list text)) : text) : nothing))
+          (expr
+            (log (call "show" (local "other" : (list text)) : text) : nothing))
+          (expr
+            (log
+              (call "show"
+                (call "append"
+                  (list : (list text))
+                  (concat (int 5 : int) : text)
+                  :
+                  (list text))
+                :
+                text)
+              :
+              nothing))
+          (let "prices"
+            (list (int 100 : (nominal "Cents")) : (list (nominal "Cents"))))
+          (let "total" (int 0 : int))
+          (for-list "price"
+            (call "append"
+              (local "prices" : (list (nominal "Cents")))
+              (int 250 : (nominal "Cents"))
+              :
+              (list (nominal "Cents")))
+            (statements
+              (set "total"
+                (add
+                  (local "total" : int)
+                  (local "price" : (nominal "Cents"))
+                  :
+                  int))))
+          (expr (log (concat (local "total" : int) : text) : nothing))
+          (let "grid"
+            (call "append"
+              (list
+                (list (int 1 : int) (int 2 : int) : (list int))
+                :
+                (list (list int)))
+              (list : (list int))
+              :
+              (list (list int))))
+          (let "wider"
+            (call "append"
+              (local "grid" : (list (list int)))
+              (call "append"
+                (list (int 3 : int) : (list int))
+                (int 4 : int)
+                :
+                (list int))
+              :
+              (list (list int))))
+          (for-list "row"
+            (local "wider" : (list (list int)))
+            (statements
+              (expr
+                (log
+                  (concat
+                    (text "row " : text)
+                    (call "length"
+                      (local "row" : (list int))
+                      :
+                      (bound 0 int-max))
+                    :
+                    text)
+                  :
+                  nothing))))
+          (return (nothing : nothing)))))))

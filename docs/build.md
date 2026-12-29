@@ -207,7 +207,7 @@ Lowering walks each `TirFn` in the runtime residue. A function whose body is `Pr
 | `Return(Call(g, args))`, `g` another user function | arguments into new vregs in source order, `Move`s into the parameters, `TailCall g` |
 | `Assert(c, m)` | `Branch(c, next, fail)`, `fail` ends in `Raise` of a new exception site |
 | `Fail(m)` | `Raise` of a new exception site |
-| prelude `trim`, `lower`, `split`, `join`, `length`, `max` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` is `Cmp` and a branch |
+| prelude `trim`, `lower`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, `bytes`, `slice`, `reverse`, `append`, `put`, `repeat`, `length`, `max`, `min`, `abs` | `Call rt.trim` and so on. `length` is `Load(v, list, 0)`. `max` and `min` are `Cmp` and a branch. `abs` is a `Cmp` with 0 and, for a negative operand, `Neg` with an `L040` site, or a plain subtraction from 0 if the exact range excludes `INT_MIN`. An operand that is never negative is its own `abs` |
 
 A folded value has no node of its own. The checker replaces each use of a `const`, and each `comptime` expression, with its value as literal TIR (`Int`, `Text`, `Bool`, `List`, `Record`, `Variant`), so it lowers by the rows above. In debug, a `List<Int>` const is an `rt.alloc` and one store per element at each use.
 
@@ -430,7 +430,7 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.inc` | `(ptr)` | release only; one more owner |
 | `rt.drop` | `(ptr)` | release only; one owner fewer, and `rt.free` after the last |
 | `rt.fault` | `(report)` | per-target `Prog`; takes its argument in the first scratch register under both ABIs, because it is entered by `JMP`. Aligns `SP` and calls `rt.die` |
-| `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` (`site.oom`) and `rt.split` |
+| `rt.die` | `(report)` | writes the report to fd 2, in a native release image from its shared parts, exits 1. Also called directly by `rt.alloc` and `rt.repeat` (`site.oom`), `rt.split`, and `rt.replace` |
 | `rt.write_all` | `(fd, ptr, len) -> 0 or -errno` | nosplit; loops until all bytes are written, retries `EINTR` |
 | `rt.log` | `(text) -> 0` | writes the bytes and `"\n"` to fd 2 |
 | `rt.stdin_line` | `() -> Result` | `lingua1.md` `read_line`; fills a 64 KiB buffer allocated on first use |
@@ -450,13 +450,23 @@ Lowering adds `rt.entry`, which builds `Process` with `rt.process` when `main` t
 | `rt.trim` | `(text) -> text` | strips U+0020, U+0009, U+000A, U+000D from both ends |
 | `rt.lower` | `(text) -> text` | bytes `A`–`Z` to `a`–`z` |
 | `rt.split` | `(text, sep, report) -> list` | empty `sep` dies with `report`, the address of the call's `L046` site report |
+| `rt.contains` | `(text, part) -> 0/1` | `rt.bytes_eq` at each byte |
+| `rt.starts_with`, `rt.ends_with` | `(text, part) -> 0/1` | one `rt.bytes_eq` |
+| `rt.replace` | `(text, old, new, report) -> text` | counts the matches, then fills one text. Empty `old` dies with `report`, as in `rt.split`; a length over `INT_MAX` dies with `site.oom` |
+| `rt.chars` | `(text) -> list` | counts lead bytes, then one text per scalar |
+| `rt.bytes` | `(text) -> list` | one word per byte |
 | `rt.join` | `(left, right) -> list` | new list, both element runs copied; release takes over `left` and may grow it in place. `rt.join.heap` also counts the elements |
 | `rt.list_index` | `(list, i) -> Result` | `Ok(elem)` or `Err(OutOfRange)`; `rt.list_index.heap` also counts the element |
+| `rt.slice` | `(list, low, high) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` unless `0 <= low <= high <= length`. This routine and the four below always copy, and `.heap` after the name also counts the elements that the new list shares |
+| `rt.reverse` | `(list) -> list` | one new list |
+| `rt.append` | `(list, item) -> list` | one new list, one element longer |
+| `rt.put` | `(list, i, item) -> Result` | `Ok` of a new list, or `Err(OutOfRange)` |
+| `rt.repeat` | `(item, count) -> list` | one new list; a `count` over 2^48 dies with `site.oom` before its size can wrap |
 | `rt.int_in_text` | `(text, lo, hi) -> Result` | `lingua1.md` `int_in` table: optional `-`, digits, no spaces |
 | `rt.int_in_int` | `(n, lo, hi) -> Result` | range test |
 | `rt.percent` | `(part, of, round) -> i64` | below |
 
-The text routines work on bytes. That is correct for UTF-8 because every character they inspect is ASCII, and an ASCII byte never occurs inside a multi-byte UTF-8 sequence. `split` matches separator bytes for the same reason.
+The text routines work on bytes. That is correct for UTF-8 because every character they inspect is ASCII, and an ASCII byte never occurs inside a multi-byte UTF-8 sequence. `split`, `contains`, `starts_with`, `ends_with`, and `replace` match whole byte runs, which is correct because a valid UTF-8 sequence never occurs inside another one at a different alignment.
 
 **`percent` without a wide intermediate.** `lingua1.md` specifies `percent` with an arbitrary-precision product. The binary computes the same result in 64 bits. Write `of = 100a + b` with `a = of / 100` and `b = of % 100`. Then `part * of = 100 * (part * a) + part * b`, so:
 
@@ -1041,7 +1051,7 @@ The link-mode wording in `lingua1.md` already matches this design: static by def
 
 1. **`--target OS/ARCH`** on `lingua build`, defaulting to the host, with the supported list and exit 2 for an unknown value. A compile program's `Job` has a `target`. `--static` is a usage error with the message in [Link modes and imports](#link-modes-and-imports).
 2. **`L077`: stack overflow.** "The native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose prologue failed. Native only." The interpreter does not use `L077`: it caps nested calls at 10 000 per run, not counting tail calls, and reports that as `L047`, the implementation-limit code.
-3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator in the binary is `fault L046: split on an empty separator` with the `split` call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
+3. **Native `L046` and `L047` shapes.** A runtime empty `split` separator, or an empty `old` of `replace`, in the binary is `fault L046: split on an empty separator, or replace of an empty old` with the call's span block, exit 1. `L077` carets the function header, `fn` through the return type. Heap exhaustion in the binary is `fault L047: out of memory` with no span, exit 1.
 4. **`lingua lir FILE` and `lingua asm [--target TARGET] FILE`**, added to the stage-dump table and to the CLI listing. Not lossless; there is no reader.
 5. **argv encoding.** A `Process.program` or `Process.args` entry that is not valid UTF-8 has each invalid sequence replaced with U+FFFD.
 6. **Typed IR additions** (`src/tir.rs`): `TirKind::Concat` for text with holes, spans on `Assert`, `Fail`, and `TirFn`, a `tag` on variant symbols, and `TirProgram`/`TirModule` carrying each module's printed path and source text for pre-rendered reports.

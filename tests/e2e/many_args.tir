@@ -4,27 +4,27 @@
     (functions
       (fn "digits"
         (params
-          (param "a#57" int)
-          (param "b#58" int)
-          (param "c#59" int)
-          (param "d#60" int)
-          (param "e#61" int)
-          (param "f#62" int)
-          (param "g#63" int)
-          (param "h#64" int))
+          (param "a#82" int)
+          (param "b#83" int)
+          (param "c#84" int)
+          (param "d#85" int)
+          (param "e#86" int)
+          (param "f#87" int)
+          (param "g#88" int)
+          (param "h#89" int))
         int
         pure
         (examples
           (example "in order" function
             (inputs
-              (input "a#57" (int 1 : int))
-              (input "b#58" (int 2 : int))
-              (input "c#59" (int 3 : int))
-              (input "d#60" (int 4 : int))
-              (input "e#61" (int 5 : int))
-              (input "f#62" (int 6 : int))
-              (input "g#63" (int 7 : int))
-              (input "h#64" (int 8 : int)))
+              (input "a#82" (int 1 : int))
+              (input "b#83" (int 2 : int))
+              (input "c#84" (int 3 : int))
+              (input "d#85" (int 4 : int))
+              (input "e#86" (int 5 : int))
+              (input "f#87" (int 6 : int))
+              (input "g#88" (int 7 : int))
+              (input "h#89" (int 8 : int)))
             (value (int 12345678 : int))))
         (statements
           (let "high"
@@ -33,20 +33,20 @@
                 (add
                   (mul
                     (add
-                      (mul (local "a#57" : int) (int 10 : int) : int)
-                      (local "b#58" : int)
+                      (mul (local "a#82" : int) (int 10 : int) : int)
+                      (local "b#83" : int)
                       :
                       int)
                     (int 10 : int)
                     :
                     int)
-                  (local "c#59" : int)
+                  (local "c#84" : int)
                   :
                   int)
                 (int 10 : int)
                 :
                 int)
-              (local "d#60" : int)
+              (local "d#85" : int)
               :
               int))
           (return
@@ -58,78 +58,78 @@
                       (mul
                         (add
                           (mul (local "high" : int) (int 10 : int) : int)
-                          (local "e#61" : int)
+                          (local "e#86" : int)
                           :
                           int)
                         (int 10 : int)
                         :
                         int)
-                      (local "f#62" : int)
+                      (local "f#87" : int)
                       :
                       int)
                     (int 10 : int)
                     :
                     int)
-                  (local "g#63" : int)
+                  (local "g#88" : int)
                   :
                   int)
                 (int 10 : int)
                 :
                 int)
-              (local "h#64" : int)
+              (local "h#89" : int)
               :
               int))))
       (fn "backward"
         (params
-          (param "a#65" int)
-          (param "b#66" int)
-          (param "c#67" int)
-          (param "d#68" int)
-          (param "e#69" int)
-          (param "f#70" int)
-          (param "g#71" int)
-          (param "h#72" int))
+          (param "a#90" int)
+          (param "b#91" int)
+          (param "c#92" int)
+          (param "d#93" int)
+          (param "e#94" int)
+          (param "f#95" int)
+          (param "g#96" int)
+          (param "h#97" int))
         int
         pure
         (examples
           (example "reversed" function
             (inputs
-              (input "a#65" (int 1 : int))
-              (input "b#66" (int 2 : int))
-              (input "c#67" (int 3 : int))
-              (input "d#68" (int 4 : int))
-              (input "e#69" (int 5 : int))
-              (input "f#70" (int 6 : int))
-              (input "g#71" (int 7 : int))
-              (input "h#72" (int 8 : int)))
+              (input "a#90" (int 1 : int))
+              (input "b#91" (int 2 : int))
+              (input "c#92" (int 3 : int))
+              (input "d#93" (int 4 : int))
+              (input "e#94" (int 5 : int))
+              (input "f#95" (int 6 : int))
+              (input "g#96" (int 7 : int))
+              (input "h#97" (int 8 : int)))
             (value (int 87654321 : int))))
         (statements
           (return
             (call "digits"
-              (local "h#72" : int)
-              (local "g#71" : int)
-              (local "f#70" : int)
-              (local "e#69" : int)
-              (local "d#68" : int)
-              (local "c#67" : int)
-              (local "b#66" : int)
-              (local "a#65" : int)
+              (local "h#97" : int)
+              (local "g#96" : int)
+              (local "f#95" : int)
+              (local "e#94" : int)
+              (local "d#93" : int)
+              (local "c#92" : int)
+              (local "b#91" : int)
+              (local "a#90" : int)
               :
               int))))
       (fn "narrow"
-        (params (param "n#73" int) (param "label" text))
+        (params (param "n#98" int) (param "label" text))
         text
         pure
         (examples
           (example "hands on to a wider function" function
             (inputs
-              (input "n#73" (int 0 : int))
+              (input "n#98" (int 0 : int))
               (input "label" (text "x" : text)))
             (value (text "x a b 0" : text))))
         (statements
           (return
             (call "wide"
-              (local "n#73" : int)
+              (local "n#98" : int)
               (int 0 : int)
               (concat (local "label" : text) (text " a" : text) : text)
               (text "b" : text)
@@ -138,95 +138,95 @@
               text))))
       (fn "wide"
         (params
-          (param "n#75" int)
-          (param "sum#76" int)
-          (param "first#77" text)
-          (param "second#78" text)
+          (param "n#100" int)
+          (param "sum#101" int)
+          (param "first#102" text)
+          (param "second#103" text)
           (param "spare" text))
         text
         pure
         (examples
           (example "done" function
             (inputs
-              (input "n#75" (int 0 : int))
-              (input "sum#76" (int 3 : int))
-              (input "first#77" (text "a" : text))
-              (input "second#78" (text "b" : text))
+              (input "n#100" (int 0 : int))
+              (input "sum#101" (int 3 : int))
+              (input "first#102" (text "a" : text))
+              (input "second#103" (text "b" : text))
               (input "spare" (text "" : text)))
             (value (text "a b 3" : text))))
         (statements
           (if
-            (cmp eq (local "n#75" : int) (int 0 : int) : bool)
+            (cmp eq (local "n#100" : int) (int 0 : int) : bool)
             (then
               (return
                 (concat
-                  (local "first#77" : text)
+                  (local "first#102" : text)
                   (text " " : text)
-                  (local "second#78" : text)
+                  (local "second#103" : text)
                   (text " " : text)
-                  (local "sum#76" : int)
+                  (local "sum#101" : int)
                   :
                   text)))
             (else))
           (return
             (let
               (bindings
-                (binding "arg#95"
-                  (add (local "sum#76" : int) (local "n#75" : int) : int))
-                (binding "arg#96"
+                (binding "arg#120"
+                  (add (local "sum#101" : int) (local "n#100" : int) : int))
+                (binding "arg#121"
                   (range int-min 9223372036854775806)
                   (sub
-                    (local "n#75" : int)
+                    (local "n#100" : int)
                     (int 1 : int)
                     :
                     int
                     (range int-min 9223372036854775806))))
               (call "swap"
-                (local "arg#96" : int (range int-min 9223372036854775806))
-                (local "second#78" : text)
-                (local "first#77" : text)
-                (local "arg#95" : int)
+                (local "arg#121" : int (range int-min 9223372036854775806))
+                (local "second#103" : text)
+                (local "first#102" : text)
+                (local "arg#120" : int)
                 :
                 text)
               :
               text))))
       (fn "swap"
         (params
-          (param "n#80" int)
-          (param "first#81" text)
-          (param "second#82" text)
-          (param "sum#83" int))
+          (param "n#105" int)
+          (param "first#106" text)
+          (param "second#107" text)
+          (param "sum#108" int))
         text
         pure
         (examples
           (example "back" function
             (inputs
-              (input "n#80" (int 0 : int))
-              (input "first#81" (text "b" : text))
-              (input "second#82" (text "a" : text))
-              (input "sum#83" (int 1 : int)))
+              (input "n#105" (int 0 : int))
+              (input "first#106" (text "b" : text))
+              (input "second#107" (text "a" : text))
+              (input "sum#108" (int 1 : int)))
             (value (text "a b 1" : text))))
         (statements
           (return
             (call "wide"
-              (local "n#80" : int)
-              (local "sum#83" : int)
-              (local "second#82" : text)
-              (local "first#81" : text)
-              (local "second#82" : text)
+              (local "n#105" : int)
+              (local "sum#108" : int)
+              (local "second#107" : text)
+              (local "first#106" : text)
+              (local "second#107" : text)
               :
               text))))
       (fn "spread"
-        (params (param "n#84" int) (param "seed" int))
+        (params (param "n#109" int) (param "seed" int))
         int
         pure
         (examples
           (example "through a function with arguments on the stack" function
-            (inputs (input "n#84" (int 2 : int)) (input "seed" (int 1 : int)))
+            (inputs (input "n#109" (int 2 : int)) (input "seed" (int 1 : int)))
             (value (int 43 : int))))
         (statements
           (if
-            (cmp eq (local "n#84" : int) (int 0 : int) : bool)
+            (cmp eq (local "n#109" : int) (int 0 : int) : bool)
             (then (return (local "seed" : int)))
             (else))
           (return
@@ -238,38 +238,38 @@
               (int 4 : int)
               (int 5 : int)
               (int 6 : int)
-              (local "n#84" : int)
+              (local "n#109" : int)
               :
               int))))
       (fn "gather"
         (params
-          (param "a#86" int)
-          (param "b#87" int)
-          (param "c#88" int)
-          (param "d#89" int)
-          (param "e#90" int)
-          (param "f#91" int)
-          (param "g#92" int)
-          (param "h#93" int))
+          (param "a#111" int)
+          (param "b#112" int)
+          (param "c#113" int)
+          (param "d#114" int)
+          (param "e#115" int)
+          (param "f#116" int)
+          (param "g#117" int)
+          (param "h#118" int))
         int
         pure
         (examples
           (example "one round" function
             (inputs
-              (input "a#86" (int 1 : int))
-              (input "b#87" (int 1 : int))
-              (input "c#88" (int 2 : int))
-              (input "d#89" (int 3 : int))
-              (input "e#90" (int 4 : int))
-              (input "f#91" (int 5 : int))
-              (input "g#92" (int 6 : int))
-              (input "h#93" (int 1 : int)))
+              (input "a#111" (int 1 : int))
+              (input "b#112" (int 1 : int))
+              (input "c#113" (int 2 : int))
+              (input "d#114" (int 3 : int))
+              (input "e#115" (int 4 : int))
+              (input "f#116" (int 5 : int))
+              (input "g#117" (int 6 : int))
+              (input "h#118" (int 1 : int)))
             (value (int 22 : int))))
         (statements
           (return
             (call "spread"
               (sub
-                (local "h#93" : int)
+                (local "h#118" : int)
                 (int 1 : int)
                 :
                 int
@@ -279,20 +279,20 @@
                   (add
                     (add
                       (add
-                        (add (local "a#86" : int) (local "b#87" : int) : int)
-                        (local "c#88" : int)
+                        (add (local "a#111" : int) (local "b#112" : int) : int)
+                        (local "c#113" : int)
                         :
                         int)
-                      (local "d#89" : int)
+                      (local "d#114" : int)
                       :
                       int)
-                    (local "e#90" : int)
+                    (local "e#115" : int)
                     :
                     int)
-                  (local "f#91" : int)
+                  (local "f#116" : int)
                   :
                   int)
-                (local "g#92" : int)
+                (local "g#117" : int)
                 :
                 int)
               :

@@ -4,25 +4,26 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::Profile;
 use super::lir::{
     Abi, BinOp, BlockId, Children, ChkOp, CmpOp, FnBuilder, LirFn, LirProgram, REGISTER_ARGS,
     Report, ReportKind, RoData, Shape, ShapeId, Site, SiteId, VReg, singleton_block, text_block,
 };
 use super::prog::Loc;
 use super::runtime;
+use super::{Error, Profile};
 use crate::ast::{self, Span};
 use crate::check::types;
+use crate::check::{Diagnostic, NOT_YET};
 use crate::report;
 use crate::tir::{
     self, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind,
     TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude,
 };
 
-type Lowered<T> = Result<T, String>;
+type Lowered<T> = Result<T, Error>;
 
-fn internal(what: &str) -> String {
-    format!("internal error: {what}")
+fn internal(what: &str) -> Error {
+    Error::Internal(format!("internal error: {what}"))
 }
 
 /// The symbol name of a user function: `<module>.<name>`.
@@ -481,26 +482,72 @@ impl<'a> FnLowerer<'a, '_> {
         Ok(self.b.neg(v, site))
     }
 
+    // `abs(a)`, whose value is `v`
+    fn abs(&mut self, span: Span, a: &TirExpr, v: VReg) -> VReg {
+        let range = types::exact_range(&self.program.tir.symbols, a).unwrap_or(types::FULL);
+        if range.lo >= 0 {
+            return v;
+        }
+        let site = (range.lo == i64::MIN).then(|| {
+            self.program
+                .arithmetic_site(self.module, span, &["L040"], &[a])
+        });
+        let zero = self.b.konst(0);
+        let result = self.b.fresh();
+        let natural = self.b.cmp(CmpOp::Ge, v, zero);
+        self.b.if_else(
+            natural,
+            |b| b.mov(result, v),
+            |b| {
+                let negated = match site {
+                    Some(site) => b.neg(v, site),
+                    None => b.bin(BinOp::Sub, zero, v),
+                };
+                b.mov(result, negated);
+            },
+        );
+        result
+    }
+
     fn call(&mut self, expr: &'a TirExpr, callee: SymbolId, args: &'a [TirExpr]) -> Lowered<VReg> {
         let values = self.exprs(args)?;
         let routine = match callee {
             prelude::TRIM => "rt.trim",
             prelude::LOWER => "rt.lower",
             prelude::JOIN => "rt.join",
-            prelude::SPLIT => {
+            prelude::CONTAINS => "rt.contains",
+            prelude::STARTS_WITH => "rt.starts_with",
+            prelude::ENDS_WITH => "rt.ends_with",
+            prelude::CHARS => "rt.chars",
+            prelude::BYTES => "rt.bytes",
+            prelude::SLICE => "rt.slice",
+            prelude::REVERSE => "rt.reverse",
+            prelude::APPEND => "rt.append",
+            prelude::PUT => "rt.put",
+            prelude::REPEAT => "rt.repeat",
+            prelude::SPLIT | prelude::REPLACE => {
                 let site = self.program.fault_site(self.module, expr.span, &["L046"]);
-                let report = self.b.addr(&super::lir::site_symbol(site, 0));
-                return Ok(self.b.call("rt.split", &[values[0], values[1], report]));
+                let mut values = values;
+                values.push(self.b.addr(&super::lir::site_symbol(site, 0)));
+                let split = callee == prelude::SPLIT;
+                let routine = if split { "rt.split" } else { "rt.replace" };
+                return Ok(self.b.call(routine, &values));
             }
             prelude::LENGTH => return Ok(self.b.load(values[0], 0)),
-            prelude::MAX => {
+            prelude::MAX | prelude::MIN => {
                 let (a, b) = (values[0], values[1]);
                 let result = self.b.fresh();
-                let ge = self.b.cmp(CmpOp::Ge, a, b);
+                let op = if callee == prelude::MAX {
+                    CmpOp::Ge
+                } else {
+                    CmpOp::Le
+                };
+                let first = self.b.cmp(op, a, b);
                 self.b
-                    .if_else(ge, |f| f.mov(result, a), |f| f.mov(result, b));
+                    .if_else(first, |f| f.mov(result, a), |f| f.mov(result, b));
                 return Ok(result);
             }
+            prelude::ABS => return Ok(self.abs(expr.span, &args[0], values[0])),
             _ => {
                 let symbol = self.program.symbol(callee)?;
                 if symbol.kind != SymbolKind::Function {
@@ -624,6 +671,16 @@ impl<'a> FnLowerer<'a, '_> {
             TirKind::Let(binds, body) => {
                 self.binds(binds)?;
                 self.expr(body)?
+            }
+            // ponytail: no runtime routines for `stdio` yet (step 5 of the plan in
+            // docs/runtime-resources.md)
+            TirKind::HostCall(..) => {
+                let summary = "`stdio` is not supported in a native binary yet";
+                return Err(Error::Diagnostics(vec![
+                    Diagnostic::new(NOT_YET, summary, &self.module.path)
+                        .at(&self.module.source, expr.span)
+                        .help("run it with `lingua run`"),
+                ]));
             }
             TirKind::FsRead(_)
             | TirKind::CatalogColumns(_)

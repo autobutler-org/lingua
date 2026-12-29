@@ -203,6 +203,91 @@ fn split_on_an_empty_separator_dies_with_the_given_report() {
 }
 
 #[test]
+fn contains_starts_with_and_ends_with_match_whole_bytes() {
+    with_machine(|m| {
+        let texts = [
+            "", "a", "ab", "aab", "abab", "é", "è", "aé日", "日本", "本", "🎉z",
+        ];
+        for text in texts {
+            for part in texts {
+                // Each in turn ends at the end of memory, so a read past it is a bad access
+                for text_last in [false, true] {
+                    let (t, p) = if text_last {
+                        let p = m.text(part.as_bytes());
+                        (m.text(text.as_bytes()), p)
+                    } else {
+                        (m.text(text.as_bytes()), m.text(part.as_bytes()))
+                    };
+                    for (name, want) in [
+                        ("rt.contains", text.contains(part)),
+                        ("rt.starts_with", text.starts_with(part)),
+                        ("rt.ends_with", text.ends_with(part)),
+                    ] {
+                        let got = call(m, name, &[t, p]);
+                        assert_eq!(got, u64::from(want), "{name} {text:?} {part:?}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn replace_rewrites_every_match_in_one_allocation() {
+    with_machine(|m| {
+        let report = m.text(b"unused");
+        for text in ["", "a", "aaa", "a-b--c", "日本日", "xéx"] {
+            for old in ["a", "aa", "-", "日", "é", "a-b--c-"] {
+                for new in ["", "a", "日本語", "--"] {
+                    let args = [text, old, new].map(|s| m.text(s.as_bytes()));
+                    let before = m.allocs;
+                    let out = call(m, "rt.replace", &[args[0], args[1], args[2], report]);
+                    assert_eq!(m.allocs, before + 1);
+                    let want = text.replace(old, new);
+                    assert_eq!(
+                        m.read_text(out),
+                        want.as_bytes(),
+                        "{text:?} {old:?} {new:?}"
+                    );
+                }
+            }
+        }
+        let (text, empty) = (m.text(b"abc"), m.text(b""));
+        let report = m.text(b"the report\n");
+        assert_eq!(
+            m.call("rt.replace", &[text, empty, text, report]),
+            Err(Stop::Exit(1))
+        );
+        assert_eq!(m.stderr, b"the report\n");
+    });
+}
+
+#[test]
+fn chars_and_bytes_take_a_text_apart() {
+    with_machine(|m| {
+        for text in [
+            "",
+            "abc",
+            "\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}",
+            "e\u{301}",
+        ] {
+            let t = m.text(text.as_bytes());
+            let list = call(m, "rt.chars", &[t]);
+            let got: Vec<Vec<u8>> = m
+                .read_list(list)
+                .into_iter()
+                .map(|c| m.read_text(c))
+                .collect();
+            let want: Vec<Vec<u8>> = text.chars().map(|c| c.to_string().into_bytes()).collect();
+            assert_eq!(got, want, "{text:?}");
+            let list = call(m, "rt.bytes", &[t]);
+            let want: Vec<u64> = text.bytes().map(u64::from).collect();
+            assert_eq!(m.read_list(list), want, "{text:?}");
+        }
+    });
+}
+
+#[test]
 fn join_copies_both_runs() {
     with_machine(|m| {
         let (a, b, e) = (m.list(&[1, 2]), m.list(&[3]), m.list(&[]));
@@ -211,6 +296,79 @@ fn join_copies_both_runs() {
         let out = call(m, "rt.join", &[e, e]);
         assert_eq!(m.read_list(out), [0u64; 0]);
     });
+}
+
+// Ok(list) as its elements
+fn list_result(m: &Machine, value: u64) -> Result<Vec<u64>, &'static str> {
+    result(m, value).map(|list| m.read_list(list))
+}
+
+#[test]
+fn slice_is_ok_only_inside_the_list() {
+    with_machine(|m| {
+        for elems in [&[][..], &[7], &[1, 2, 3]] {
+            let list = m.list(elems);
+            let bounds = [-1, 0, 1, 2, 3, 4, i64::MIN, i64::MAX];
+            for low in bounds {
+                for high in bounds {
+                    let args = [list, low.cast_unsigned(), high.cast_unsigned()];
+                    let got = call(m, "rt.slice", &args);
+                    let want = usize::try_from(low)
+                        .ok()
+                        .zip(usize::try_from(high).ok())
+                        .and_then(|(low, high)| elems.get(low..high))
+                        .map(<[u64]>::to_vec)
+                        .ok_or("OutOfRange");
+                    assert_eq!(list_result(m, got), want, "{elems:?} {low} {high}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn reverse_append_and_put_copy_the_list() {
+    with_machine(|m| {
+        for elems in [&[][..], &[7], &[1, 2], &[1, 2, 3]] {
+            let list = m.list(elems);
+            let out = call(m, "rt.reverse", &[list]);
+            let want: Vec<u64> = elems.iter().rev().copied().collect();
+            assert_eq!(m.read_list(out), want);
+            let out = call(m, "rt.append", &[list, 9]);
+            assert_eq!(m.read_list(out), [elems, &[9]].concat());
+            for i in [-1, 0, 1, 2, 3, i64::MIN, i64::MAX] {
+                let out = call(m, "rt.put", &[list, i.cast_unsigned(), 9]);
+                let mut want = elems.to_vec();
+                let want = match usize::try_from(i).ok().and_then(|i| want.get_mut(i)) {
+                    Some(elem) => {
+                        *elem = 9;
+                        Ok(want)
+                    }
+                    None => Err("OutOfRange"),
+                };
+                assert_eq!(list_result(m, out), want, "{elems:?} {i}");
+            }
+            assert_eq!(m.read_list(list), elems, "the argument does not change");
+        }
+    });
+}
+
+#[test]
+fn repeat_fills_a_list_or_runs_out_of_memory() {
+    with_machine(|m| {
+        for count in [0, 1, 5] {
+            let out = call(m, "rt.repeat", &[7, count]);
+            assert_eq!(m.read_list(out), vec![7; usize::try_from(count).unwrap()]);
+        }
+    });
+    // The size in bytes would wrap
+    for profile in [Profile::Debug, Profile::Release] {
+        for count in [1 << 60, (1 << 61) + 1, i64::MAX.cast_unsigned()] {
+            let functions = functions(profile);
+            let mut m = Machine::new(&functions, &[], profile);
+            assert_eq!(m.call("rt.repeat", &[7, count]), Err(Stop::Exit(1)));
+        }
+    }
 }
 
 #[test]

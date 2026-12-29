@@ -64,6 +64,11 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
             counted_join("rt.join", false),
             counted_join("rt.join.heap", true),
             list_index("rt.list_index.heap", true),
+            slice("rt.slice.heap", true),
+            reverse("rt.reverse.heap", true),
+            append("rt.append.heap", true),
+            put("rt.put.heap", true),
+            repeat("rt.repeat.heap", true),
         ]
     } else {
         vec![alloc(), join()]
@@ -85,9 +90,20 @@ pub fn functions(profile: Profile) -> Vec<LirFn> {
         trim(),
         lower(),
         split(),
+        contains(),
+        starts_with(),
+        ends_with(),
+        replace(),
+        chars(),
+        bytes(),
         result("rt.ok", 0),
         result("rt.err", 1),
         list_index("rt.list_index", false),
+        slice("rt.slice", false),
+        reverse("rt.reverse", false),
+        append("rt.append", false),
+        put("rt.put", false),
+        repeat("rt.repeat", false),
         int_in_int(),
         int_in_text(),
         percent(),
@@ -875,11 +891,7 @@ fn split() -> LirFn {
     let one = b.konst(1);
     let count = var(&mut b, one);
     each_sep(&mut b, text_len, sep_len, |b, _| b.add_imm(count, 1));
-    let three = b.konst(3);
-    let words = b.bin(BinOp::Shl, count, three);
-    let size = add_n(&mut b, words, 8);
-    let list = b.call("rt.alloc", &[size]);
-    b.store(list, 0, count);
+    let list = list_new(&mut b, count);
     let zero = b.konst(0);
     let k = var(&mut b, zero);
     let start = var(&mut b, zero);
@@ -896,6 +908,158 @@ fn split() -> LirFn {
         b.mov(start, next);
     });
     piece(&mut b, text_len);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.contains(text, part) -> 0/1
+fn contains() -> LirFn {
+    let mut b = FnBuilder::new("rt.contains", 2, None);
+    let text_len = b.load(0, 0);
+    let part_len = b.load(1, 0);
+    let last = sub(&mut b, text_len, part_len);
+    let zero = b.konst(0);
+    let i = var(&mut b, zero);
+    b.while_(
+        |b| b.cmp(CmpOp::Le, i, last),
+        |b| {
+            let hit = sep_at(b, 0, 1, part_len, i);
+            b.if_(hit, |b| {
+                let one = b.konst(1);
+                b.ret(Some(one));
+            });
+            b.add_imm(i, 1);
+        },
+    );
+    b.ret(Some(zero));
+    b.finish()
+}
+
+// `part` matches `text` at byte `at(text_len - part_len)`, if it is no longer than `text`
+fn matches_at(name: &str, at: impl FnOnce(&mut FnBuilder, VReg) -> VReg) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    let text_len = b.load(0, 0);
+    let part_len = b.load(1, 0);
+    let longer = b.cmp(CmpOp::Lt, text_len, part_len);
+    b.if_(longer, |b| {
+        let zero = b.konst(0);
+        b.ret(Some(zero));
+    });
+    let rest = sub(&mut b, text_len, part_len);
+    let i = at(&mut b, rest);
+    let equal = sep_at(&mut b, 0, 1, part_len, i);
+    b.ret(Some(equal));
+    b.finish()
+}
+
+// rt.starts_with(text, prefix) -> 0/1
+fn starts_with() -> LirFn {
+    matches_at("rt.starts_with", |b, _| b.konst(0))
+}
+
+// rt.ends_with(text, suffix) -> 0/1
+fn ends_with() -> LirFn {
+    matches_at("rt.ends_with", |_, rest| rest)
+}
+
+// rt.replace(text, old, new, report) -> text; an empty `old` dies with `report` (L046)
+fn replace() -> LirFn {
+    let mut b = FnBuilder::new("rt.replace", 4, None);
+    let old_len = b.load(1, 0);
+    let empty = b.cmp_imm(CmpOp::Eq, old_len, 0);
+    b.if_(empty, |b| b.call_void("rt.die", &[3]));
+    let text_len = b.load(0, 0);
+    let new_len = b.load(2, 0);
+    let growth = sub(&mut b, new_len, old_len);
+    let total = var(&mut b, text_len);
+    each_sep(&mut b, text_len, old_len, |b, _| {
+        b.bin_into(total, BinOp::Add, total, growth);
+        // The product of two lengths can pass `INT_MAX`; one step cannot wrap past 0
+        let wrapped = b.cmp_imm(CmpOp::Lt, total, 0);
+        b.if_(wrapped, |b| {
+            let oom = b.addr(OOM);
+            b.call_void("rt.die", &[oom]);
+        });
+    });
+    let out = b.call("rt.text_new", &[total]);
+    let start = add_n(&mut b, out, 8);
+    let to = var(&mut b, start);
+    let zero = b.konst(0);
+    let from = var(&mut b, zero);
+    // text[from..end]
+    let keep = |b: &mut FnBuilder, end: VReg| {
+        let n = sub(b, end, from);
+        let at = add(b, 0, from);
+        let at = add_n(b, at, 8);
+        b.call_void("rt.copy", &[to, at, n]);
+        b.bin_into(to, BinOp::Add, to, n);
+    };
+    each_sep(&mut b, text_len, old_len, |b, i| {
+        keep(b, i);
+        let new = add_n(b, 2, 8);
+        b.call_void("rt.copy", &[to, new, new_len]);
+        b.bin_into(to, BinOp::Add, to, new_len);
+        let next = add(b, i, old_len);
+        b.mov(from, next);
+    });
+    keep(&mut b, text_len);
+    b.ret(Some(out));
+    b.finish()
+}
+
+// A list of `count` elements, which are left to the caller
+fn list_new(b: &mut FnBuilder, count: VReg) -> VReg {
+    let three = b.konst(3);
+    let words = b.bin(BinOp::Shl, count, three);
+    let size = add_n(b, words, 8);
+    let list = b.call("rt.alloc", &[size]);
+    b.store(list, 0, count);
+    list
+}
+
+// rt.chars(text) -> List<Text>, one for each scalar. A `Text` is valid UTF-8, so a lead byte
+// gives the length of its sequence.
+fn chars() -> LirFn {
+    let mut b = FnBuilder::new("rt.chars", 1, None);
+    let len = b.load(0, 0);
+    let zero = b.konst(0);
+    let count = var(&mut b, zero);
+    for_each(&mut b, len, |b, i| {
+        let byte = byte_at(b, 0, i);
+        let mask = b.konst(0xc0);
+        let high = b.bin(BinOp::And, byte, mask);
+        let lead = b.cmp_imm(CmpOp::Ne, high, 0x80);
+        b.bin_into(count, BinOp::Add, count, lead);
+    });
+    let list = list_new(&mut b, count);
+    let start = var(&mut b, zero);
+    for_each(&mut b, count, |b, k| {
+        let lead = byte_at(b, 0, start);
+        let one = b.konst(1);
+        let width = var(b, one);
+        for least in [0xc0, 0xe0, 0xf0] {
+            let longer = b.cmp_imm(CmpOp::Ge, lead, least);
+            b.bin_into(width, BinOp::Add, width, longer);
+        }
+        let text = b.call("rt.substr", &[0, start, width]);
+        let at = elem_addr(b, list, k);
+        b.store(at, 0, text);
+        b.bin_into(start, BinOp::Add, start, width);
+    });
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.bytes(text) -> List<Int in 0 through 255>
+fn bytes() -> LirFn {
+    let mut b = FnBuilder::new("rt.bytes", 1, None);
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, len);
+    for_each(&mut b, len, |b, i| {
+        let byte = byte_at(b, 0, i);
+        let at = elem_addr(b, list, i);
+        b.store(at, 0, byte);
+    });
     b.ret(Some(list));
     b.finish()
 }
@@ -1016,6 +1180,120 @@ fn list_index(name: &str, heap: bool) -> LirFn {
         b.ret(Some(ok));
     });
     ret_err(&mut b, OUT_OF_RANGE);
+    b.finish()
+}
+
+// list.elems[i] = elem, which `heap` says is counted
+fn share_elem(b: &mut FnBuilder, heap: bool, list: VReg, i: VReg, elem: VReg) {
+    if heap {
+        b.call_void("rt.inc", &[elem]);
+    }
+    let at = elem_addr(b, list, i);
+    b.store(at, 0, elem);
+}
+
+// The first `count` elements of `to` from the ones at `from`
+fn share_elems(b: &mut FnBuilder, heap: bool, to: VReg, from: VReg, count: VReg) {
+    let three = b.konst(3);
+    let bytes = b.bin(BinOp::Shl, count, three);
+    let start = add_n(b, to, 8);
+    b.call_void("rt.copy", &[start, from, bytes]);
+    if heap {
+        for_each(b, count, |b, i| {
+            let at = elem_addr(b, to, i);
+            let elem = b.load(at, 0);
+            b.call_void("rt.inc", &[elem]);
+        });
+    }
+}
+
+fn ret_ok(b: &mut FnBuilder, value: VReg) {
+    let ok = b.call("rt.ok", &[value]);
+    b.ret(Some(ok));
+}
+
+// rt.slice(list, low, high) -> Ok(list) or Err(OutOfRange) unless 0 <= low <= high <= length.
+// `heap` is whether the elements are counted, here and in the routines below.
+fn slice(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 3, None);
+    let len = b.load(0, 0);
+    // Unsigned, so a negative bound is past every length
+    let past = b.cmp(CmpOp::ULt, len, 2);
+    let crossed = b.cmp(CmpOp::ULt, 2, 1);
+    let outside = b.bin(BinOp::Or, past, crossed);
+    b.if_(outside, |b| ret_err(b, OUT_OF_RANGE));
+    let count = sub(&mut b, 2, 1);
+    let list = list_new(&mut b, count);
+    let from = elem_addr(&mut b, 0, 1);
+    share_elems(&mut b, heap, list, from, count);
+    ret_ok(&mut b, list);
+    b.finish()
+}
+
+// rt.reverse(list) -> list
+fn reverse(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 1, None);
+    let len = b.load(0, 0);
+    let list = list_new(&mut b, len);
+    let top = add_n(&mut b, len, -1);
+    for_each(&mut b, len, |b, i| {
+        let at = elem_addr(b, 0, i);
+        let elem = b.load(at, 0);
+        let to = sub(b, top, i);
+        share_elem(b, heap, list, to, elem);
+    });
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.append(list, item) -> list
+fn append(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    let len = b.load(0, 0);
+    let count = add_n(&mut b, len, 1);
+    let list = list_new(&mut b, count);
+    let from = add_n(&mut b, 0, 8);
+    share_elems(&mut b, heap, list, from, len);
+    share_elem(&mut b, heap, list, len, 1);
+    b.ret(Some(list));
+    b.finish()
+}
+
+// rt.put(list, i, item) -> Ok(list) or Err(OutOfRange)
+fn put(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 3, None);
+    let len = b.load(0, 0);
+    let inside = b.cmp(CmpOp::ULt, 1, len);
+    b.if_(inside, |b| {
+        let list = list_new(b, len);
+        let from = add_n(b, 0, 8);
+        share_elems(b, heap, list, from, len);
+        if heap {
+            // `list` holds the element too, so this is not its last owner
+            let at = elem_addr(b, list, 1);
+            let replaced = b.load(at, 0);
+            dec(b, replaced, |_| {});
+        }
+        share_elem(b, heap, list, 1, 2);
+        ret_ok(b, list);
+    });
+    ret_err(&mut b, OUT_OF_RANGE);
+    b.finish()
+}
+
+// rt.repeat(item, count) -> list
+fn repeat(name: &str, heap: bool) -> LirFn {
+    let mut b = FnBuilder::new(name, 2, None);
+    // Past the address space, and the size in bytes could wrap
+    let most = b.konst(1 << 48);
+    let huge = b.cmp(CmpOp::ULt, most, 1);
+    b.if_(huge, |b| {
+        let oom = b.addr(OOM);
+        b.call_void("rt.die", &[oom]);
+    });
+    let list = list_new(&mut b, 1);
+    for_each(&mut b, 1, |b, i| share_elem(b, heap, list, i, 0));
+    b.ret(Some(list));
     b.finish()
 }
 

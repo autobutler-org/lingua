@@ -1,0 +1,42 @@
+(program
+  (main "main")
+  (module "overflow_abs" "overflow_abs.lf"
+    (functions
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "bottom"
+            (sub
+              (int -9223372036854775807 : int)
+              (int 1 : int)
+              :
+              int
+              (range int-min int-min)))
+          (expr
+            (log
+              (concat
+                (call "abs"
+                  (add
+                    (local "bottom" : int)
+                    (int 1 : int)
+                    :
+                    int
+                    (range -9223372036854775807 int-max))
+                  :
+                  (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (concat
+                (call "abs" (local "bottom" : int) : (bound 0 int-max))
+                :
+                text)
+              :
+              nothing))
+          (return (nothing : nothing)))))))

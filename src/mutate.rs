@@ -254,6 +254,7 @@ impl Mutator<'_> {
             TirKind::List(items)
             | TirKind::Record(_, items)
             | TirKind::Call(_, items)
+            | TirKind::HostCall(_, items)
             | TirKind::Concat(items) => self.exprs(items),
             TirKind::Match(scrutinee, arms) => {
                 self.expr(scrutinee);

@@ -65,6 +65,7 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `overflow_sub` | `L040` on `-` |
 | `overflow_mul` | `L040` on `*` (`-2^63` fits, `2^63` faults) |
 | `overflow_neg` | `L040` on unary minus of `INT_MIN` |
+| `overflow_abs` | `L040` on `abs` of `INT_MIN` |
 | `div_zero` | `L076` on `/` |
 | `rem_zero` | `L076` on `%` |
 | `div_int_min` | `INT_MIN / -1` is `L040` |
@@ -108,11 +109,24 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `arg_order` | named arguments written out of order evaluate in source order (user functions, constructors, `max`, `split`, `join`); an out-of-order `L040` faults before the later argument logs |
 | `many_args` | eight arguments, in order and reversed; tail calls 300000 deep between functions of two, four, and five parameters, with `Text` some of them do not take, and between two and eight; a sum that lives across calls |
 | `max_bound` | `max` restoring `Cents` (either argument order), named args in any order, extremes |
+| `min_bound` | `min` with a literal cap adopting a bounded nominal, named args in any order, extremes |
+| `abs` | `abs` of a difference adopting a bound, both signs, `0`, `INT_MIN + 1`, an operand that is never negative |
 | `list_basics` | literals, a trailing comma, a multi-line list, `length`, `join` (with `[]` on either side), `List<List<Int>>` |
 | `list_index` | static literal index, checked index returning `Ok`/`Err` (negative, past the end, `INT_MAX`, empty list) |
 | `text_trim_lower` | `trim` removes only space/tab/LF/CR (not U+00A0); `lower` is ASCII-only |
 | `split_cases` | every `split` example from the prelude table, plus leading and trailing separators and reordered named args |
 | `split_multichar` | multi-scalar separators, no match, non-ASCII separator |
+| `contains` | `contains` with multi-byte text, a shared lead byte, an empty `part`, reordered named args |
+| `starts_ends_with` | `starts_with` and `ends_with`, the same way, with a prefix longer than the text |
+| `replace` | growing, shrinking, and deleting matches, overlapping candidates, no match, multi-byte text |
+| `replace_empty` | runtime `L046` from `replace` with an empty `old` held in a variable |
+| `chars` | one to four byte scalars, a combining accent, empty text |
+| `bytes` | the UTF-8 bytes of the same, and a byte adopting `Int in 0 through 255` |
+| `slice` | every bound from before the list to past it, crossed and extreme bounds, an empty list, reordered named args, the source unchanged |
+| `reverse` | counted and plain elements, one element, an empty list, reversed twice |
+| `append` | a list kept from before each step, two appends to one list, `[]` on the left, a literal adopting the element type, nested lists |
+| `put` | each index and both sides of the range, an empty list, an element put back over itself and over another, reordered named args |
+| `repeat` | a shared text, a shared list, `0` and a clamped negative count, reordered named args |
 | `text_equality` | `==`/`!=` on text, case sensitivity, no Unicode normalization |
 | `process_fields` | `main(process: Process)`: `os`, `arch`, no `args`, `program` base name, `thread.name`, `pid`, `thread.id`, `parallelism` |
 | `exit_zero` | `main` returns 0 from `Int in 0 through 255` |

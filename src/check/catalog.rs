@@ -85,7 +85,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("L035", "`+=` on a non-integer `var`"),
     (
         "L040",
-        "Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
+        "Arithmetic overflow in an example, a comptime root, or the native binary. Compile-time for an `abs` whose operand can only be `INT_MIN`. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100",
     ),
     ("L041", "Example script exhausted"),
     (
@@ -103,7 +103,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "L046",
-        "`split` on an empty separator. Compile-time if the separator is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
+        "`split` on an empty separator, or `replace` of an empty `old`. Compile-time if that argument is the literal `\"\"`, otherwise a fault in an example, a comptime root, or the native binary",
     ),
     (
         "L047",
@@ -198,6 +198,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L079",
         "A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible",
     ),
+    (
+        "L083",
+        "`set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. Help names the two loop idioms",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
@@ -218,6 +222,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Non-exhaustive match")
         );
+        assert!(super::explain("L083").unwrap().starts_with("`set`"));
         assert_eq!(super::explain("L019"), None);
         assert_eq!(super::explain("L999"), None);
     }

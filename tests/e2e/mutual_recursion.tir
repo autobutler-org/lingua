@@ -3,25 +3,25 @@
   (module "mutual_recursion" "mutual_recursion.lf"
     (functions
       (fn "is_even"
-        (params (param "n#57" int))
+        (params (param "n#82" int))
         bool
         pure
         (examples
           (example "zero is even" function
-            (inputs (input "n#57" (int 0 : int)))
+            (inputs (input "n#82" (int 0 : int)))
             (value (bool true : bool)))
           (example "three is odd" function
-            (inputs (input "n#57" (int 3 : int)))
+            (inputs (input "n#82" (int 3 : int)))
             (value (bool false : bool))))
         (statements
           (if
-            (cmp eq (local "n#57" : int) (int 0 : int) : bool)
+            (cmp eq (local "n#82" : int) (int 0 : int) : bool)
             (then (return (bool true : bool)))
             (else))
           (return
             (call "is_odd"
               (sub
-                (local "n#57" : int)
+                (local "n#82" : int)
                 (int 1 : int)
                 :
                 int
@@ -29,25 +29,25 @@
               :
               bool))))
       (fn "is_odd"
-        (params (param "n#58" int))
+        (params (param "n#83" int))
         bool
         pure
         (examples
           (example "zero is not odd" function
-            (inputs (input "n#58" (int 0 : int)))
+            (inputs (input "n#83" (int 0 : int)))
             (value (bool false : bool)))
           (example "three is odd" function
-            (inputs (input "n#58" (int 3 : int)))
+            (inputs (input "n#83" (int 3 : int)))
             (value (bool true : bool))))
         (statements
           (if
-            (cmp eq (local "n#58" : int) (int 0 : int) : bool)
+            (cmp eq (local "n#83" : int) (int 0 : int) : bool)
             (then (return (bool false : bool)))
             (else))
           (return
             (call "is_even"
               (sub
-                (local "n#58" : int)
+                (local "n#83" : int)
                 (int 1 : int)
                 :
                 int
@@ -55,93 +55,93 @@
               :
               bool))))
       (fn "down"
-        (params (param "n#59" int))
+        (params (param "n#84" int))
         int
         pure
         (examples
           (example "counts down by twos" function
-            (inputs (input "n#59" (int 4 : int)))
+            (inputs (input "n#84" (int 4 : int)))
             (value (int 0 : int))))
         (statements
           (if
-            (cmp le (local "n#59" : int) (int 0 : int) : bool)
-            (then (return (local "n#59" : int)))
+            (cmp le (local "n#84" : int) (int 0 : int) : bool)
+            (then (return (local "n#84" : int)))
             (else))
-          (return (call "step" (local "n#59" : int) (int 2 : int) : int))))
+          (return (call "step" (local "n#84" : int) (int 2 : int) : int))))
       (fn "step"
-        (params (param "n#60" int) (param "by" int))
+        (params (param "n#85" int) (param "by" int))
         int
         pure
         (examples
           (example "one step" function
-            (inputs (input "n#60" (int 4 : int)) (input "by" (int 2 : int)))
+            (inputs (input "n#85" (int 4 : int)) (input "by" (int 2 : int)))
             (value (int 0 : int))))
         (statements
           (return
             (call "down"
-              (sub (local "n#60" : int) (local "by" : int) : int)
+              (sub (local "n#85" : int) (local "by" : int) : int)
               :
               int))))
       (fn "tally"
-        (params (param "n#62" int))
+        (params (param "n#87" int))
         int
         pure
         (examples
           (example "named arguments out of order" function
-            (inputs (input "n#62" (int 3 : int)))
+            (inputs (input "n#87" (int 3 : int)))
             (value (int 3 : int))))
         (statements
-          (return (call "add" (local "n#62" : int) (int 0 : int) : int))))
+          (return (call "add" (local "n#87" : int) (int 0 : int) : int))))
       (fn "add"
-        (params (param "n#63" int) (param "acc#64" int))
+        (params (param "n#88" int) (param "acc#89" int))
         int
         pure
         (examples
           (example "adds one per level" function
-            (inputs (input "n#63" (int 3 : int)) (input "acc#64" (int 0 : int)))
+            (inputs (input "n#88" (int 3 : int)) (input "acc#89" (int 0 : int)))
             (value (int 3 : int))))
         (statements
           (if
-            (cmp eq (local "n#63" : int) (int 0 : int) : bool)
-            (then (return (local "acc#64" : int)))
+            (cmp eq (local "n#88" : int) (int 0 : int) : bool)
+            (then (return (local "acc#89" : int)))
             (else))
           (return
             (let
               (bindings
-                (binding "arg#67"
+                (binding "arg#92"
                   (range -9223372036854775807 int-max)
                   (add
-                    (local "acc#64" : int)
+                    (local "acc#89" : int)
                     (int 1 : int)
                     :
                     int
                     (range -9223372036854775807 int-max)))
-                (binding "arg#68"
+                (binding "arg#93"
                   (range int-min 9223372036854775806)
                   (sub
-                    (local "n#63" : int)
+                    (local "n#88" : int)
                     (int 1 : int)
                     :
                     int
                     (range int-min 9223372036854775806))))
               (call "again"
-                (local "arg#68" : int (range int-min 9223372036854775806))
-                (local "arg#67" : int (range -9223372036854775807 int-max))
+                (local "arg#93" : int (range int-min 9223372036854775806))
+                (local "arg#92" : int (range -9223372036854775807 int-max))
                 :
                 int)
               :
               int))))
       (fn "again"
-        (params (param "n#65" int) (param "acc#66" int))
+        (params (param "n#90" int) (param "acc#91" int))
         int
         pure
         (examples
           (example "hands back" function
-            (inputs (input "n#65" (int 0 : int)) (input "acc#66" (int 2 : int)))
+            (inputs (input "n#90" (int 0 : int)) (input "acc#91" (int 2 : int)))
             (value (int 2 : int))))
         (statements
           (return
-            (call "add" (local "n#65" : int) (local "acc#66" : int) : int))))
+            (call "add" (local "n#90" : int) (local "acc#91" : int) : int))))
       (fn "main"
         (params)
         nothing

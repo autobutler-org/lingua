@@ -1,0 +1,100 @@
+(program
+  (main "main")
+  (module "reverse" "reverse.lf"
+    (functions
+      (fn "show"
+        (params (param "xs#76" (list text)))
+        text
+        pure
+        (examples
+          (example "two" function
+            (inputs
+              (input "xs#76"
+                (list (text "a" : text) (text "b" : text) : (list text))))
+            (value (text "2 [a] [b]" : text))))
+        (statements
+          (let "shown"
+            (concat
+              (call "length" (local "xs#76" : (list text)) : (bound 0 int-max))
+              :
+              text))
+          (for-list "x"
+            (local "xs#76" : (list text))
+            (statements
+              (set "shown"
+                (concat
+                  (local "shown" : text)
+                  (text " [" : text)
+                  (local "x" : text)
+                  (text "]" : text)
+                  :
+                  text))))
+          (return (local "shown" : text))))
+      (fn "main"
+        (params)
+        nothing
+        pure
+        (examples)
+        (statements
+          (let "xs#79"
+            (list
+              (concat (int 1 : int) : text)
+              (text "é" : text)
+              (concat (int 3 : int) : text)
+              :
+              (list text)))
+          (expr
+            (log
+              (call "show"
+                (call "reverse" (local "xs#79" : (list text)) : (list text))
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log
+              (call "show"
+                (call "reverse"
+                  (call "reverse" (local "xs#79" : (list text)) : (list text))
+                  :
+                  (list text))
+                :
+                text)
+              :
+              nothing))
+          (expr
+            (log (call "show" (local "xs#79" : (list text)) : text) : nothing))
+          (expr
+            (log
+              (call "show"
+                (call "reverse"
+                  (list (concat (int 4 : int) : text) : (list text))
+                  :
+                  (list text))
+                :
+                text)
+              :
+              nothing))
+          (let "none" (list : (list text)))
+          (expr
+            (log
+              (call "show"
+                (call "reverse" (local "none" : (list text)) : (list text))
+                :
+                text)
+              :
+              nothing))
+          (for-list "n"
+            (call "reverse"
+              (list
+                (int 1 : int)
+                (int 2 : int)
+                (int 3 : int)
+                (int 4 : int)
+                :
+                (list int))
+              :
+              (list int))
+            (statements
+              (expr (log (concat (local "n" : int) : text) : nothing))))
+          (return (nothing : nothing)))))))

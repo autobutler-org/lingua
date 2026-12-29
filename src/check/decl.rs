@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-use super::body::{FnCx, effect_text, may_call};
+use super::body::{FnCx, STDIO, effect_text, may_call};
 use super::package::Loaded;
 use super::query::{Note, Refers};
 use super::types::{self, FULL};
@@ -178,9 +178,32 @@ fn prelude_names() -> Vec<(&'static str, Binding)> {
         ("join", Binding::PreludeFn(prelude::JOIN)),
         ("max", Binding::PreludeFn(prelude::MAX)),
         ("length", Binding::PreludeFn(prelude::LENGTH)),
+        ("min", Binding::PreludeFn(prelude::MIN)),
+        ("abs", Binding::PreludeFn(prelude::ABS)),
+        ("contains", Binding::PreludeFn(prelude::CONTAINS)),
+        ("starts_with", Binding::PreludeFn(prelude::STARTS_WITH)),
+        ("ends_with", Binding::PreludeFn(prelude::ENDS_WITH)),
+        ("replace", Binding::PreludeFn(prelude::REPLACE)),
+        ("chars", Binding::PreludeFn(prelude::CHARS)),
+        ("bytes", Binding::PreludeFn(prelude::BYTES)),
+        ("slice", Binding::PreludeFn(prelude::SLICE)),
+        ("reverse", Binding::PreludeFn(prelude::REVERSE)),
+        ("append", Binding::PreludeFn(prelude::APPEND)),
+        ("put", Binding::PreludeFn(prelude::PUT)),
+        ("repeat", Binding::PreludeFn(prelude::REPEAT)),
         ("log", Binding::Log),
         ("Process", Binding::Type(prelude::PROCESS)),
         ("Thread", Binding::Type(prelude::THREAD)),
+        ("stdio", Binding::Resource(prelude::STDIO)),
+        ("StdinLine", Binding::Type(prelude::STDIN_LINE)),
+        ("NextLine", Binding::Variant(prelude::NEXT_LINE)),
+        ("EndOfInput", Binding::Variant(prelude::END_OF_INPUT)),
+        ("IoError", Binding::Type(prelude::IO_ERROR)),
+        ("PathNotFound", Binding::Variant(prelude::PATH_NOT_FOUND)),
+        ("AccessDenied", Binding::Variant(prelude::ACCESS_DENIED)),
+        ("NotUtf8", Binding::Variant(prelude::NOT_UTF8)),
+        ("IoFailed", Binding::Variant(prelude::IO_FAILED)),
+        ("StdioScript", Binding::Type(prelude::STDIO_SCRIPT)),
     ];
     names.extend(
         COMPTIME_PRELUDE
@@ -288,7 +311,12 @@ impl<'a> Checker<'a> {
         };
         fields.insert(prelude::PROCESS, field_list(prelude::PROCESS));
         fields.insert(prelude::THREAD, field_list(prelude::THREAD));
-        for product in [prelude::COLUMN, prelude::SUM_VARIANT, prelude::RECORD_FIELD] {
+        for product in [
+            prelude::COLUMN,
+            prelude::SUM_VARIANT,
+            prelude::RECORD_FIELD,
+            prelude::STDIO_SCRIPT,
+        ] {
             fields.insert(product, field_list(product));
         }
         let mut variants = HashMap::new();
@@ -311,6 +339,19 @@ impl<'a> Checker<'a> {
         variants.insert(
             prelude::NET_ERROR,
             vec![prelude::NET_UNAVAILABLE, prelude::BAD_STATUS],
+        );
+        variants.insert(
+            prelude::STDIN_LINE,
+            vec![prelude::NEXT_LINE, prelude::END_OF_INPUT],
+        );
+        variants.insert(
+            prelude::IO_ERROR,
+            vec![
+                prelude::PATH_NOT_FOUND,
+                prelude::ACCESS_DENIED,
+                prelude::NOT_UTF8,
+                prelude::IO_FAILED,
+            ],
         );
         Checker {
             loaded,
@@ -1305,6 +1346,7 @@ impl<'a> Checker<'a> {
     }
 
     // reads net / fs / catalog are not function effects; reads/writes R names a resource here
+    // or `stdio`
     fn check_effect(&mut self, m: usize, span: Span, effect: &Effect) {
         match effect {
             Effect::Pure | Effect::ReadsClock => {}
@@ -1312,7 +1354,7 @@ impl<'a> Checker<'a> {
                 self.report(m, "L025", span, "`reads net`, `reads fs`, and `reads catalog` are legal only on a const or a generative type, not on a function".into());
             }
             Effect::Reads(r) | Effect::Writes(r) => {
-                if !matches!(self.mods[m].names.get(r), Some(Binding::Resource(_))) {
+                if !matches!(self.lookup(m, r), Some(Binding::Resource(_))) {
                     let resources: Vec<String> = self.mods[m]
                         .order
                         .iter()
@@ -1320,6 +1362,7 @@ impl<'a> Checker<'a> {
                             matches!(self.mods[m].names.get(*n), Some(Binding::Resource(_)))
                         })
                         .cloned()
+                        .chain([STDIO.to_owned()])
                         .collect();
                     let span = find_word(self.source(m), span, r);
                     self.report_help(

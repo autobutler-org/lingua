@@ -42,7 +42,7 @@ The data types are algebraic:
 
 `match` takes them apart. A match on a closed sum (a sum declared in the program, `Result`, or `BoundsError`) must cover every variant, and nested payload patterns may split one variant across arms; exhaustiveness is checked through the nested closed sums. `_` on a closed type is `L032`. Open scrutinees (`Text`, `Int`, integer bounds, lists) need `_`.
 
-User code is **monomorphic**. `List` and `Result` are the only generic type constructors, and users cannot declare `type Pair<T>`. The prelude functions `join` and `length` are polymorphic: a call reads `T` from its arguments, the same way any built-in reads its types from its arguments, with no general solver.
+User code is **monomorphic**. `List` and `Result` are the only generic type constructors, and users cannot declare `type Pair<T>`. The prelude functions `join`, `length`, `slice`, `reverse`, `append`, `put`, and `repeat` are polymorphic: a call reads `T` from its arguments, the same way any built-in reads its types from its arguments, with no general solver.
 
 ## Nominal
 
@@ -70,7 +70,7 @@ Int in 1 through 100  <:  Int at least 0  <:  Int
 
 - **Elimination**, toward a wider range or `Int`, is implicit.
 - **Introduction**, toward a range that the expression does not already prove, is never implicit. It goes through `int_in` or `int_at_least`, which return `Result<_, BoundsError>`.
-- **Arithmetic synthesizes ranges.** `+` and `*` of non-negative operands give `Int at least 0`. `-` always gives `Int`. `/` and `%` by a positive divisor can keep a bound. `max(a: 0, b: e)` restores a lower bound of `0`, which is how `order_total` returns `Cents` without a runtime check.
+- **Arithmetic synthesizes ranges.** `+` and `*` of non-negative operands give `Int at least 0`. `-` always gives `Int`. `/` and `%` by a positive divisor can keep a bound. `max(a: 0, b: e)` restores a lower bound of `0`, which is how `order_total` returns `Cents` without a runtime check. `min` keeps an upper bound the same way, and `abs` gives `Int at least 0`.
 - **An exact range travels beside the type.** `a + b` of two `Int in 1 through 10` has type `Int at least 0` and exact range `2 through 20`. The exact range decides whether an expected type accepts the expression, and never changes its type. An unannotated `let` keeps it; an annotation or a `var` resets it to the range of the type.
 - **Overflow** of the 64-bit implementation integer is a fault (`L040`), not wrap and not `Result`.
 

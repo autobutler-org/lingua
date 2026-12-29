@@ -1,0 +1,226 @@
+fn slice.show params=3 vregs=26 stack=site.0
+b0:
+  v3 = load v0, 0
+  v4 = call rt.int_to_text(v3)
+  v5 = const 16
+  v6 = call rt.alloc(v5)
+  v7 = const 1
+  store v6, 0, v7
+  store v6, 8, v4
+  v8 = call rt.text_concat(v6)
+  v9 = move v8
+  v10 = move v0
+  v11 = load v10, 0
+  v12 = const 0
+  v13 = move v12
+  jump b1
+b1:
+  v14 = lt v13, v11
+  branch v14, b2, b3
+b2:
+  v15 = const 3
+  v16 = shl v13, v15
+  v17 = add v10, v16
+  v18 = load v17, 8
+  v19 = addr str.0
+  v20 = addr str.1
+  v21 = const 40
+  v22 = call rt.alloc(v21)
+  v23 = const 4
+  store v22, 0, v23
+  store v22, 8, v9
+  store v22, 16, v19
+  store v22, 24, v18
+  store v22, 32, v20
+  v24 = call rt.text_concat(v22)
+  v9 = move v24
+  v25 = const 1
+  v13 = add v13, v25
+  jump b1
+b3:
+  ret v9
+
+fn slice.cut params=3 vregs=16 stack=site.1
+b0:
+  v3 = call rt.slice(v0, v1, v2)
+  v4 = load v3, 0
+  v5 = const 0
+  v6 = eq v4, v5
+  branch v6, b3, b2
+b1:
+  v15 = const 0
+  ret v15
+b2:
+  v10 = load v3, 0
+  v11 = const 1
+  v12 = eq v10, v11
+  branch v12, b5, b4
+b3:
+  v7 = load v3, 8
+  v8 = move v7
+  v9 = move v8
+  v0 = move v9
+  tailcall slice.show
+b4:
+  raise site.2
+b5:
+  v13 = load v3, 8
+  v14 = addr str.2
+  ret v14
+
+fn slice.main params=0 vregs=102 stack=site.3
+b0:
+  v0 = const 1
+  v1 = call rt.int_to_text(v0)
+  v2 = const 16
+  v3 = call rt.alloc(v2)
+  v4 = const 1
+  store v3, 0, v4
+  store v3, 8, v1
+  v5 = call rt.text_concat(v3)
+  v6 = addr str.3
+  v7 = const 3
+  v8 = call rt.int_to_text(v7)
+  v9 = const 16
+  v10 = call rt.alloc(v9)
+  v11 = const 1
+  store v10, 0, v11
+  store v10, 8, v8
+  v12 = call rt.text_concat(v10)
+  v13 = const 32
+  v14 = call rt.alloc(v13)
+  v15 = const 3
+  store v14, 0, v15
+  store v14, 8, v5
+  store v14, 16, v6
+  store v14, 24, v12
+  v16 = move v14
+  v17 = const -1
+  v18 = const 5
+  v19 = move v18
+  v20 = move v17
+  jump b1
+b1:
+  v21 = lt v20, v19
+  branch v21, b2, b3
+b2:
+  v22 = move v20
+  v23 = call rt.int_to_text(v22)
+  v24 = addr str.4
+  v25 = const 3
+  v26 = call slice.cut(v16, v22, v25)
+  v27 = const 32
+  v28 = call rt.alloc(v27)
+  v29 = const 3
+  store v28, 0, v29
+  store v28, 8, v23
+  store v28, 16, v24
+  store v28, 24, v26
+  v30 = call rt.text_concat(v28)
+  v31 = call rt.log(v30)
+  v32 = const 1
+  v20 = add v20, v32
+  jump b1
+b3:
+  v33 = const 0
+  v34 = const 2
+  v35 = call slice.cut(v16, v33, v34)
+  v36 = call rt.log(v35)
+  v37 = const 2
+  v38 = const 1
+  v39 = call slice.cut(v16, v37, v38)
+  v40 = call rt.log(v39)
+  v41 = const 0
+  v42 = const 4
+  v43 = call slice.cut(v16, v41, v42)
+  v44 = call rt.log(v43)
+  v45 = const 0
+  v46 = const -1
+  v47 = call slice.cut(v16, v45, v46)
+  v48 = call rt.log(v47)
+  v49 = const 8
+  v50 = call rt.alloc(v49)
+  v51 = const 0
+  store v50, 0, v51
+  v52 = const 0
+  v53 = const 0
+  v54 = call slice.cut(v50, v52, v53)
+  v55 = call rt.log(v54)
+  v56 = const -9223372036854775807
+  v57 = const 9223372036854775807
+  v58 = call slice.cut(v16, v56, v57)
+  v59 = call rt.log(v58)
+  v60 = const 10
+  v61 = const 20
+  v62 = const 30
+  v63 = const 40
+  v64 = const 40
+  v65 = call rt.alloc(v64)
+  v66 = const 4
+  store v65, 0, v66
+  store v65, 8, v60
+  store v65, 16, v61
+  store v65, 24, v62
+  store v65, 32, v63
+  v67 = move v65
+  v69 = const 1
+  v70 = const 3
+  v71 = call rt.slice(v67, v69, v70)
+  v72 = load v71, 0
+  v73 = const 0
+  v74 = eq v72, v73
+  branch v74, b6, b5
+b4:
+  v81 = move v68
+  v82 = move v81
+  v83 = load v82, 0
+  v84 = const 0
+  v85 = move v84
+  jump b9
+b5:
+  v77 = load v71, 0
+  v78 = const 1
+  v79 = eq v77, v78
+  branch v79, b8, b7
+b6:
+  v75 = load v71, 8
+  v76 = move v75
+  v68 = move v76
+  jump b4
+b7:
+  raise site.5
+b8:
+  v80 = load v71, 8
+  raise site.4
+b9:
+  v86 = lt v85, v83
+  branch v86, b10, b11
+b10:
+  v87 = const 3
+  v88 = shl v85, v87
+  v89 = add v82, v88
+  v90 = load v89, 8
+  v91 = call rt.int_to_text(v90)
+  v92 = const 16
+  v93 = call rt.alloc(v92)
+  v94 = const 1
+  store v93, 0, v94
+  store v93, 8, v91
+  v95 = call rt.text_concat(v93)
+  v96 = call rt.log(v95)
+  v97 = const 1
+  v85 = add v85, v97
+  jump b9
+b11:
+  v98 = const 0
+  v99 = call slice.show(v16, v98, v98)
+  v100 = call rt.log(v99)
+  v101 = const 0
+  ret v101
+
+site.0 fault L077 slice.lf:1:1
+site.1 fault L077 slice.lf:15:1
+site.2 internal slice.lf:30:9
+site.3 fault L077 slice.lf:36:1
+site.4 exception slice.lf:50:51
+site.5 internal slice.lf:50:16

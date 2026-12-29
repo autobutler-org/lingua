@@ -22,6 +22,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::{BufRead, Write};
 use std::rc::Rc;
 use std::sync::PoisonError;
 
@@ -33,7 +34,7 @@ use crate::tir::{
 };
 pub use coverage::{Coverage, CoverageReport, FnCoverage};
 pub use profile::{Costs, RootCost, examples_table};
-use vm::Machine;
+use vm::{Machine, Stdout};
 
 /// Each product's field names and types, in declaration order.
 pub(crate) type Fields = HashMap<SymbolId, Vec<(String, Type)>>;
@@ -510,7 +511,7 @@ impl<'a> Machine<'a> {
         };
         let summary = match (result, &ex.expect) {
             (Ok(got), TirExpect::Value(e)) => match self.eval(m, &[], Some(e)) {
-                Ok(want) if want == got => return None,
+                Ok(want) if want == got => return self.unwritten(label, arrow),
                 Ok(want) => {
                     let summary = format!(
                         "example \"{label}\" expected {} got {}",
@@ -534,7 +535,7 @@ impl<'a> Machine<'a> {
             (Err(Stop::Exception { message: got, .. }), TirExpect::Exception { message })
                 if got == *message =>
             {
-                return None;
+                return self.unwritten(label, arrow);
             }
             (Err(Stop::Exception { message: got, .. }), TirExpect::Exception { message }) => (
                 "L059",
@@ -554,6 +555,20 @@ impl<'a> Machine<'a> {
             (Err(stop), _) => return Some(self.stopped(label, arrow, stop)),
         };
         Some(self.diagnostic(summary.0, arrow, summary.1))
+    }
+
+    // `L043` when the example wrote other text to stdout than its `StdioScript` says
+    fn unwritten(&self, label: &str, arrow: At) -> Option<Diagnostic> {
+        let (Some(want), Stdout::Text(got)) = (&self.want_stdout, &self.stdout) else {
+            return None;
+        };
+        if **want == **got {
+            return None;
+        }
+        let (want, got) = (quote(want), quote(got));
+        let summary = format!("example \"{label}\" expected {want} got {got}");
+        let help = format!("at stdio.stdout: expected {want}, got {got}");
+        Some(self.diagnostic("L043", arrow, summary).help(help))
     }
 
     // `path:line:column` of `at`
@@ -628,6 +643,18 @@ impl<'a> Machine<'a> {
             };
             let items = match &self.eval(m, &[], Some(script))? {
                 Value::List(items) => items.iter().cloned().collect(),
+                Value::Text(stdin) => {
+                    self.script_stdin(script.span, stdin)?;
+                    continue;
+                }
+                Value::Record(prelude::STDIO_SCRIPT, fields) => {
+                    let [Value::Text(stdin), Value::Text(stdout)] = &fields[..] else {
+                        return Err(internal("a `StdioScript` without two texts"));
+                    };
+                    self.script_stdin(script.span, stdin)?;
+                    self.want_stdout = Some(stdout.clone());
+                    continue;
+                }
                 v => return Err(internal(&format!("expected a list, found {v:?}"))),
             };
             self.scripts.insert(name, items);
@@ -935,7 +962,8 @@ pub(crate) fn run_compile_program(
 }
 
 /// Runs `main` with no arguments on the interpreter with `fuel` steps, and returns what the
-/// native binary would write to stderr; `None` when `main` takes parameters.
+/// native binary would write to stderr, with what it would write to stdout in call order;
+/// `None` when `main` takes parameters. Its stdin is empty.
 pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<String> {
     let main = program
         .modules
@@ -950,7 +978,7 @@ pub(crate) fn run_main(program: &crate::tir::TirProgram, fuel: u64) -> Option<St
         program_name: String::new(),
         fuel: Some(fuel),
         live_clock: false,
-        stream_logs: false,
+        live_stdio: false,
         trace: false,
     };
     let help = "the playground stops `main` after this many steps so a loop cannot hang the page; a built binary has no fuel cap";
@@ -968,15 +996,16 @@ pub struct RunConfig {
     pub fuel: Option<u64>,
     /// `clock.now` reads the host's Unix seconds.
     pub live_clock: bool,
-    /// `log` writes each line to stderr as it runs.
-    pub stream_logs: bool,
+    /// `stdio` acts on the process's stdin and stdout, and `log` writes each line to stderr as
+    /// it runs. Otherwise stdin is empty, and what both write is buffered in call order.
+    pub live_stdio: bool,
     /// Adds a table of what each function used after everything else.
     pub trace: bool,
 }
 
 /// Runs a linked program's `main` on the interpreter as `config` says, passing a `Process`
-/// built from the host when `main` takes one. Returns the stderr text not already streamed
-/// (the buffered logs, then the exception or fault report, then the trace) and the exit status:
+/// built from the host when `main` takes one. Returns the text not already streamed
+/// (the buffered logs and output, then the exception or fault report, then the trace) and the exit status:
 /// `main`'s integer or 0 when it returns, 1 on an exception or fault.
 #[must_use]
 pub fn run(program: &crate::tir::TirProgram, config: &RunConfig) -> (String, u8) {
@@ -1030,6 +1059,26 @@ fn fuel_digits(fuel: u64) -> String {
     out
 }
 
+// The process's stdin and stdout with nothing between a write and the system call.
+// `std::io::Stdin` and `Stdout` also hide a descriptor that is not open for reading or writing
+#[cfg(unix)]
+fn host_stdio() -> std::io::Result<(Box<dyn BufRead>, Box<dyn Write>)> {
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let stdout = std::io::stdout().as_fd().try_clone_to_owned()?;
+    let (stdin, stdout) = (std::fs::File::from(stdin), std::fs::File::from(stdout));
+    Ok((Box::new(std::io::BufReader::new(stdin)), Box::new(stdout)))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn host_stdio() -> std::io::Result<(Box<dyn BufRead>, Box<dyn Write>)> {
+    Ok((
+        Box::new(std::io::stdin().lock()),
+        Box::new(std::io::stdout()),
+    ))
+}
+
 fn interpret_main(
     program: &crate::tir::TirProgram,
     config: &RunConfig,
@@ -1037,7 +1086,7 @@ fn interpret_main(
 ) -> (String, u8) {
     let mut machine = Machine::new(&program.symbols, &program.modules, &HashSet::new());
     machine.live_clock = config.live_clock;
-    machine.stream_logs = config.stream_logs;
+    machine.stream_logs = config.live_stdio;
     let Some((_, f)) = machine.function(program.main) else {
         return ("internal error: the program has no `main`\n".to_owned(), 1);
     };
@@ -1048,6 +1097,14 @@ fn interpret_main(
     };
     let fuel = config.fuel.unwrap_or(u64::MAX);
     machine.reset(fuel);
+    machine.stdout = Stdout::Logs;
+    if config.live_stdio {
+        let (stdin, stdout) = match host_stdio() {
+            Ok(streams) => streams,
+            Err(error) => return (format!("error: cannot open stdin and stdout: {error}\n"), 1),
+        };
+        (machine.stdin, machine.stdout) = (stdin, Stdout::Host(stdout));
+    }
     machine.trace(config.trace);
     let result = machine.call(f.id, args);
     let exit = match &result {
@@ -1078,8 +1135,10 @@ fn interpret_main(
                 crate::report::fault(code, &file.path, &file.source, Some(at.span))
             }
         }
+        // As the native binary, which does not know which allocation failed
+        Err(Stop::Heap(_)) => crate::report::fault("L047", "", "", None),
         Err(stop) => format!("{stop:?}\n"),
     };
-    let logs: String = machine.logs.iter().map(|l| l.clone() + "\n").collect();
+    let logs = std::mem::take(&mut machine.logs);
     (logs + &tail + &machine.trace_table(), exit)
 }

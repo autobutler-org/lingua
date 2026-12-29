@@ -328,6 +328,19 @@ fn takes(name: &str, i: usize) -> bool {
     !name.starts_with("rt.") || (i == 0 && matches!(name, "rt.join" | "rt.join.heap"))
 }
 
+// Whether a runtime routine whose first argument is a `first` returns something that shares
+// counted elements with its arguments, so that it has to count them
+fn shares(name: &str, first: &Shape) -> bool {
+    match name {
+        "rt.join" | "rt.list_index" | "rt.slice" | "rt.reverse" | "rt.append" | "rt.put" => {
+            matches!(first.children, Children::Elems(_))
+        }
+        // Its first argument is an element, not a list
+        "rt.repeat" => true,
+        _ => false,
+    }
+}
+
 fn count(function: &mut LirFn, drops: &Drops, called: &mut BTreeSet<ShapeId>) {
     let types = mem::take(&mut function.heap);
     for block in &mut function.blocks {
@@ -338,9 +351,8 @@ fn count(function: &mut LirFn, drops: &Drops, called: &mut BTreeSet<ShapeId>) {
     let registers = registers(function, &types);
     for inst in function.blocks.iter_mut().flat_map(|b| &mut b.insts) {
         if let Inst::Call(_, name, args) = inst
-            && matches!(name.as_str(), "rt.join" | "rt.list_index")
-            && let Some(shape) = args.first().and_then(|list| types.get(list))
-            && matches!(drops.shapes[*shape as usize].children, Children::Elems(_))
+            && let Some(shape) = args.first().and_then(|first| types.get(first))
+            && shares(name, &drops.shapes[*shape as usize])
         {
             name.push_str(".heap");
         }

@@ -1,0 +1,211 @@
+fn replace.main params=0 vregs=146 stack=site.0
+b0:
+  v0 = addr str.0
+  v1 = addr str.1
+  v2 = addr str.2
+  v3 = addr str.3
+  v4 = addr site.1
+  v5 = call rt.replace(v1, v2, v3, v4)
+  v6 = addr str.4
+  v7 = const 32
+  v8 = call rt.alloc(v7)
+  v9 = const 3
+  store v8, 0, v9
+  store v8, 8, v0
+  store v8, 16, v5
+  store v8, 24, v6
+  v10 = call rt.text_concat(v8)
+  v11 = call rt.log(v10)
+  v12 = addr str.0
+  v13 = addr str.5
+  v14 = addr str.6
+  v15 = addr str.7
+  v16 = addr site.2
+  v17 = call rt.replace(v13, v14, v15, v16)
+  v18 = addr str.4
+  v19 = const 32
+  v20 = call rt.alloc(v19)
+  v21 = const 3
+  store v20, 0, v21
+  store v20, 8, v12
+  store v20, 16, v17
+  store v20, 24, v18
+  v22 = call rt.text_concat(v20)
+  v23 = call rt.log(v22)
+  v24 = addr str.0
+  v25 = addr str.8
+  v26 = addr str.9
+  v27 = addr str.10
+  v28 = addr site.3
+  v29 = call rt.replace(v25, v26, v27, v28)
+  v30 = addr str.4
+  v31 = const 32
+  v32 = call rt.alloc(v31)
+  v33 = const 3
+  store v32, 0, v33
+  store v32, 8, v24
+  store v32, 16, v29
+  store v32, 24, v30
+  v34 = call rt.text_concat(v32)
+  v35 = call rt.log(v34)
+  v36 = addr str.0
+  v37 = addr str.11
+  v38 = addr str.12
+  v39 = addr str.13
+  v40 = addr site.4
+  v41 = call rt.replace(v37, v38, v39, v40)
+  v42 = addr str.4
+  v43 = const 32
+  v44 = call rt.alloc(v43)
+  v45 = const 3
+  store v44, 0, v45
+  store v44, 8, v36
+  store v44, 16, v41
+  store v44, 24, v42
+  v46 = call rt.text_concat(v44)
+  v47 = call rt.log(v46)
+  v48 = addr str.0
+  v49 = addr str.12
+  v50 = addr str.14
+  v51 = addr str.12
+  v52 = addr site.5
+  v53 = call rt.replace(v49, v50, v51, v52)
+  v54 = addr str.4
+  v55 = const 32
+  v56 = call rt.alloc(v55)
+  v57 = const 3
+  store v56, 0, v57
+  store v56, 8, v48
+  store v56, 16, v53
+  store v56, 24, v54
+  v58 = call rt.text_concat(v56)
+  v59 = call rt.log(v58)
+  v60 = addr str.0
+  v61 = addr str.15
+  v62 = addr str.2
+  v63 = addr str.16
+  v64 = addr site.6
+  v65 = call rt.replace(v61, v62, v63, v64)
+  v66 = addr str.4
+  v67 = const 32
+  v68 = call rt.alloc(v67)
+  v69 = const 3
+  store v68, 0, v69
+  store v68, 8, v60
+  store v68, 16, v65
+  store v68, 24, v66
+  v70 = call rt.text_concat(v68)
+  v71 = call rt.log(v70)
+  v72 = addr str.0
+  v73 = addr str.17
+  v74 = addr str.2
+  v75 = addr str.16
+  v76 = addr site.7
+  v77 = call rt.replace(v73, v74, v75, v76)
+  v78 = addr str.4
+  v79 = const 32
+  v80 = call rt.alloc(v79)
+  v81 = const 3
+  store v80, 0, v81
+  store v80, 8, v72
+  store v80, 16, v77
+  store v80, 24, v78
+  v82 = call rt.text_concat(v80)
+  v83 = call rt.log(v82)
+  v84 = addr str.0
+  v85 = addr str.18
+  v86 = addr str.19
+  v87 = addr str.20
+  v88 = addr site.8
+  v89 = call rt.replace(v85, v86, v87, v88)
+  v90 = addr str.4
+  v91 = const 32
+  v92 = call rt.alloc(v91)
+  v93 = const 3
+  store v92, 0, v93
+  store v92, 8, v84
+  store v92, 16, v89
+  store v92, 24, v90
+  v94 = call rt.text_concat(v92)
+  v95 = call rt.log(v94)
+  v96 = addr str.0
+  v97 = addr str.21
+  v98 = addr str.18
+  v99 = addr str.20
+  v100 = addr site.9
+  v101 = call rt.replace(v97, v98, v99, v100)
+  v102 = addr str.4
+  v103 = const 32
+  v104 = call rt.alloc(v103)
+  v105 = const 3
+  store v104, 0, v105
+  store v104, 8, v96
+  store v104, 16, v101
+  store v104, 24, v102
+  v106 = call rt.text_concat(v104)
+  v107 = call rt.log(v106)
+  v108 = addr str.0
+  v109 = addr str.16
+  v110 = addr str.14
+  v111 = addr str.13
+  v112 = addr site.10
+  v113 = call rt.replace(v109, v110, v111, v112)
+  v114 = addr str.4
+  v115 = const 32
+  v116 = call rt.alloc(v115)
+  v117 = const 3
+  store v116, 0, v117
+  store v116, 8, v108
+  store v116, 16, v113
+  store v116, 24, v114
+  v118 = call rt.text_concat(v116)
+  v119 = call rt.log(v118)
+  v120 = addr str.0
+  v121 = addr str.9
+  v122 = addr str.9
+  v123 = addr str.22
+  v124 = addr site.11
+  v125 = call rt.replace(v121, v122, v123, v124)
+  v126 = addr str.4
+  v127 = const 32
+  v128 = call rt.alloc(v127)
+  v129 = const 3
+  store v128, 0, v129
+  store v128, 8, v120
+  store v128, 16, v125
+  store v128, 24, v126
+  v130 = call rt.text_concat(v128)
+  v131 = call rt.log(v130)
+  v132 = addr str.2
+  v133 = move v132
+  v134 = addr str.0
+  v135 = addr str.23
+  v136 = addr str.24
+  v137 = addr site.12
+  v138 = call rt.replace(v135, v133, v136, v137)
+  v139 = addr str.4
+  v140 = const 32
+  v141 = call rt.alloc(v140)
+  v142 = const 3
+  store v141, 0, v142
+  store v141, 8, v134
+  store v141, 16, v138
+  store v141, 24, v139
+  v143 = call rt.text_concat(v141)
+  v144 = call rt.log(v143)
+  v145 = const 0
+  ret v145
+
+site.0 fault L077 replace.lf:1:1
+site.1 fault L046 replace.lf:4:10
+site.2 fault L046 replace.lf:5:10
+site.3 fault L046 replace.lf:6:10
+site.4 fault L046 replace.lf:7:10
+site.5 fault L046 replace.lf:8:10
+site.6 fault L046 replace.lf:9:10
+site.7 fault L046 replace.lf:10:10
+site.8 fault L046 replace.lf:11:10
+site.9 fault L046 replace.lf:12:10
+site.10 fault L046 replace.lf:13:10
+site.11 fault L046 replace.lf:14:10
+site.12 fault L046 replace.lf:16:10
