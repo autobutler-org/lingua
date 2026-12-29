@@ -44,7 +44,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 - Nominal types, including unbounded `type CustomerId = Text`, so same-representation values do not interchange.
 - Expected failures as `Result<T, E>`. Unrecoverable bugs as `assert` / `fail`, with no `catch`. No null. No implicit truthiness.
 - An interpreter inside the compiler for comptime values, const initializers, generative types, macro splices, and examples. `lingua build` then emits the runtime residue as one executable, static by default where the OS allows it.
-- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. Exceptions use one span-and-message shape in the interpreter and in the native binary.
+- Diagnostics with a stable code, one issue each, a source span, a one-line summary, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, `L082`, and `L083`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. `L083` help names the two loop idioms. Exceptions use one span-and-message shape in the interpreter and in the native binary.
 - A formatter, a context packer, and `lingua expand` (`lingua fmt`, `lingua pack`, `lingua expand`) with the CLI in [API](#api--interface).
 
 ### Non-Goals (lingua1)
@@ -85,7 +85,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`let` / `var` / `set`.** `let` is the runtime immutable binding. It binds once. A second binding of the same name anywhere in the enclosing scope chain is `L013`. No shadowing in lingua1, including pattern bindings, parameters, and prelude names. `var` is the only mutable binding. `set` assigns to a `var`. `set x += e` is the only compound assignment and is sugar for `set x = x + e` in a checking context of `x`'s type. `set` on a `let` is `L014`. `const` is not a `let`: it is the comptime binding, legal at file level and inside functions, and it is specified with comptime below.
 
-**`while` assignment.** `while name is Variant(pattern)` is the only `while`. Every path that returns to the condition must `set` that name. A path that `return`s (including `or return`) does not. Missing assignment is `L030`. This is a generation rail, not a termination proof. Fuel is the backstop.
+**`while` assignment.** `while name is Variant(pattern)` is the only `while`. Every path that returns to the condition must `set` that name. A path that `return`s (including `or return`) does not. Missing assignment is `L030`, and a `set` to the value the name already holds is `L083`. This is a generation rail, not a termination proof. Fuel is the backstop.
 
 **Positional calls only when parameter types are pairwise distinct.** Names are always allowed, including on `fs.read` (`path:`) and `catalog.columns` (`table:`). If two parameters have the same type, those arguments must be named. The formatter preserves names the author wrote and never invents or drops them. Evaluation is left to right in source order. This is why `db.open_orders(customer, after: cursor)` may mix a positional `CustomerId` with a named `Cursor`, and why `max`, `split`, and `join` in the normative programs pass same-typed arguments by name. `fs.read("openapi.json")` and `catalog.columns("orders")` stay legal because each has one parameter.
 
@@ -93,7 +93,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`Result` and `or return`.** Expected failures are values. `e or return` propagates `Err` only when the error type equals the enclosing function's error type. `e or return expr` evaluates `expr` only on `Err` and returns it; `expr` must have the function's return type. That is the mapping form (`or return Err(BadQuantity)`). Bare `or return` across different error types is `L026`. Both forms are sugar for `match`. Bounds stay on this channel. `assert`, `fail`, and `or fail` are a separate unrecoverable channel: no type, not an effect, no `catch`. An example that expects `Err(...)` does not match an exception.
 
-**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. `L058` also has `help:` when a provider operation failed in the same root: the operation and the reason. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
+**Diagnostics.** One issue per diagnostic: code, one-line summary, span, and `help:` on `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, `L082`, and `L083`. That is the same set as Goals and the diagnostics section. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. `L083` help names the two loop idioms. `L043` also has `help:` when the expected value is a record, list, or variant: the path where the values first differ. `L058` also has `help:` when a provider operation failed in the same root: the operation and the reason. The others list alternatives: a missing arm, a wildcard on a closed type, an unknown name, an unknown export, a bad closer, a non-unique positional parameter, a wrong arity, or an ambiguous package name. Codes are stable (`L001`). `lingua check --explain L001` prints the catalog text.
 
 **One grammar.** File-level declarations, expressions, types, examples, and patterns are the EBNF in this document. The formatter and the packer are not second grammars. The packer does not parse a different import syntax.
 
@@ -799,7 +799,27 @@ The normative shape `for index in 0 until n` therefore gives `index` the type `I
 
 **Definite assignment.** On entry to the body, `name` is marked "not yet assigned on this path." `set name = ...` marks the path assigned. `return`, `or return`, `fail`, and `or fail` mark the path as exiting the function. `assert` does not: the condition may be true and the path continues. `if` requires every fall-through path to be assigned; an `if` without `else` that assigns only inside the `if` leaves the fall-through path unassigned. At `end`, every path that reaches `end` must be assigned. Otherwise `L030`, pointing at the `while` and naming the variable. Nested loops have independent marks. The assignment must be of that variable, not merely a call that might assign it.
 
-`for` has no assignment requirement. A `while` that assigns `next = next` typechecks and is stopped by fuel if it never leaves the variant.
+**Vacuous assignment.** A `set` that gives `name` the value it already holds is `L083`, at the `set`. The walk above also marks whether *some* path from the top of the body has assigned `name`. A `set` where none has is vacuous when it is one of:
+
+| Loop | Vacuous `set` |
+|---|---|
+| any | `set name = name` |
+| `while name is V`, `V` with no payload | `set name = V` |
+| `while name is V(p)` | `set name = V(p)`, where `p` is the loop's own binding |
+
+A `set` that can follow another one, including one in an earlier iteration of an inner loop, is not diagnosed, because the variable may have changed. Neither is a different payload: `set next = More(first)` typechecks and is stopped by fuel if it never leaves the variant.
+
+```text
+L083: `set state = Again` changes nothing: `state` is already `Again` here
+  --> helpers.lf:78:7
+   |
+78 |       set state = Again
+   |       ^^^^^^^^^^^^^^^^^
+   |
+   = help: carry the loop's progress in the variant, or use `for ... until` with an early `return`
+```
+
+`for` has no assignment requirement.
 
 #### Dead branches
 
@@ -1868,7 +1888,7 @@ L031: match on Discount is missing a variant
 - Code: `L` and three digits. Stable. Reusing a code for a different meaning is a breaking change. New codes in a later lingua1 patch are not breaking if old codes keep their meaning.
 - Summary: one line, no period required, no newline.
 - Span: `path:line:column`, 1-based, column counted in Unicode scalars. The path is relative to the source root (`money.lf`), whatever path was passed on the command line. The caret covers the span on its first line only. Multi-line spans do not draw a multi-line box in lingua1.
-- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, and `L082`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
+- `help:` is required for `L002`, `L003`, `L010`, `L011`, `L016`, `L021`, `L028`, `L031`, `L032`, `L069`, `L072`, `L079`, `L081`, `L082`, and `L083`. `L016` help prints the source root. `L079` help prints the import to add. `L072` help prints the flag to add. `L081` help prints the missing symbol. `L082` help prints the range of each operand that is not a literal. `L083` help names the two loop idioms. The others list legal alternatives, comma-separated, in source order (declaration order for variants and fields, signature order for parameters, export list order for modules, defining-file order for `L069`). Resource names are not exports and are omitted from an `L010` list.
 - `L058` has `help:` when a provider operation failed in the same root, because `or fail` discards the reason. It names the last operation that failed and the reason: `http_get: bad certificate: api.example.com: expired 2026-12-01`. Any text after the reason comes from a library or the operating system and is not stable. No Lingua value contains it, and control characters in it are escaped.
 - Sort: file path, span start, code. Cap 100 diagnostics per file; the 100th is `L047` meaning "diagnostic limit."
 - Syntax errors: report `L001`, skip tokens until after the next `end fn`, `end type`, or `end resource`, and resume at the next top-level declaration. Cap still applies. Cascades are possible and are not suppressed.
@@ -1946,6 +1966,7 @@ L031: match on Discount is missing a variant
 | `L080` | A host adapter returned a value that is not of the operation's return type: a bad tag, a value out of range, a null pointer, a negative length, or text that is not UTF-8. Fault header, not an exception, exit 1. Native only. The span is the call |
 | `L081` | A host adapter cannot be linked: it is not a shared library for the target, it does not export the operation's symbols, or the signature has no finite layout. No binary is written. The span is the resource declaration. `help:` is the missing symbol |
 | `L082` | Statements that can never run, because integer ranges decide an `if` condition or empty a `for` range ([Dead branches](#dead-branches)). The span is the condition or the range. `help:` is the range that decided it |
+| `L083` | `set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. `help:` names the two loop idioms |
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
@@ -2023,7 +2044,7 @@ L043: example "renders" expected Ok(Pair("b", [Dot])) got Ok(Pair("a", [Dot, Box
 |---|---|---|
 | Models omit names on `max`, `split`, and `join` because the sketch was positional | Medium | `L021` lists the parameter names. The packer prints real signatures. The normative programs show the named form |
 | Example scripts do not check arguments, so a function can ignore `customer` and still pass | Medium | The expected list is still checked. Argument-keyed stubs are not lingua1; documented so nobody thinks they exist |
-| `while`-assignment does not prove termination | Medium | Fuel 100_000, heap 64 MiB, in-process interpreter only. The emitted binary has no fuel cap: a `while` that assigns can hang at run time, and lingua1 accepts that. `L042` is interpreter-only |
+| `while`-assignment does not prove termination | Medium | A `set` must be able to change the value (`L083`), and fuel is still the backstop. Fuel 100_000, heap 64 MiB, in-process interpreter only. The emitted binary has no fuel cap: a `while` that assigns can hang at run time, and lingua1 accepts that. `L042` is interpreter-only |
 | `max` or arithmetic adoption can rebuild a nominal type after elimination, so `return max(a: 0, b: dollars)` checks as `Cents` | Medium | It is an explicit operation, not a coercion. Different nominals do not compare or flow into each other without that expression. `L023` covers the variable case |
 | `primitive` looks like an FFI hook | High | Allowlist is one pure math function. Any other `primitive` is `L049`. Source cannot load a library |
 | Named closers add tokens and models will mismatch them | Low | That mismatch is the point of the rail (`L002`). A mismatched file does not parse, so the formatter never sees it and cannot rewrite the name |
@@ -3169,7 +3190,7 @@ Lingua is a compiler, not a service. Observability means diagnostics a model and
 - Example failure output includes the label and both rendered values (`expected 1000 got 500`). Rendering is defined with `L043`.
 - A check that performs no provider effect is deterministic: the same sources and the same source root produce the same diagnostics in the same order (file path, span start, code). A check, expand, or pack that runs `reads net` or `reads catalog` depends on the remote result. `--offline` against a fixed `provided/` cache is the deterministic run.
 - Exception and fault reports use the two shapes in [Value errors and exceptions](#value-errors-and-exceptions). `L057` and `L058` carry the same message and the span of the `assert` or `fail`. `L040` stays a fault header, not an exception header.
-- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L082`. An unknown code is exit 2.
+- There is no timing metric, no telemetry endpoint, and no log file. `log(...)` inside an example is discarded and is not a compiler log. `lingua check --explain` covers every allocated code, including `L055` through `L083`. An unknown code is exit 2.
 
 A checker bug that accepts an ill-typed program is a defect in a `lingua1` implementation, not a language change. A checker bug that rejects a program this document marks legal is the same kind of defect.
 

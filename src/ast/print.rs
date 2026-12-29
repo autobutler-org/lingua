@@ -147,7 +147,9 @@ fn string(text: &str) -> String {
     out + "\""
 }
 
-fn pattern(p: &Pattern) -> String {
+/// A pattern as source.
+#[must_use]
+pub fn pattern(p: &Pattern) -> String {
     match p {
         Pattern::Wild(_) => "_".into(),
         Pattern::LitInt(_, n) => n.to_string(),

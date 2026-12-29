@@ -202,6 +202,10 @@ const CATALOG: &[(&str, &str)] = &[
         "L082",
         "Statements that can never run, because integer ranges decide an `if` condition or empty a `for` range. The span is the condition or the range. Not reported when the condition or range is made only of constants and at least one is a `const`, or inside a macro's splice. Help is the range that decided it",
     ),
+    (
+        "L083",
+        "`set` in a `while` body gives the scrutinee the value it already holds: `set name = name`, or the variant the `while` matched, before any other `set` of `name`. Help names the two loop idioms",
+    ),
 ];
 
 /// The catalog text for `code`, or `None` when it is not allocated.
@@ -222,6 +226,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Non-exhaustive match")
         );
+        assert!(super::explain("L083").unwrap().starts_with("`set`"));
         assert_eq!(super::explain("L019"), None);
         assert_eq!(super::explain("L999"), None);
     }

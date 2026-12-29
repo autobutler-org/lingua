@@ -69,7 +69,7 @@ The [Rollout Plan](lingua1.md#rollout-plan) calls a change breaking, and require
 | [Exact ranges](#exact-ranges) in adoption and elimination | `lingua2` | Accepts programs that are `L023` today |
 | Compile-time `L040`, and `L076` for a divisor range of `{0}` | `lingua2` | Rejects a program whose faulting line no example reaches |
 | `L082` | `lingua2` | Rejects accepted programs |
-| `L083` | `lingua2` | Rejects accepted programs. lingua1.md says `next = next` typechecks |
+| `L083` | `lingua2` | Rejects accepted programs. lingua1.md said that `next = next` typechecks |
 | New prelude names | `lingua2` | A program that declares `min` becomes `L017`, and one that binds `bytes` becomes `L013` |
 | [Loop idioms](#loop-idioms) | `lingua1` | Already legal. A documentation and `euler/` change |
 | Dropping an overflow check that ranges prove unnecessary | `lingua1` | No observable change |
@@ -311,7 +311,7 @@ Without the dead block the function checks: `100 - percent` is `0 through 99`. W
 | `while name is V`, `V` with no payload | `set name = V` |
 | `while name is V(p)` | `set name = V(p)`, where `p` is the loop's own binding |
 
-In each case `name` provably holds that value already. The check is the definite-assignment walk of `L030` with one more question per `set`. "Not yet assigned on any path" is stricter than `L030`'s "not assigned on some path", so the walk keeps both marks. A `set` after an earlier `set` is not diagnosed, because the variable may have changed.
+In each case `name` provably holds that value already. The check is the definite-assignment walk of `L030` with one more question per `set`. "Not yet assigned on any path" is stricter than `L030`'s "not assigned on some path", so the walk keeps both marks. A `set` after an earlier `set` is not diagnosed, because the variable may have changed. An earlier iteration of an inner loop counts as earlier.
 
 `set state = Done` in one branch and `set state = step(state)` in another stay legal. `L083` is still not a termination proof: `set next = More(first)` can repeat forever, and fuel stops it.
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7, with compile-time `L040` for `abs` alone. The `L082` part of item 8 landed with step 5.
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3. Item 5, the rows of item 7 for the scalar and text functions, the `L046` row of item 8, and `min` and `abs` everywhere landed with step 7, with compile-time `L040` for `abs` alone. The `L083` parts of items 3 and 8, and item 9, landed with step 6. The `L082` part of item 8 landed with step 5.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -646,7 +646,7 @@ Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and c
 3. **Ranges decide acceptance.** Done in #194. Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
 4. **Guaranteed faults.** Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
 5. **`L082`.** Done in #196. A test per row of the decided-condition table, per reported case, and per exemption.
-6. **`L083`.** After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
+6. **`L083`.** Done in #197. After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** Done in #198. `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.
 8. **List functions.** `slice`, `reverse`, `append`, `put`, and `repeat`, always copying. Parity fixtures.
 9. **In-place updates.** The capacity word in lowering and in the interpreter. Tests alias the list before an update through each kind of read in the [table](#in-place-list-updates), and a test bounds the heap that N appends use. Then `problem008` and `problem010` move to the versions above.

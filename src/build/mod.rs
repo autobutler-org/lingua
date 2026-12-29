@@ -71,7 +71,7 @@ pub fn check(paths: &[PathBuf], options: &check::Options) -> Result<TirProgram, 
 /// Lowers a checked program to [`Profile::Debug`] LIR. This is what `lingua lir` prints.
 ///
 /// # Errors
-/// An internal lowering error.
+/// An internal lowering error, or a diagnostic for an operation the backend does not have yet.
 pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
     lower_with(program, Profile::Debug, Abi::Stack)
 }
@@ -81,9 +81,9 @@ pub fn lower(program: &TirProgram) -> Result<LirProgram, Error> {
 /// `abi` is the target's, from [`Arch::abi`].
 ///
 /// # Errors
-/// An internal lowering error.
+/// An internal lowering error, or a diagnostic for an operation the backend does not have yet.
 pub fn lower_with(program: &TirProgram, profile: Profile, abi: Abi) -> Result<LirProgram, Error> {
-    let mut lowered = lower::lower(program, profile, abi).map_err(Error::Internal)?;
+    let mut lowered = lower::lower(program, profile, abi)?;
     if profile == Profile::Release {
         opt::optimize(&mut lowered);
     }
