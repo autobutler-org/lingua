@@ -5,7 +5,8 @@
 | File | Holds | When missing |
 |---|---|---|
 | `NAME.stderr` | exact stderr bytes (`log` output, then any exception or fault report) | empty |
-| `NAME.stdout` | exact stdout bytes. lingua1 never writes stdout, so no case has one | empty |
+| `NAME.stdout` | exact stdout bytes, from `stdio.write_stdout` | empty |
+| `NAME.stdin` | the bytes the program can read. wasm32 has no `stdio`, so its tests skip a case that has one | `/dev/null` |
 | `NAME.exit` | the exit code | `0` |
 | `NAME.tir` | exact `lingua tir` output | test fails |
 | `NAME.lir` | exact `lingua lir` output | test fails |
@@ -133,6 +134,8 @@ The exception and fault blocks follow `lingua1.md` § Value errors and exception
 | `exit_seven` | `main` returns a nominal `ExitCode`, tail called from a helper: exit 7 |
 | `exit_max` | `main(process: Process)` returns 255 |
 | `exit_exception` | an exception in a `main` that returns an integer still exits 1 |
+| `stdio_sum` | `sum.lf` from `docs/runtime-resources.md`: `read_line` in a `while`, a U+000D before a newline, a last line with no newline, and `write_stdout` |
+| `stdio_reads` | a line that is not UTF-8, a blank line, `read_all`, then the end of input |
 | `main_param_name` | the `Process` parameter can have any name |
 | `comptime_const` | file-level consts folded at check time and emitted as literals (`Int`, `Text`, `List<Int>`, a record, a `Result`), an inner `const`, a `comptime` call, a `comptime` bound. `comptime_const.expanded` is the `lingua expand` golden: each fold as a literal, checked by `tests/providers_cli.rs` |
 | `splice` | macros (functions that return `Expr`) spliced into `main` with `comptime`: a statement splice (`assert`), an expression splice (`twice`), and a quoted `for` spliced twice, whose binder is fresh beside the caller's `i`. An argument is the caller's AST (`d - i`), not its value. The failing spliced `assert` reports at the `comptime` call site. `splice.expanded` is the `lingua expand` golden, checked by `tests/providers_cli.rs` |

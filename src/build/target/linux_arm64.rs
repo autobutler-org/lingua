@@ -3,10 +3,12 @@
 //! None of them names `X18`.
 
 use super::c_arm64::{
-    c_shim, common_shims, int_result, label, mmap_args, mov, op, op3, reg, result, ret, sp,
+    c_shim, common_shims, int_result, label, mmap_args, mov, op, op3, open_result, reg, result,
+    ret, sp,
 };
 use super::linux_amd64::{
-    AFFINITY_BYTES, CLOCK_REALTIME, MAP_PRIVATE_ANONYMOUS, STACK_RESERVE, STACK_SIZE,
+    AFFINITY_BYTES, AT_FDCWD, CLOCK_REALTIME, ERRNO, IGNORE_ACTION, MAP_PRIVATE_ANONYMOUS, SIGPIPE,
+    SIGSET_BYTES, STACK_RESERVE, STACK_SIZE, ignore_action,
 };
 use crate::build::arch::arm64::{
     ADD, BHS, CBNZ, CBZ, CMN, MOVWU, RSP, SUB, SVC, X0, X1, X2, X3, X4, X5, X8, X9, X10, X11,
@@ -16,7 +18,11 @@ use crate::build::lir::{RoData, text_block};
 use crate::build::prog::{Addr, CALL, JMP, Prog, TEXT};
 use crate::build::runtime::OOM;
 
+const SYS_READ: i64 = 63;
 const SYS_WRITE: i64 = 64;
+const SYS_OPENAT: i64 = 56;
+const SYS_CLOSE: i64 = 57;
+const SYS_RT_SIGACTION: i64 = 134;
 const SYS_MMAP: i64 = 222;
 const SYS_MUNMAP: i64 = 215;
 const SYS_GETPID: i64 = 172;
@@ -25,13 +31,15 @@ const SYS_SCHED_GETAFFINITY: i64 = 123;
 const SYS_CLOCK_GETTIME: i64 = 113;
 const SYS_EXIT_GROUP: i64 = 94;
 
-/// `Process.os` and `Process.arch`.
+/// `Process.os` and `Process.arch`, and with `sigaction` what the raw `rt.sys_ignore_sigpipe` needs.
 #[must_use]
-pub fn rodata() -> Vec<RoData> {
-    vec![
+pub fn rodata(sigaction: bool) -> Vec<RoData> {
+    let mut rodata = vec![
         text_block("rt.os", "linux"),
         text_block("rt.arch", "aarch64"),
-    ]
+    ];
+    rodata.extend(sigaction.then(ignore_action));
+    rodata
 }
 
 /// Process entry: save the initial `RSP` (at `argc`) in `rt.argp`, map the 64 MiB Lingua
@@ -108,9 +116,9 @@ fn shim(name: &str, number: i64, args: &[Addr], tail: Vec<Prog>) -> Vec<Prog> {
     out
 }
 
-/// The raw shims, one function each.
+/// The raw shims, one function each, with those of `runtime::host` if `host`.
 #[must_use]
-pub fn shims() -> Vec<Vec<Prog>> {
+pub fn shims(host: bool) -> Vec<Vec<Prog>> {
     let imm = Addr::Imm;
     // rt.sys_mmap(size) -> ptr, or 0 for -4095..-1: X0 + 4095 carries exactly for those
     let mmap = vec![
@@ -123,7 +131,7 @@ pub fn shims() -> Vec<Vec<Prog>> {
         mov(reg(X0), sp(8)),
         ret(),
     ];
-    vec![
+    let mut shims = vec![
         shim(
             "rt.sys_write",
             SYS_WRITE,
@@ -152,12 +160,42 @@ pub fn shims() -> Vec<Vec<Prog>> {
             &[imm(0), imm(AFFINITY_BYTES), sp(0)],
             result(8),
         ),
-    ]
+    ];
+    if host {
+        // rt_sigaction(SIGPIPE, action, 0, size)
+        let mut sigpipe = vec![Prog::new(
+            TEXT,
+            Addr::sym("rt.sys_ignore_sigpipe"),
+            Addr::None,
+        )];
+        sigpipe.extend(address(IGNORE_ACTION, X1));
+        sigpipe.extend([
+            mov(imm(SIGPIPE), reg(X0)),
+            mov(imm(0), reg(X2)),
+            mov(imm(SIGSET_BYTES), reg(X3)),
+            mov(imm(SYS_RT_SIGACTION), reg(X8)),
+            op(SVC, imm(0), Addr::None),
+            ret(),
+        ]);
+        shims.extend([
+            shim("rt.sys_read", SYS_READ, &[sp(0), sp(8), sp(16)], result(24)),
+            shim(
+                "rt.sys_open",
+                SYS_OPENAT,
+                &[imm(AT_FDCWD), sp(0), sp(8), sp(16)],
+                result(24),
+            ),
+            shim("rt.sys_close", SYS_CLOSE, &[sp(0)], vec![ret()]),
+            sigpipe,
+        ]);
+    }
+    shims
 }
 
-/// The C shims for `--dynamic`: the raw shims' contract, through `libc.so.6`.
+/// The C shims for `--dynamic`: the raw shims' contract, through `libc.so.6`, with
+/// those of `runtime::host` if `host`.
 #[must_use]
-pub fn c_shims() -> Vec<Vec<Prog>> {
+pub fn c_shims(host: bool) -> Vec<Vec<Prog>> {
     let imm = Addr::Imm;
     // sched_getaffinity returns 0 and zero-fills the rest of the mask, so success is every byte
     let affinity = vec![
@@ -171,7 +209,15 @@ pub fn c_shims() -> Vec<Vec<Prog>> {
         mov(reg(X0), sp(8)),
         ret(),
     ];
-    let mut shims = common_shims("", MAP_PRIVATE_ANONYMOUS);
+    let mut shims = common_shims("", MAP_PRIVATE_ANONYMOUS, host.then_some(ERRNO));
+    shims.extend(host.then(|| {
+        c_shim(
+            "rt.sys_open",
+            "open",
+            &[sp(0), sp(8), sp(16)],
+            open_result(ERRNO),
+        )
+    }));
     shims.extend([
         c_shim("rt.sys_gettid", "gettid", &[], int_result(0)),
         c_shim(

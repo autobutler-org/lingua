@@ -4,7 +4,8 @@
 //! match.
 //!
 //! To add a case, add `tests/e2e/NAME.lf` and its expected output beside it:
-//! `NAME.stderr` and `NAME.stdout` (each empty when the file is missing) and `NAME.exit`
+//! `NAME.stderr` and `NAME.stdout` (each empty when the file is missing), `NAME.stdin` (what it
+//! reads, `/dev/null` when missing), and `NAME.exit`
 //! (the exit code, 0 when missing). Each case builds in `target/tmp/e2e/NAME/` (and
 //! `target/tmp/e2e-dynamic/NAME/`, and each with `-release`), where its `lingua-out` is left for inspection.
 //!
@@ -13,7 +14,7 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn cases() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e");
@@ -55,6 +56,9 @@ fn run(source: &Path, dir: &Path, flags: &[&str]) -> Result<(), String> {
     }
     let output = Command::new(dir.join("lingua-out"))
         .current_dir(dir)
+        .stdin(
+            std::fs::File::open(source.with_extension("stdin")).map_or(Stdio::null(), Stdio::from),
+        )
         .output()
         .map_err(|err| format!("run lingua-out: {err}"))?;
     let mut problems = Vec::new();

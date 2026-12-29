@@ -13,11 +13,10 @@ use super::runtime;
 use super::{Error, Profile};
 use crate::ast::{self, Span};
 use crate::check::types;
-use crate::check::{Diagnostic, NOT_YET};
 use crate::report;
 use crate::tir::{
-    self, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn, TirKind,
-    TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude,
+    self, HostOp, Symbol, SymbolId, SymbolKind, TirArm, TirArmBody, TirBody, TirExpr, TirFn,
+    TirKind, TirModule, TirPat, TirProgram, TirStmt, Type, TypeKind, prelude,
 };
 
 type Lowered<T> = Result<T, Error>;
@@ -51,6 +50,8 @@ struct Lowerer<'a> {
     /// whose values are never on the heap.
     shapes: Vec<Shape>,
     shape_ids: HashMap<Type, Option<ShapeId>>,
+    /// `LirProgram.host`.
+    host: Option<(u32, Span)>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -672,15 +673,15 @@ impl<'a> FnLowerer<'a, '_> {
                 self.binds(binds)?;
                 self.expr(body)?
             }
-            // ponytail: no runtime routines for `stdio` yet (step 5 of the plan in
-            // docs/runtime-resources.md)
-            TirKind::HostCall(..) => {
-                let summary = "`stdio` is not supported in a native binary yet";
-                return Err(Error::Diagnostics(vec![
-                    Diagnostic::new(NOT_YET, summary, &self.module.path)
-                        .at(&self.module.source, expr.span)
-                        .help("run it with `lingua run`"),
-                ]));
+            TirKind::HostCall(op, args) => {
+                let values = self.exprs(args)?;
+                self.program.host.get_or_insert((self.file, expr.span));
+                let routine = match op {
+                    HostOp::StdioReadLine => "rt.stdin_line",
+                    HostOp::StdioReadAll => "rt.stdin_all",
+                    HostOp::StdioWriteStdout => "rt.stdout_write",
+                };
+                self.b.call(routine, &values)
             }
             TirKind::FsRead(_)
             | TirKind::CatalogColumns(_)
@@ -1243,10 +1244,13 @@ fn lower_fn<'a>(
     })
 }
 
-// rt.entry: `Process` if `main` takes it, `main` (padded to `width`), then exit with its integer,
-// or 0 when it returns `Nothing`
-fn entry(main: &str, takes_process: bool, exits: bool, width: u32) -> LirFn {
+// rt.entry: `rt.host_init` if the program uses `stdio`, `Process` if `main` takes it, `main`
+// (padded to `width`), then exit with its integer, or 0 when it returns `Nothing`
+fn entry(main: &str, takes_process: bool, exits: bool, width: u32, host: bool) -> LirFn {
     let mut b = FnBuilder::new("rt.entry", 0, None);
+    if host {
+        b.call_void("rt.host_init", &[]);
+    }
     let mut args = if takes_process {
         vec![b.call("rt.process", &[])]
     } else {
@@ -1351,6 +1355,7 @@ fn lower_with(
         tails: Vec::new(),
         shapes: Vec::new(),
         shape_ids: HashMap::new(),
+        host: None,
     };
     let mut functions = Vec::new();
     for (file, module) in (0..).zip(&program.modules) {
@@ -1369,6 +1374,7 @@ fn lower_with(
         main.params.len() == 1,
         main.ret != Type::Nothing,
         lowerer.width(program.main)?,
+        lowerer.host.is_some(),
     );
     let mut rodata: Vec<RoData> = lowerer
         .strings
@@ -1401,6 +1407,7 @@ fn lower_with(
             rodata,
             sites: lowerer.sites,
             shapes: lowerer.shapes,
+            host: lowerer.host,
         },
         lowerer.tails,
     ))

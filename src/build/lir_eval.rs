@@ -3,7 +3,7 @@
 // ponytail: test-only LIR evaluator; drop it if end-to-end tests come to cover every routine
 // on every CI target.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::lir::{BinOp, ChkOp, CmpOp, Inst, LirFn, LirProgram, RoData, Term, site_symbol};
 use super::{Profile, runtime};
@@ -22,6 +22,7 @@ enum Exit<'a> {
     Tail(&'a str, Vec<u64>),
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct Machine<'a> {
     functions: HashMap<&'a str, &'a LirFn>,
     symbols: HashMap<String, u64>,
@@ -31,6 +32,15 @@ pub struct Machine<'a> {
     /// Each `sys_write` writes at most this many bytes, and every other call fails `EINTR`.
     pub short_writes: Option<usize>,
     writes: usize,
+    /// What each write to stdout returns instead.
+    pub stdout_fails: Option<i64>,
+    /// What each `sys_read` gives: bytes, of which a short buffer leaves the rest for the next, or
+    /// a negative error number. No bytes, or nothing left here, is the end of input.
+    pub stdin: VecDeque<Result<Vec<u8>, i64>>,
+    /// The open descriptors.
+    pub descriptors: BTreeSet<u64>,
+    pub open_fails: bool,
+    pub sigpipe_ignored: bool,
     pub mmap_fails: bool,
     /// Calls of `rt.alloc` so far.
     pub allocs: usize,
@@ -61,6 +71,11 @@ impl<'a> Machine<'a> {
             stderr: Vec::new(),
             short_writes: None,
             writes: 0,
+            stdout_fails: None,
+            stdin: VecDeque::new(),
+            descriptors: [0, 1, 2].into(),
+            open_fails: false,
+            sigpipe_ignored: false,
             mmap_fails: false,
             allocs: 0,
             max_depth: 1000,
@@ -80,9 +95,11 @@ impl<'a> Machine<'a> {
             .iter()
             .cloned()
             .chain(runtime::rodata())
+            .chain(runtime::host::rodata())
             .chain(target)
             .collect();
         let mut bss = runtime::bss(profile);
+        bss.extend(runtime::host::BSS.map(str::to_owned));
         if machine.counted {
             runtime::count_data(&mut rodata, &mut bss);
             runtime::compact_reports(&mut rodata);
@@ -193,6 +210,9 @@ impl<'a> Machine<'a> {
     fn shim(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         Ok(match name {
             "rt.sys_write" => {
+                if let (1, Some(error)) = (args[0], self.stdout_fails) {
+                    return Ok(error.cast_unsigned());
+                }
                 self.writes += 1;
                 if self.short_writes.is_some() && self.writes.is_multiple_of(2) {
                     return Ok((-4i64).cast_unsigned());
@@ -206,6 +226,38 @@ impl<'a> Machine<'a> {
                     _ => self.stderr.extend(bytes),
                 }
                 len as u64
+            }
+            "rt.sys_read" => {
+                assert_eq!(args[0], 0, "only stdin is modeled");
+                let mut bytes = match self.stdin.pop_front() {
+                    None => return Ok(0),
+                    Some(Err(error)) => return Ok(error.cast_unsigned()),
+                    Some(Ok(bytes)) => bytes,
+                };
+                let len = bytes.len().min(usize::try_from(args[2]).unwrap());
+                let rest = bytes.split_off(len);
+                if !rest.is_empty() {
+                    self.stdin.push_front(Ok(rest));
+                }
+                let at = self.index(args[1], len);
+                self.mem[at..at + len].copy_from_slice(&bytes);
+                len as u64
+            }
+            "rt.sys_open" if self.open_fails => (-2i64).cast_unsigned(),
+            "rt.sys_open" => {
+                let at = self.index(args[0], 10);
+                assert_eq!(&self.mem[at..at + 10], b"/dev/null\0");
+                let fd = (0..64).find(|fd| !self.descriptors.contains(fd)).unwrap();
+                self.descriptors.insert(fd);
+                fd
+            }
+            "rt.sys_close" => {
+                assert!(self.descriptors.remove(&args[0]), "close of {}", args[0]);
+                0
+            }
+            "rt.sys_ignore_sigpipe" => {
+                self.sigpipe_ignored = true;
+                0
             }
             "rt.sys_exit" => return Err(Stop::Exit(args[0].cast_signed())),
             "rt.sys_mmap" if self.mmap_fails => 0,
@@ -447,16 +499,30 @@ pub fn run_program(program: &LirProgram, argv: &[&[u8]]) -> (i64, String) {
 /// Runs a program lowered for `profile` with calls up to `max_depth` deep.
 #[must_use]
 pub fn run_full(program: &LirProgram, profile: Profile, argv: &[&[u8]], max_depth: usize) -> Run {
+    run_with_stdin(program, profile, argv, max_depth, b"")
+}
+
+/// As [`run_full`], with `stdin` to read.
+#[must_use]
+pub fn run_with_stdin(
+    program: &LirProgram,
+    profile: Profile,
+    argv: &[&[u8]],
+    max_depth: usize,
+    stdin: &[u8],
+) -> Run {
     let owned: Vec<LirFn> = program
         .functions
         .iter()
         .chain([&program.entry])
         .cloned()
         .chain(runtime::functions(profile))
+        .chain(runtime::host::functions(profile))
         .collect();
     let mut machine = Machine::new(&owned, &program.rodata, profile);
     machine.max_depth = max_depth;
     machine.set_argv(argv);
+    machine.stdin.push_back(Ok(stdin.to_vec()));
     let Err(Stop::Exit(code)) = machine.call("rt.entry", &[]) else {
         panic!("rt.entry returned instead of exiting");
     };

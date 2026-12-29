@@ -272,7 +272,7 @@ fn fixtures() -> Vec<std::path::PathBuf> {
 #[cfg(all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64"))]
 #[test]
 fn every_e2e_fixture_runs_natively_on_arm64() {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arm64-e2e");
     let builds: &[(Target, Link, &str)] = if cfg!(target_os = "macos") {
         &[(Target::DarwinArm64, Link::Dynamic, "darwin")]
@@ -307,7 +307,12 @@ fn every_e2e_fixture_runs_natively_on_arm64() {
             let dir = root.join(suffix).join(format!("{profile:?}")).join(&name);
             let _ = std::fs::remove_dir_all(&dir);
             let exe = build::write_output(&dir, &image).unwrap();
-            let output = Command::new(&exe).current_dir(&dir).output().unwrap();
+            let stdin = std::fs::File::open(source.with_extension("stdin"));
+            let output = Command::new(&exe)
+                .current_dir(&dir)
+                .stdin(stdin.map_or(Stdio::null(), Stdio::from))
+                .output()
+                .unwrap();
             if output.stdout != expected("stdout")
                 || output.stderr != stderr.as_bytes()
                 || output.status.code() != Some(exit)

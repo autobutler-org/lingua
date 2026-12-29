@@ -3,9 +3,9 @@
 //! is AAPCS64, which both systems follow for these non-variadic functions; the caller supplies
 //! the symbol names and constants.
 
-use super::linux_amd64::{CLOCK_REALTIME, PROT_READ_WRITE};
+use super::linux_amd64::{CLOCK_REALTIME, PROT_READ_WRITE, SIG_IGN, SIGPIPE};
 use crate::build::arch::arm64::{
-    BNE, CMN, MOVD, MOVWU, RSP, X0, X1, X2, X3, X4, X5, X16, X19, X30, load_word,
+    ASR, BNE, CMN, LSL, MOVD, MOVWU, RSP, SUB, X0, X1, X2, X3, X4, X5, X16, X19, X30, load_word,
 };
 use crate::build::link::slot;
 use crate::build::prog::{Addr, As, CALL, LABEL, Prog, RET, Reg, TEXT};
@@ -94,11 +94,43 @@ pub(super) fn call_c(symbol: &str) -> Vec<Prog> {
     out
 }
 
+// A tail that makes C's `-1` the negative `errno`, whose address `errno` returns, stores the result,
+// and returns
+fn errno_result(errno: &str, slot: i32) -> Vec<Prog> {
+    let mut out = vec![
+        op(CMN, Addr::Imm(1), reg(X0)),
+        Prog::new(BNE, Addr::None, Addr::Label(0)),
+    ];
+    out.extend(call_c(errno));
+    out.extend([
+        mov(Addr::Mem { base: X0, off: 0 }, reg(X0)),
+        op(MOVWU, reg(X0), reg(X0)),
+        mov(Addr::Imm(0), reg(X1)),
+        op3(SUB, reg(X0), X1, X0),
+        label(0),
+    ]);
+    out.extend(result(slot));
+    out
+}
+
+// The tail of `rt.sys_open`: a C `int`, whose upper half is undefined, or the negative `errno`
+pub(super) fn open_result(errno: &str) -> Vec<Prog> {
+    let mut out = vec![
+        mov(Addr::Imm(32), reg(X1)),
+        op3(LSL, reg(X1), X0, X0),
+        op3(ASR, reg(X1), X0, X0),
+    ];
+    out.extend(errno_result(errno, 24));
+    out
+}
+
 /// The shims that differ between systems only in `prefix`, the C symbol prefix, and
-/// `map_flags`: every one but `rt.sys_gettid` and `rt.sys_getaffinity`. A C failure of `-1`
-/// becomes the raw shims' failure value.
+/// `map_flags`: every one but `rt.sys_gettid`, `rt.sys_getaffinity`, and `rt.sys_open`. A C failure
+/// of `-1` becomes the raw shims' failure value. `errno` is the function that returns its
+/// address, for a program that uses `runtime::host`: its shims are here too then, and `write`
+/// gives the error number.
 #[must_use]
-pub fn common_shims(prefix: &str, map_flags: i64) -> Vec<Vec<Prog>> {
+pub fn common_shims(prefix: &str, map_flags: i64, errno: Option<&str>) -> Vec<Vec<Prog>> {
     let symbol = |name: &str| format!("{prefix}{name}");
     // MAP_FAILED (-1) is 0
     let mmap = vec![
@@ -109,12 +141,12 @@ pub fn common_shims(prefix: &str, map_flags: i64) -> Vec<Vec<Prog>> {
         mov(reg(X0), sp(8)),
         ret(),
     ];
-    vec![
+    let mut shims = vec![
         c_shim(
             "rt.sys_write",
             &symbol("write"),
             &[sp(0), sp(8), sp(16)],
-            result(24),
+            errno.map_or_else(|| result(24), |errno| errno_result(errno, 24)),
         ),
         c_shim("rt.sys_exit", &symbol("_exit"), &[sp(0)], vec![ret()]),
         c_shim("rt.sys_mmap", &symbol("mmap"), &mmap_args(map_flags), mmap),
@@ -131,5 +163,23 @@ pub fn common_shims(prefix: &str, map_flags: i64) -> Vec<Vec<Prog>> {
             vec![ret()],
         ),
         c_shim("rt.sys_getpid", &symbol("getpid"), &[], int_result(0)),
-    ]
+    ];
+    if let Some(errno) = errno {
+        shims.extend([
+            c_shim(
+                "rt.sys_read",
+                &symbol("read"),
+                &[sp(0), sp(8), sp(16)],
+                errno_result(errno, 24),
+            ),
+            c_shim("rt.sys_close", &symbol("close"), &[sp(0)], vec![ret()]),
+            c_shim(
+                "rt.sys_ignore_sigpipe",
+                &symbol("signal"),
+                &[Addr::Imm(SIGPIPE), Addr::Imm(SIG_IGN)],
+                vec![ret()],
+            ),
+        ]);
+    }
+    shims
 }

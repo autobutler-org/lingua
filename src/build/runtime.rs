@@ -12,6 +12,8 @@
 //! block has its size at `ptr - 16`. A routine borrows its arguments and returns an owned
 //! block, except that `rt.join` takes over `left`, and `rt.ok` and `rt.err` their payload.
 
+pub mod host;
+
 use std::collections::HashMap;
 
 use super::Profile;
@@ -25,6 +27,10 @@ pub const OOM: &str = "site.oom";
 const REPORT_POOL: &str = "site.pool";
 pub const OUT_OF_RANGE: &str = "var.prelude.BoundsError.OutOfRange";
 pub const NOT_AN_INTEGER: &str = "var.prelude.BoundsError.NotAnInteger";
+
+/// `StdinLine`'s variant with no payload. Here and not in [`host`], because a program can name it
+/// without reading stdin.
+const END_OF_INPUT: &str = "var.prelude.StdinLine.EndOfInput";
 
 /// Writable words in `.bss`: the heap's bump pointer and end, the stack bound rt0 sets, and
 /// the process's initial stack pointer (`argc`, then `argv`).
@@ -49,6 +55,7 @@ const FREE_LISTS: &str = "rt.free_lists";
 const FREE_LISTS_WORDS: i64 = MAX_CLASS / 32 + 1;
 
 const EINTR: i64 = -4;
+const EIO: i64 = -5;
 const STDERR: i64 = 2;
 
 /// The runtime's functions for `profile`, in layout order.
@@ -123,6 +130,7 @@ pub fn rodata() -> Vec<RoData> {
         text_block(OOM, &report::fault("L047", "", "", None)),
         singleton_block(OUT_OF_RANGE, 0),
         singleton_block(NOT_AN_INTEGER, 1),
+        singleton_block(END_OF_INPUT, 1),
     ]
 }
 
@@ -534,7 +542,8 @@ fn die(compact: bool) -> LirFn {
     b.finish()
 }
 
-// rt.write_all(fd, ptr, len): write until done, retrying EINTR; give up on another error
+// rt.write_all(fd, ptr, len) -> 0, or -errno: write until done, retrying EINTR. A write that
+// accepts nothing is an error too.
 fn write_all() -> LirFn {
     let mut b = FnBuilder::new("rt.write_all", 3, None);
     let p = var(&mut b, 1);
@@ -556,7 +565,12 @@ fn write_all() -> LirFn {
                 },
                 |b| {
                     let other = b.cmp_imm(CmpOp::Ne, n, EINTR);
-                    b.if_(other, |b| set_const(b, left, 0));
+                    b.if_(other, |b| {
+                        let error = var(b, n);
+                        let nothing = b.cmp(CmpOp::Eq, n, zero);
+                        b.if_(nothing, |b| set_const(b, error, EIO));
+                        b.ret(Some(error));
+                    });
                 },
             );
         },
