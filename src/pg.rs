@@ -133,8 +133,7 @@ impl Target {
         // ponytail: the system resolver has its own time limit and std cannot shorten it;
         // resolve on a thread if a slow resolver ever holds up a check.
         let addresses: Vec<SocketAddr> = if self.host.eq_ignore_ascii_case("localhost") {
-            // Always loopback (RFC 6761). A static glibc cannot look it up without the
-            // system's NSS libraries, which the Docker image does not have.
+            // Always loopback (RFC 6761), whatever the resolver or `/etc/hosts` says
             vec![
                 (Ipv4Addr::LOCALHOST, self.port).into(),
                 (Ipv6Addr::LOCALHOST, self.port).into(),

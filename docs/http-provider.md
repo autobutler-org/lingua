@@ -28,7 +28,7 @@ http_get(url)                                      src/eval    value in, Result 
 ```
 
 - The compiler's own code keeps `unsafe_code = "forbid"`. The dependency brings C and assembly, in `ring`.
-- Linux release binaries move from glibc to musl. A static glibc binary that resolves a name crashes on a stock Fedora host; see [Linux release target](#linux-release-target).
+- Linux release binaries are built on musl, not glibc. A static glibc binary that resolves a name crashes on a stock Fedora host; see [Linux release target](#linux-release-target).
 - Certificate verification has no off switch.
 - Tests start a TLS server in the test process, on loopback. No test uses the internet.
 
@@ -120,7 +120,7 @@ On a Unix host this adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, 
 
 ### Linux release target
 
-`.cargo/config.toml` builds Linux binaries with static glibc, and its comment already predicts trouble with name lookup. A static glibc program still loads the host's NSS modules at runtime when `/etc/nsswitch.conf` lists any beyond `files` and `dns`. The arm64 prototype, built on Debian 12, gave:
+Linux binaries were first built with static glibc, which has trouble with name lookup. A static glibc program still loads the host's NSS modules at runtime when `/etc/nsswitch.conf` lists any beyond `files` and `dns`. The arm64 prototype, built on Debian 12, gave:
 
 | Host | Static glibc | musl |
 |---|---|---|
@@ -128,6 +128,8 @@ On a Unix host this adds `rustls`, `rustls-webpki`, `rustls-pki-types`, `ring`, 
 | `fedora:latest` (glibc 2.44, stock `nsswitch.conf`) | crashes with a segmentation fault | resolves |
 
 So Linux release binaries are built for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. Since Rust 1.93 those targets ship musl 1.2.5, whose resolver handles large answers over TCP. musl reads `/etc/hosts` and `/etc/resolv.conf` and no NSS modules, so a host name that only an NSS module knows (mDNS, LDAP) does not resolve, which is acceptable for public URLs. `ring` needs a C compiler that targets musl, which is `musl-tools` on Debian.
+
+musl's allocator is slower. Checking every file in `euler/`, as `make euler` does, takes a median of 10.7 ms with musl and 8.8 ms with static glibc (arm64, Docker, 514 rounds each).
 
 Tests may keep running on the host's default target. They pass address literals or use an injected resolver, and neither loads an NSS module.
 

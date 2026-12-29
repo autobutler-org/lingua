@@ -15,7 +15,7 @@ make check   # Lint (clippy, warnings denied)
 make format  # Format code
 ```
 
-Run `make` to see every target.
+Run `make` to see every target. On Linux a release build is a static musl binary, in `target/<arch>-unknown-linux-musl/release/`.
 
 ## Editors
 
