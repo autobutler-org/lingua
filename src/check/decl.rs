@@ -1189,12 +1189,18 @@ impl<'a> Checker<'a> {
                 let mut ok = true;
                 for p in &op.params {
                     match self.resolve_type(m, &p.ty) {
-                        Some(ty) => sig.params.push((p.name.clone(), ty)),
+                        Some(ty) => {
+                            self.runtime_type(m, &ty, p.ty.span());
+                            sig.params.push((p.name.clone(), ty));
+                        }
                         None => ok = false,
                     }
                 }
                 match self.resolve_type(m, &op.ret) {
-                    Some(ty) => sig.ret = ty,
+                    Some(ty) => {
+                        self.runtime_type(m, &ty, op.ret.span());
+                        sig.ret = ty;
+                    }
                     None => ok = false,
                 }
                 if !ok {
@@ -1501,8 +1507,14 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
         fields,
         notes,
         poisoned,
+        resource_ops,
+        mut sigs,
         ..
     } = c;
+    let op_params = resource_ops
+        .into_values()
+        .filter_map(|op| Some((op, sigs.remove(&op)?.params)))
+        .collect();
     // A tainted body is dropped from the program, which is only sound after a diagnostic says
     // why; poison alone reports nothing
     debug_assert!(
@@ -1521,6 +1533,7 @@ pub(super) fn check_package(loaded: &Loaded) -> (Checked, Vec<Diagnostic>) {
             spliced,
             folded,
             fields,
+            op_params,
             notes,
             poisoned,
         },

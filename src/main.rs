@@ -38,6 +38,8 @@ commands:
   pack --fn NAME [--callers] FILE
                       pack only what NAME uses, then NAME's source; --callers adds each call
                       of NAME in the source root's modules that import it
+  header FILE         check, then print the C header that a host adapter for the resource in FILE
+                      implements; see docs/runtime-resources.md, Host ABI
   probe [--budget N] [--seed S] [--fn NAME] [PATH ...]
                       check, then call each `pure` function with values at the edges of its
                       parameter types and random ones; print each fault or exception with an
@@ -63,7 +65,7 @@ PATH is a `.lf` file directly in the source root, or the source root itself (eve
 in it); it defaults to `.`. The source root is the nearest directory upward with a
 `lingua.toml`, else the directory of the path.
 
-flags for check, expand, pack, probe, build, and run:
+flags for check, expand, pack, header, probe, build, and run:
   --source-root PATH  use PATH as the source root instead of the upward walk
   --refresh           run every provider effect again and replace the provider cache
   --offline           run no provider effect; a type missing from the cache is L071
@@ -183,6 +185,20 @@ fn main() -> ExitCode {
                 );
             }
             pack(&rest, focus, callers)
+        }
+        ["header", rest @ ..] => {
+            with_flags(
+                "header",
+                rest,
+                false,
+                |paths, options, _| match check::header(&paths, &options) {
+                    Ok(text) => {
+                        print!("{text}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => build_error(err.into()),
+                },
+            )
         }
         ["probe", rest @ ..] => probe(rest),
         ["lsp", rest @ ..] => lsp(rest),

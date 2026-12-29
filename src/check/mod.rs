@@ -21,6 +21,7 @@ mod catalog;
 mod comptime;
 mod decl;
 mod generative;
+mod header;
 mod pack;
 mod package;
 mod pattern;
@@ -41,6 +42,7 @@ use crate::report;
 use crate::tir::{SymbolId, SymbolKind, TirModule, TirProgram, Type};
 
 pub use catalog::explain;
+pub use header::header;
 pub use pack::pack;
 pub(crate) use pack::sees;
 pub use package::{Cache, Options, is_module_key, resolve};
@@ -244,6 +246,8 @@ pub struct Checked {
     pub(crate) skip: HashSet<SymbolId>,
     /// Each product's fields in declaration order.
     pub(crate) fields: std::collections::HashMap<SymbolId, Vec<(String, Type)>>,
+    /// Each resource operation's parameters in signature order; its symbol has the return type.
+    op_params: HashMap<SymbolId, Vec<(String, Type)>>,
     /// Folded consts as literal TIR.
     consts: std::collections::HashMap<SymbolId, crate::tir::TirExpr>,
     /// Expansions: module index, the generated name's span, the name, and what it expanded to.
