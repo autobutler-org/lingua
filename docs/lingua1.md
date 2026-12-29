@@ -101,7 +101,7 @@ Today there is no Lingua grammar, checker, or toolchain. The pain this design re
 
 **`money.percent` is a primitive.** `part * of / 100` is not enough: `part * of` does not fit in `Int` when `of` is near `INT_MAX`, so the 64-bit `*` faults with `L040` before `/` runs. A loop that added `of`, `part` times, would also blow the example fuel limit on large `Cents`. The body is the keyword `primitive`, allowlisted to that one signature. The runner evaluates the math in this document with a wide intermediate. Untrusted `primitive` on any other function is `L049`. It cannot inject I/O.
 
-**Implementation integer.** Signed 64-bit. `+`, `-`, `*`, `/`, and `%` have static type `Int` (then the bound rules may synthesize a tighter anonymous bound). `/` truncates toward zero. `%` has the sign of the dividend. The mathematical result must fit in signed 64-bit or the example faults with `L040`. No silent wrap. A zero divisor faults with `L076`.
+**Implementation integer.** Signed 64-bit. `+`, `-`, `*`, `/`, and `%` have static type `Int` (then the bound rules may synthesize a tighter anonymous bound). `/` truncates toward zero. `%` has the sign of the dividend. The mathematical result must fit in signed 64-bit or the example faults with `L040`. No silent wrap. A zero divisor faults with `L076`. An operation that faults for every value in its operand ranges is a [compile-time diagnostic](#guaranteed-faults) with the same code.
 
 **Upper bound of `at least`.** `Int at least N` is `N through 9223372036854775807`. There is no infinite integer in lingua1.
 
@@ -482,11 +482,44 @@ Evaluation uses the mathematical value. If that value is outside signed 64-bit, 
 
 `a / b` truncates toward zero. `a % b` has the sign of `a`, so `a == (a / b) * b + a % b` always holds. `7 / -2` is `-3` and `-7 % 2` is `-1`. `INT_MIN / -1` does not fit and is `L040`. `INT_MIN % -1` follows the identity and is the same `L040`.
 
-A divisor of `0` in `/` or `%` faults with `L076`. It is the same class as `L040`: not a Lingua value, not an exception, and not matchable. A divisor that is the literal `0` (or `-0`) is `L076` at compile time, the same way `split` with the literal `""` is `L046` at compile time. Any other divisor is checked at run time.
+A divisor of `0` in `/` or `%` faults with `L076`. It is the same class as `L040`: not a Lingua value, not an exception, and not matchable. A divisor whose [exact range](#exact-ranges) is `{0}` is `L076` at compile time, the same way `split` with the literal `""` is `L046` at compile time. Any other divisor is checked at run time.
+
+#### Guaranteed faults
+
+If every pair of values in the [exact ranges](#exact-ranges) of the operands faults, the operation is a diagnostic at compile time:
+
+- **`L040`** when nothing of the interval of `+`, `-`, `*`, `/`, or unary `-` fits in `Int`, and for `%` when the dividend is `{INT_MIN}` and `-1` is the only divisor other than `0`. The span is the operator expression. For `set x += e` it is `e`.
+- **`L076`** when the range of the divisor is `{0}`: the literal, a `const`, or a `let` that is `0`. The span is the divisor.
+
+```lingua
+fn next_id() -> Int
+  pure
+  example "after the last"
+    -> 0
+  end
+
+  let last = 9223372036854775807
+  return last + 1
+end fn next_id
+```
+
+```text
+L040: `+` always overflows: the result is 9223372036854775808
+  --> ids.lf:8:10
+   |
+ 8 |   return last + 1
+   |          ^^^^^^^^
+```
+
+When the result is not one value, the summary gives the interval: `the result is 9223372036854775808 through 9223372036854775817`. For `%` it gives the quotient, since the remainder would fit.
+
+This is an ordinary diagnostic, without the fault header. An expression with a guaranteed fault has no range, and the expressions around it report nothing more. The check applies whether or not the line is reachable. In a comptime root it runs first, so the root is not also evaluated.
+
+An operation that only may overflow is legal, and it faults when it does. With `let last: Int = 9223372036854775807` the range of `last` is `Int`, the check passes, and the example faults.
 
 Primitive `percent` does not use this 64-bit `*`; it uses a wide intermediate and only faults if the **final** `Cents` result does not fit, which it cannot when `of` is `Cents` and `part` is in `1 through 100`.
 
-`L040` fails the root that overflowed: that example, or that comptime item. It is not an exception and not `Result`. It is the same class of implementation limit as fuel. Other examples still run. A comptime `L040` fails the check. A runtime `L076` fails its root the same way.
+`L040` fails the root that overflowed: that example, or that comptime item. It is not an exception and not `Result`. It is the same class of implementation limit as fuel. Other examples still run. An `L040` in a comptime root fails the check. A runtime `L076` fails its root the same way.
 
 ### Types
 
@@ -620,7 +653,7 @@ There is no user-level `==` on lists, products, sums, or `Result`. The example r
 | `length(xs)` | `0 through INT_MAX` |
 | `+ - * / %`, unary `-` | the table below |
 
-`A = [La, Ua]` and `B = [Lb, Ub]` are the exact ranges of the operands. Each row gives an interval over the mathematical integers, which is then clipped to `INT_MIN through INT_MAX`. A result outside that faults with `L040`, so no value that survives is lost. If nothing survives, `R(e)` is `range(T)`.
+`A = [La, Ua]` and `B = [Lb, Ub]` are the exact ranges of the operands. Each row gives an interval over the mathematical integers, which is then clipped to `INT_MIN through INT_MAX`. A result outside that faults with `L040`, so no value that survives is lost. If nothing survives, the operation is a [guaranteed fault](#guaranteed-faults).
 
 | Operation | Interval before clipping |
 |---|---|
@@ -1800,7 +1833,7 @@ L031: match on Discount is missing a variant
 | `L033` | Unreachable pattern |
 | `L034` | Operator does not apply, or comparison across nominal types |
 | `L035` | `+=` on a non-integer `var` |
-| `L040` | Arithmetic overflow in an example, a comptime root, or the native binary. Fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
+| `L040` | Arithmetic overflow. Compile-time if every value in the operand ranges overflows, as an ordinary diagnostic. Otherwise a fault in an example, a comptime root, or the native binary: fault header, not an exception. Still a sorted diagnostic and it counts toward the cap of 100 |
 | `L041` | Example script exhausted |
 | `L042` | Fuel exceeded (100_000) in an example, const, provider, or macro. Fault header, not an exception. Interpreter only. Still sorted and counted toward the cap. The native binary has no fuel cap |
 | `L043` | Example value mismatch, including `-> Err(...)` versus a different value |
@@ -1830,7 +1863,7 @@ L031: match on Discount is missing a variant
 | `L073` | `types_from_openapi` returned a module `Type` where one record or sum is required |
 | `L074` | `lingua build` found no file-level `main`, or more than one, in the modules it is linking, or `build.lf` has no `main`. No binary is written. A `main` with the wrong signature still counts toward this code |
 | `L075` | A file-level `main` has a parameter list other than empty or one `Process`, or its return type is not `Nothing` and not an integer type inside `0 through 255`. Help is `use Nothing or Int in 0 through 255`. The compile program's `main` takes no parameter and returns `Nothing`. No binary is written. The effect rule stays `L025`. Zero or duplicate `main` stays `L074` |
-| `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor is the literal `0`, otherwise a fault in an example, a comptime root, or the native binary. Fault header, not an exception. Still sorted and counted toward the cap |
+| `L076` | Division by zero: the divisor of `/` or `%` is `0`. Compile-time if the divisor's range is `{0}`, as an ordinary diagnostic. Otherwise a fault in an example, a comptime root, or the native binary: fault header, not an exception. Still sorted and counted toward the cap |
 | `L077` | Stack overflow: the native binary's stack is exhausted. Fault header, not an exception, exit 1. The span is the header of the function whose call did not fit. Native only: the interpreter caps nested calls and reports `L047` |
 | `L078` | The compile program (`build.lf`) submitted no job, or two jobs with the same output. Nothing is built. Points at its `main` |
 | `L079` | A generated declaration names a type that its module cannot see under that name: not declared there, not imported, and not in the prelude, or bound there to a different type. One diagnostic per name. The span is the generated name. Help is the import that would make it visible |
@@ -1839,7 +1872,7 @@ L031: match on Discount is missing a variant
 
 `L019`, `L036`–`L039`, `L048`, `L051`–`L054`, and `L070` are unused and reserved. `L070` formerly rejected `lingua build --dynamic`, which is now implemented.
 
-`L040`, `L042`, and a runtime `L076` use the fault header (`fault L040: ...`) with the same span block as an exception, and are still sorted with every other diagnostic by file, span, and code. They count toward the cap of 100. An exception report from a built binary is not a compiler diagnostic and does not use that cap.
+A runtime `L040`, `L042`, and a runtime `L076` use the fault header (`fault L040: ...`) with the same span block as an exception, and are still sorted with every other diagnostic by file, span, and code. They count toward the cap of 100. An exception report from a built binary is not a compiler diagnostic and does not use that cap.
 
 **Missing variant (`L031`).** Sketch, not a normative program:
 

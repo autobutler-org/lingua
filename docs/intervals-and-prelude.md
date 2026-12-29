@@ -5,7 +5,7 @@
 | **Document** | Design of exact integer ranges, compile-time guaranteed-fault checks, the `while` rail, and prelude additions (issue #147) |
 | **Author** | placeholder |
 | **Date** | 2026-12-25 |
-| **Status** | Proposed, except steps 2 and 3 of the [Implementation Plan](#implementation-plan): ranges are computed, drop overflow checks, and decide acceptance. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
+| **Status** | Proposed, except steps 2 to 4 of the [Implementation Plan](#implementation-plan): ranges are computed, drop overflow checks, decide acceptance, and report guaranteed faults. The [amendments](#proposed-amendments-to-lingua1md) for those steps are applied, and the others are not. [lingua1.md](lingua1.md) is normative |
 | **Audience** | Engineers changing `src/check`, `src/eval`, and `src/build` |
 
 The programs in `euler/` exposed three gaps. The sum of two values in `1 through 10` has type `Int at least 0`, so without exact ranges it does not check as `Int in 0 through 100`. Every open-ended loop declares a dummy `type Loop` and writes `set state = Again` to satisfy `L030`. The prelude has no `min`, no `abs`, almost no text operations, and no way to build a list of N elements in less than O(N²).
@@ -216,8 +216,8 @@ The type of `max` is unchanged. `min` follows it: if both lower bounds are above
 
 If every pair of operand values faults, the operation is a diagnostic at compile time:
 
-- **`L040`** when the clipped interval of `+`, `-`, `*`, `/`, unary `-`, or `abs` is empty, and for `{INT_MIN} % {-1}`. The span is the operator expression.
-- **`L076`** when the divisor range is `{0}`. Today only a literal `0` is caught. This adds a `const` and a `let` that are `0`. The span is the divisor.
+- **`L040`** when the clipped interval of `+`, `-`, `*`, `/`, unary `-`, or `abs` is empty, and for `%` when the dividend is `{INT_MIN}` and `-1` is the only divisor other than `0`. The span is the operator expression. For `set x += e` it is `e`, where the run-time fault points.
+- **`L076`** when the divisor range is `{0}`. That is a literal `0`, and a `const` or a `let` that is `0`. The span is the divisor.
 
 An expression with a guaranteed fault has no range, and the expressions around it report nothing more. The check applies wherever the checker sees the expression, whether or not the line is reachable. In a comptime root the static check runs first, so the root is not also evaluated.
 
@@ -243,7 +243,7 @@ L040: `+` always overflows: the result is 9223372036854775808
    |          ^^^^^^^^
 ```
 
-When the result is not one value, the summary gives the interval: `the result is 9223372036854775808 through 9223372036854775817`. With `let last: Int = 9223372036854775807` the range of `last` is `Int`, the check passes, and the example faults as it does today.
+When the result is not one value, the summary gives the interval: `the result is 9223372036854775808 through 9223372036854775817`. For `%` it gives the quotient, since `INT_MIN % -1` itself would fit. With `let last: Int = 9223372036854775807` the range of `last` is `Int`, the check passes, and the example faults as it does today.
 
 ### Dead branches
 
@@ -610,7 +610,7 @@ Each decision above names what it rejected. Three cut across them.
 
 ## Proposed amendments to lingua1.md
 
-Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3, except for `min` and `abs`, which wait for step 7.
+Each lands with its step in the [Implementation Plan](#implementation-plan). Items 1 and 2, the range sentences of item 3, and the literal-index sentence of item 4 landed with step 3, except for `min` and `abs`, which wait for step 7. Item 6 and the `L040` and `L076` rows of item 8 landed with step 4.
 
 1. **Arithmetic and Subtype judgment summary.** Keep the type tables. Add `R(e)`, the operator table, and the judgments above. Replace "lingua1 does not compute a tighter upper bound than `INT_MAX` for `+` and `*`".
 2. **Elimination and introduction.** Elimination reads `R(e)`. Add binary `-`, unary `-`, `min`, and `abs` to the adoption forms and to the `L023` help.
@@ -644,7 +644,7 @@ Each step is one issue and one PR, test first. Steps 1 and 2 are `lingua1` and c
 1. **Loop idioms in `euler/`.** Rewrite the `Loop` loops with the two [idioms](#loop-idioms) and delete `type Loop`. The existing examples and `tests/euler.rs` are the tests.
 2. **Range arithmetic, no language change.** Done in #193. The interval functions in `src/check/types.rs`, tested by brute force over a small integer width: every surviving result is inside the interval, and the interval is inside the lingua1 one. Carry the range on TIR, print it in `.tir`, and drop proven overflow checks in lowering. The range functions of `min` and `abs` come with step 7, which adds the names.
 3. **Ranges decide acceptance.** Done in #194. Elimination and adoption read the range, and the `L023` text prints it. Accepting and rejecting tests per operator, plus one accepting test for each row of the table in [Key Decisions](#key-decisions), which guards the no-regression rule.
-4. **Guaranteed faults.** Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
+4. **Guaranteed faults.** Done in #195. Compile-time `L040` and the wider `L076`. The `tests/e2e` fixtures that overflow or divide by zero on purpose annotate their operands as `Int`, so they must still build unchanged. `L040` has two shapes, so its catalog paragraph covers both.
 5. **`L082`.** A test per row of the decided-condition table, per reported case, and per exemption.
 6. **`L083`.** After step 1, since it rejects `type Loop`. A test per vacuous form, and one for a `set` that follows another.
 7. **Scalar and text functions.** `min`, `abs`, `contains`, `starts_with`, `ends_with`, `replace`, `chars`, and `bytes`: binder, checker, interpreter, runtime routine, and an end-to-end parity fixture each, with multi-byte text.

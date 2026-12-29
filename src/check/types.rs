@@ -237,9 +237,22 @@ pub fn negated(a: Range) -> Interval {
     (-i128::from(a.hi), -i128::from(a.lo))
 }
 
-/// The exact range of `a op b`; `None` if it faults for every pair of operands.
-pub fn exact(op: BinOp, a: Range, b: Range) -> Option<Range> {
-    clip(interval(op, a, b)?, FULL)
+/// Why an operation faults for every pair of operands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The only divisor is 0
+    ZeroDivisor,
+    /// Every result is in this interval, outside the machine integer. For `%` it is the quotient
+    Overflow(Interval),
+}
+
+/// The exact range of `a op b`, for an arithmetic `op` on the machine integer `int`.
+pub fn exact(op: BinOp, a: Range, b: Range, int: Range) -> Result<Range, Fault> {
+    // `INT_MIN % -1` is 0, but its quotient does not fit
+    let overflowing_rem = op == BinOp::Rem && a.hi == int.lo && b.lo == -1 && b.hi <= 0;
+    let op = if overflowing_rem { BinOp::Div } else { op };
+    let interval = interval(op, a, b).ok_or(Fault::ZeroDivisor)?;
+    clip(interval, int).ok_or(Fault::Overflow(interval))
 }
 
 /// Whether `a op b` is an `Int` for every pair of operands. Only for `+`, `-`, and `*`.
@@ -356,6 +369,9 @@ mod tests {
                             hi: seen.hi.max(v),
                         });
                     }
+                    // A guaranteed fault is exactly an operation with no survivor
+                    let faults = exact(op, a, b, SMALL).is_err();
+                    assert_eq!(faults, least_most.is_none(), "{op:?} {a:?} {b:?}");
                     let Some(r) = clipped else { continue };
                     let lingua1 = range(&[], &arith(op, a, b)).unwrap();
                     assert!(contains(lingua1, r), "{op:?} {a:?} {b:?}: {r:?}");
@@ -423,13 +439,25 @@ mod tests {
             (BinOp::Rem, FULL, FULL, r(-int_max, int_max)),
             (BinOp::Div, FULL, r(-1, -1), r(-int_max, int_max)),
         ] {
-            assert_eq!(exact(op, a, b), Some(want), "{op:?} {a:?} {b:?}");
+            assert_eq!(exact(op, a, b, FULL), Ok(want), "{op:?} {a:?} {b:?}");
         }
         let min = r(i64::MIN, i64::MIN);
-        assert_eq!(exact(BinOp::Add, r(int_max, int_max), r(1, 1)), None);
-        assert_eq!(exact(BinOp::Div, min, r(-1, 0)), None);
-        assert_eq!(exact(BinOp::Div, cents, r(0, 0)), None);
-        assert_eq!(exact(BinOp::Rem, cents, r(0, 0)), None);
+        let over = i128::from(int_max) + 1;
+        for (op, a, b, want) in [
+            (
+                BinOp::Add,
+                r(int_max, int_max),
+                r(1, 10),
+                Fault::Overflow((over, over + 9)),
+            ),
+            (BinOp::Div, min, r(-1, 0), Fault::Overflow((over, over))),
+            // The quotient, since the remainder itself would fit
+            (BinOp::Rem, min, r(-1, 0), Fault::Overflow((over, over))),
+            (BinOp::Div, cents, r(0, 0), Fault::ZeroDivisor),
+            (BinOp::Rem, min, r(0, 0), Fault::ZeroDivisor),
+        ] {
+            assert_eq!(exact(op, a, b, FULL), Err(want), "{op:?} {a:?} {b:?}");
+        }
         assert_eq!(clip(negated(min), FULL), None);
         assert_eq!(binder(FULL, min), None);
     }

@@ -72,7 +72,7 @@ Int in 1 through 100  <:  Int at least 0  <:  Int
 - **Introduction**, toward a range that the expression does not already prove, is never implicit. It goes through `int_in` or `int_at_least`, which return `Result<_, BoundsError>`.
 - **Arithmetic synthesizes ranges.** `+` and `*` of non-negative operands give `Int at least 0`. `-` always gives `Int`. `/` and `%` by a positive divisor can keep a bound. `max(a: 0, b: e)` restores a lower bound of `0`, which is how `order_total` returns `Cents` without a runtime check.
 - **An exact range travels beside the type.** `a + b` of two `Int in 1 through 10` has type `Int at least 0` and exact range `2 through 20`. The exact range decides whether an expected type accepts the expression, and never changes its type. An unannotated `let` keeps it; an annotation or a `var` resets it to the range of the type.
-- **Overflow** of the 64-bit implementation integer is a fault (`L040`), not wrap and not `Result`.
+- **Overflow** of the 64-bit implementation integer is a fault (`L040`), not wrap and not `Result`. An operation that overflows for every value in its operands' exact ranges is `L040` at compile time, and a divisor whose range is `{0}` is `L076`.
 
 This is interval arithmetic, not refinement types: a type carries a lower and an upper bound and nothing else. See [Ranges](lingua1.md#ranges), [Elimination and introduction](lingua1.md#elimination-and-introduction), [Arithmetic](lingua1.md#arithmetic), and [Exact ranges](lingua1.md#exact-ranges).
 
