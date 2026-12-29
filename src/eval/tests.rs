@@ -1081,7 +1081,7 @@ fn run_config(argv: &[&str]) -> super::RunConfig {
         program_name: "prog.lf".to_owned(),
         fuel: None,
         live_clock: true,
-        stream_logs: false,
+        live_stdio: false,
         trace: false,
     }
 }
@@ -1153,4 +1153,156 @@ end fn main
     );
     assert!(text.contains("`--fuel`"), "{text}");
     assert_eq!(exit, 1);
+}
+
+// `sum.lf`, the normative `stdio` program
+fn sum() -> &'static str {
+    let doc = include_str!("../../docs/runtime-resources.md");
+    let (_, rest) = doc.split_once("#### A filter").unwrap();
+    let (_, rest) = rest.split_once("```lingua\n").unwrap();
+    rest.split_once("```").unwrap().0
+}
+
+// The examples of `sum.lf` run by `check` cover `read_line`, `write_stdout`, and a last line
+// with no newline
+#[test]
+fn stdio_examples_run_on_a_model_of_the_host() {
+    assert_eq!(summaries(sum()), [""; 0]);
+    let wrong = sum().replace(r#"stdout: "7\n""#, r#"stdout: "8\n""#);
+    assert_eq!(
+        diagnostics(&wrong)[0].to_string(),
+        r#"L043: example "prints the sum" expected "8\n" got "7\n"
+  --> m.lf:48:5
+   |
+48 |     -> 0
+   |     ^^^^
+   |
+   = help: at stdio.stdout: expected "8\n", got "7\n"
+"#
+    );
+    // The arrow is compared first
+    let both = wrong.replace("    -> 0\n", "    -> 1\n");
+    assert_eq!(
+        summaries(&both),
+        ["L043: example \"prints the sum\" expected 1 got 0"]
+    );
+}
+
+fn stdio_fn(effect: &str, ret: &str, example: &str, body: &str) -> String {
+    format!(
+        "fn f() -> {ret}
+  {effect} stdio
+  example \"e\"
+{example}
+  end
+
+{body}
+end fn f
+"
+    )
+}
+
+const SHOWN: &str = "
+fn shown(line: StdinLine) -> Text
+  pure
+  example \"end\"
+    line: EndOfInput
+    -> \"end;\"
+  end
+
+  match line
+    NextLine(text) -> return \"<{text}>;\"
+    EndOfInput -> return \"end;\"
+  end
+end fn shown
+";
+
+#[test]
+fn a_blank_line_is_not_the_end_of_input() {
+    // Two lines, then everything after them, then a line
+    for (stdin, expected) in [
+        ("", "end;end;[]end;"),
+        ("\\n", "<>;end;[]end;"),
+        ("a", "<a>;end;[]end;"),
+        ("a\\n", "<a>;end;[]end;"),
+        ("\\n\\n", "<>;<>;[]end;"),
+        ("a\\n\\nb\\n\\nc", "<a>;<>;[b\\n\\nc]end;"),
+    ] {
+        let source = stdio_fn(
+            "reads",
+            "Result<Text, IoError>",
+            &format!("    stdio: \"{stdin}\"\n    -> Ok(\"{expected}\")"),
+            "  let a = stdio.read_line() or return
+  let b = stdio.read_line() or return
+  let rest = stdio.read_all() or return
+  let c = stdio.read_line() or return
+  return Ok(\"{shown(a)}{shown(b)}[{rest}]{shown(c)}\")",
+        );
+        assert_eq!(summaries(&(source + SHOWN)), [""; 0], "{stdin:?}");
+    }
+}
+
+#[test]
+fn an_expected_exception_still_compares_the_output() {
+    let source = |stdout: &str| {
+        stdio_fn(
+            "writes",
+            "Result<Nothing, IoError>",
+            &format!(
+                "    stdio: StdioScript(stdin: \"\", stdout: \"{stdout}\")\n    -> exception \"stop\""
+            ),
+            "  stdio.write_stdout(\"a\") or return\n  stdio.write_stdout(\"b\") or return\n  fail \"stop\"",
+        )
+    };
+    assert_eq!(summaries(&source("ab")), [""; 0]);
+    assert_eq!(
+        summaries(&source("a")),
+        ["L043: example \"e\" expected \"a\" got \"ab\""]
+    );
+}
+
+#[test]
+fn stdio_output_counts_toward_the_heap() {
+    let source = stdio_fn(
+        "writes",
+        "Result<Nothing, IoError>",
+        "    stdio: StdioScript(stdin: \"\", stdout: \"\")\n    -> Ok(nothing)",
+        "  var text: Text = \"0123456789abcdef\"
+  for i in 0 until 20
+    set text = \"{text}{text}\"
+  end
+  for i in 0 until 5
+    stdio.write_stdout(text) or return
+  end
+  return Ok(nothing)",
+    );
+    assert_eq!(
+        summaries(&source),
+        ["L047: example \"e\" exceeded the 64 MiB heap limit"]
+    );
+}
+
+#[test]
+fn the_playground_shows_stdout_among_the_logs_and_has_no_stdin() {
+    let source = "fn main() -> Int in 0 through 255
+  writes stdio
+
+  log(\"one\")
+  stdio.write_stdout(\"two;\") or return 1
+  stdio.write_stdout(\"three\\n\") or return 1
+  log(\"four\")
+  match stdio.read_line()
+    Ok(EndOfInput) ->
+      log(\"end\")
+      return 0
+    Ok(NextLine(_)) -> return 1
+    Err(_) -> return 2
+  end
+end fn main
+";
+    let program = crate::check::link_source("m", source).expect("the program checks");
+    assert_eq!(
+        super::run_main(&program, 1_000).as_deref(),
+        Some("one\ntwo;three\nfour\nend\n")
+    );
 }

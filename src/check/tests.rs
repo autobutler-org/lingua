@@ -841,6 +841,104 @@ fn l060_runtime_bound() {
 }
 
 #[test]
+fn l060_stdio_in_a_comptime_context() {
+    let read = "const c = stdio.read_all() or fail \"no input\"\n";
+    rejects(read, "L060");
+    rejects(&read.replace("const c", "const c: Text"), "L060");
+    let inner = "fn f() -> Nothing\n  reads stdio\n  example \"e\"\n    stdio: \"\"\n    -> nothing\n  end\n\n  const c = stdio.read_all() or fail \"no input\"\n  return nothing\nend fn f\n";
+    rejects(inner, "L060");
+}
+
+fn stdio_fn(effect: &str, script: &str, body: &str) -> String {
+    format!(
+        "fn f() -> Result<Nothing, IoError>\n  {effect}\n  example \"e\"\n{script}    -> Ok(nothing)\n  end\n\n{body}\n  return Ok(nothing)\nend fn f\n"
+    )
+}
+
+#[test]
+fn stdio_operations_need_their_effect() {
+    let read = "  let text = stdio.read_all() or return";
+    let write = "  stdio.write_stdout(\"\") or return";
+    let script = "    stdio: StdioScript(stdin: \"\", stdout: \"\")\n";
+    accepts(&stdio_fn("reads stdio", "    stdio: \"\"\n", read));
+    accepts(&stdio_fn(
+        "writes stdio",
+        script,
+        &format!("{read}\n{write}"),
+    ));
+    rejects(&stdio_fn("reads stdio", "    stdio: \"\"\n", write), "L025");
+    rejects(&stdio_fn("pure", "", read), "L025");
+    rejects(&stdio_fn("reads clock", "    clock: []\n", read), "L025");
+    // A failed write cannot be ignored
+    rejects(
+        &stdio_fn("writes stdio", script, "  stdio.write_stdout(\"\")"),
+        "L029",
+    );
+    // Each effect has its own script type
+    rejects(&stdio_fn("reads stdio", script, read), "L020");
+    rejects(&stdio_fn("writes stdio", "    stdio: \"\"\n", read), "L020");
+    rejects(&stdio_fn("reads stdio", "", read), "L044");
+    // Unknown operations and wrong arguments
+    let root = package(&[(
+        "m.lf",
+        &stdio_fn("writes stdio", script, "  stdio.print(\"\") or return"),
+    )]);
+    let d = diagnostics(check(&[root], &Options::default()).map(|_| ()));
+    assert_eq!(d[0].code, "L011");
+    assert_eq!(
+        d[0].help.as_deref(),
+        Some("legal alternatives: read_line, read_all, write_stdout")
+    );
+    rejects(
+        &stdio_fn("writes stdio", script, "  stdio.write_stdout() or return"),
+        "L028",
+    );
+}
+
+#[test]
+fn stdio_is_one_resource_in_every_module() {
+    let helper = stdio_fn("reads stdio", "    stdio: \"\"\n", "");
+    let main = |effect: &str| {
+        format!(
+            "import f from \"helper\"\n\nfn main() -> Nothing\n  {effect}\n\n  let r = f()\n  return nothing\nend fn main\n"
+        )
+    };
+    let codes = |effect: &str| codes_of(&[("helper.lf", &helper), ("m.lf", &main(effect))]);
+    assert_eq!(codes("reads stdio"), [""; 0]);
+    assert_eq!(codes("writes stdio"), [""; 0]);
+    assert_eq!(codes("pure"), ["L025"]);
+    assert_eq!(codes("reads stdio\n  writes stdio"), ["L025"]);
+    // Never `L072`
+    let files = [("helper.lf", &*helper), ("m.lf", &*main("reads stdio"))];
+    assert_eq!(build_codes(&files), [""; 0]);
+}
+
+#[test]
+fn the_tir_dump_prints_a_host_call() {
+    let source = "fn main() -> Nothing\n  writes stdio\n\n  let r = stdio.write_stdout(\"a\")\n  return nothing\nend fn main\n";
+    let dump = crate::tir::dump(&super::link_source("m", source).unwrap());
+    let words: Vec<&str> = dump.split_whitespace().collect();
+    assert!(
+        words
+            .join(" ")
+            .contains("(host-call stdio-write-stdout (text \"a\""),
+        "{dump}"
+    );
+}
+
+#[test]
+fn l017_stdio_names_are_the_preludes() {
+    for name in ["StdinLine", "IoError", "StdioScript"] {
+        rejects(&format!("type {name} = Int\n"), "L017");
+    }
+    rejects(
+        "resource stdio\n  fn get() -> Int\n    reads\nend resource stdio\n",
+        "L017",
+    );
+    rejects(&main("  let stdio = 1"), "L013");
+}
+
+#[test]
 fn l067_provide_outside_a_comptime_block() {
     rejects("provide X = 1\n", "L067");
 }

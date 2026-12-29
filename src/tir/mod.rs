@@ -172,7 +172,8 @@ pub struct TirExample {
     pub span: Span,
     pub kind: ExampleKind,
     pub inputs: Vec<(SymbolId, TirExpr)>,
-    /// The list for each resource or clock effect; at most one, except on `main`.
+    /// The binding for each resource or clock effect; at most one, except on `main`. A list of
+    /// returns, or `Text` for `reads stdio` and `StdioScript` for `writes stdio`.
     pub scripts: Vec<(Effect, TirExpr)>,
     /// A package example's statements; empty for a function example.
     pub body: Vec<TirStmt>,
@@ -268,6 +269,17 @@ pub enum CmpOp {
     Ge,
 }
 
+/// What a [`TirKind::HostCall`] performs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HostOp {
+    /// `Result<StdinLine, IoError>`
+    StdioReadLine,
+    /// `Result<Text, IoError>`
+    StdioReadAll,
+    /// `Result<Nothing, IoError>`, of one `Text`
+    StdioWriteStdout,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TirKind {
     Int(i64),
@@ -324,6 +336,8 @@ pub enum TirKind {
     /// `quote` with its `unquote` operands, in hole order (see the module docs). Comptime
     /// only; never in the runtime residue.
     Quote(Box<crate::ast::QuoteBody>, Vec<TirExpr>),
+    /// An operation of the prelude resource `stdio`, performed by the host.
+    HostCall(HostOp, Vec<TirExpr>),
     /// Rejected by `L072` before lowering.
     ResourceCall(SymbolId, Vec<TirExpr>),
     Log(Box<TirExpr>),
@@ -407,8 +421,19 @@ pub mod prelude {
     pub const DB_META_ERROR: SymbolId = 42;
     pub const NOT_CONFIGURED: SymbolId = 43;
     pub const DB_UNAVAILABLE: SymbolId = 44;
+    pub const STDIO: SymbolId = 45;
+    pub const STDIN_LINE: SymbolId = 46;
+    pub const NEXT_LINE: SymbolId = 47;
+    pub const END_OF_INPUT: SymbolId = 48;
+    pub const IO_ERROR: SymbolId = 49;
+    pub const PATH_NOT_FOUND: SymbolId = 50;
+    pub const ACCESS_DENIED: SymbolId = 51;
+    pub const NOT_UTF8: SymbolId = 52;
+    pub const IO_FAILED: SymbolId = 53;
+    /// For examples. Its fields, `stdin` and `stdout`, follow it.
+    pub const STDIO_SCRIPT: SymbolId = 54;
     /// The first id after the prelude.
-    pub const END: SymbolId = 45;
+    pub const END: SymbolId = 57;
 
     /// `Process` fields in prelude order.
     pub const PROCESS_FIELDS: [&str; 7] = [
@@ -573,6 +598,32 @@ pub mod prelude {
             variant("NotConfigured", DB_META_ERROR, 0, None),
             variant("DbUnavailable", DB_META_ERROR, 1, Some(Type::Text)),
         ]);
+        symbols.extend([
+            symbol("stdio", SymbolKind::Resource, Type::Nothing),
+            symbol(
+                "StdinLine",
+                SymbolKind::Type(TypeKind::Sum),
+                Type::Nominal(STDIN_LINE),
+            ),
+            variant("NextLine", STDIN_LINE, 0, Some(Type::Text)),
+            variant("EndOfInput", STDIN_LINE, 1, None),
+            symbol(
+                "IoError",
+                SymbolKind::Type(TypeKind::Sum),
+                Type::Nominal(IO_ERROR),
+            ),
+            variant("PathNotFound", IO_ERROR, 0, Some(Type::Text)),
+            variant("AccessDenied", IO_ERROR, 1, Some(Type::Text)),
+            variant("NotUtf8", IO_ERROR, 2, Some(Type::Text)),
+            variant("IoFailed", IO_ERROR, 3, Some(Type::Text)),
+            symbol(
+                "StdioScript",
+                SymbolKind::Type(TypeKind::Product),
+                Type::Nominal(STDIO_SCRIPT),
+            ),
+            field("stdin", STDIO_SCRIPT, 0, Type::Text),
+            field("stdout", STDIO_SCRIPT, 1, Type::Text),
+        ]);
         symbols
     }
 
@@ -630,6 +681,10 @@ pub mod prelude {
                     "types_from_openapi",
                     "schema"
                 ]
+            );
+            assert_eq!(
+                [STDIO, END_OF_INPUT, IO_ERROR, IO_FAILED, STDIO_SCRIPT].map(name),
+                ["stdio", "EndOfInput", "IoError", "IoFailed", "StdioScript"]
             );
         }
     }

@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, Cursor, ErrorKind, Read as _, Write};
 use std::rc::Rc;
 
 use super::compile::{Code, NONE, Op, Pat};
@@ -13,8 +14,18 @@ use super::{
 };
 use crate::ast::{QuoteBody, Span};
 use crate::tir::{
-    CmpOp, Symbol, SymbolId, SymbolKind, TirExpr, TirFn, TirModule, TirStmt, Type, prelude,
+    CmpOp, HostOp, Symbol, SymbolId, SymbolKind, TirExpr, TirFn, TirModule, TirStmt, Type, prelude,
 };
+
+/// Where `stdio.write_stdout` writes.
+pub(super) enum Stdout {
+    /// An example's output text, compared with its `StdioScript`.
+    Text(String),
+    /// Among the lines `log` buffered (the playground).
+    Logs,
+    /// The host's (`lingua run`).
+    Host(Box<dyn Write>),
+}
 
 /// Where a call returns to.
 struct Frame {
@@ -40,7 +51,13 @@ pub(super) struct Machine<'a> {
     frames: Vec<Frame>,
     /// What is left of each script, by resource name or `clock`.
     pub scripts: HashMap<&'a str, VecDeque<Value>>,
-    pub logs: Vec<String>,
+    /// The lines `log` wrote, each with its newline.
+    pub logs: String,
+    /// What `stdio` has not read yet.
+    pub stdin: Box<dyn BufRead>,
+    pub stdout: Stdout,
+    /// The `stdout` the running example's `StdioScript` expects.
+    pub want_stdout: Option<Text>,
     /// The submit op and the values it received, in order. A call of that op records its
     /// argument instead of popping a script.
     pub sink: Option<(SymbolId, Vec<Value>)>,
@@ -112,7 +129,10 @@ impl<'a> Machine<'a> {
             stack: Vec::new(),
             frames: Vec::new(),
             scripts: HashMap::new(),
-            logs: Vec::new(),
+            logs: String::new(),
+            stdin: Box::new(std::io::empty()),
+            stdout: Stdout::Text(String::new()),
+            want_stdout: None,
             sink: None,
             module: 0,
             last: 0,
@@ -133,6 +153,9 @@ impl<'a> Machine<'a> {
         self.profile = None;
         self.scripts.clear();
         self.logs.clear();
+        self.stdin = Box::new(std::io::empty());
+        self.stdout = Stdout::Text(String::new());
+        self.want_stdout = None;
     }
 
     /// Counts what each function uses from here to the next `reset`, when `on`.
@@ -569,6 +592,12 @@ impl<'a> Machine<'a> {
                 self.primitive(f, &args)?
             }
             Op::Resource(op, n) => self.resource(span, op, n)?,
+            Op::Host(HostOp::StdioReadLine) => self.read_stdin(span, true)?,
+            Op::Host(HostOp::StdioReadAll) => self.read_stdin(span, false)?,
+            Op::Host(HostOp::StdioWriteStdout) => {
+                let text = text(&self.pop())?;
+                self.write_stdout(span, &text)?
+            }
             Op::Missing(id) => return Err(Stop::Missing(id)),
             Op::ClockNow if self.live_clock => Value::Int(super::unix_seconds()),
             Op::ClockNow => self.unscript(span, "clock")?,
@@ -586,7 +615,8 @@ impl<'a> Machine<'a> {
                     // `eprintln!` takes the lock per line, and stderr is unbuffered
                     eprintln!("{}", &*message);
                 } else {
-                    self.logs.push(message.to_string());
+                    self.logs.push_str(&message);
+                    self.logs.push('\n');
                 }
                 Value::Nothing
             }
@@ -648,6 +678,79 @@ impl<'a> Machine<'a> {
             }
             _ => Err(internal("a resource call of a non-operation")),
         }
+    }
+
+    /// Makes `text` the whole of stdin.
+    pub fn script_stdin(&mut self, span: Span, text: &str) -> Eval<()> {
+        self.alloc(span, text.len())?;
+        self.stdin = Box::new(Cursor::new(text.as_bytes().to_vec()));
+        Ok(())
+    }
+
+    // `stdio.read_line()` when `line`, else `stdio.read_all()`. What it reads is consumed,
+    // even when it is not UTF-8
+    fn read_stdin(&mut self, span: Span, line: bool) -> Eval<Value> {
+        let mut bytes = Vec::new();
+        // One byte more than the heap holds, so endless input stops here
+        let mut input = (&mut self.stdin).take(HEAP as u64 + 1);
+        let read = if line {
+            input.read_until(b'\n', &mut bytes)
+        } else {
+            input.read_to_end(&mut bytes)
+        };
+        match read {
+            Err(error) => return self.io_error(span, &error, "stdin"),
+            Ok(0) if line => {
+                let end = self.variant(span, prelude::END_OF_INPUT, None)?;
+                return self.variant(span, prelude::OK, Some(end));
+            }
+            Ok(n) if n > HEAP => return Err(Stop::Heap(self.at(span))),
+            Ok(_) => {}
+        }
+        if line && bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return self.io_err(span, prelude::NOT_UTF8, "stdin");
+        };
+        let text = self.text(span, text)?;
+        let value = if line {
+            self.variant(span, prelude::NEXT_LINE, Some(text))?
+        } else {
+            text
+        };
+        self.variant(span, prelude::OK, Some(value))
+    }
+
+    fn write_stdout(&mut self, span: Span, text: &str) -> Eval<Value> {
+        if let Stdout::Host(out) = &mut self.stdout {
+            if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                return self.io_error(span, &error, "stdout");
+            }
+        } else {
+            self.alloc(span, text.len())?;
+            match &mut self.stdout {
+                Stdout::Text(out) => out.push_str(text),
+                _ => self.logs.push_str(text),
+            }
+        }
+        self.variant(span, prelude::OK, Some(Value::Nothing))
+    }
+
+    // `Err` of the `IoError` for the host's `error`
+    fn io_error(&mut self, span: Span, error: &std::io::Error, subject: &str) -> Eval<Value> {
+        let id = match error.kind() {
+            ErrorKind::NotFound => prelude::PATH_NOT_FOUND,
+            ErrorKind::PermissionDenied => prelude::ACCESS_DENIED,
+            _ => prelude::IO_FAILED,
+        };
+        self.io_err(span, id, subject)
+    }
+
+    fn io_err(&mut self, span: Span, id: SymbolId, subject: &str) -> Eval<Value> {
+        let subject = self.text(span, subject.to_owned())?;
+        let error = self.variant(span, id, Some(subject))?;
+        self.variant(span, prelude::ERR, Some(error))
     }
 
     // An operand `Op::TypeOperand` has charged

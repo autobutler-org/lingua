@@ -1,5 +1,6 @@
 //! Lowering: dumps of small functions, and every shared case run through the LIR evaluator.
 
+use super::Error;
 use super::*;
 use crate::build::Profile;
 use crate::build::lir::dump;
@@ -238,7 +239,10 @@ fn comptime_and_resource_nodes_are_internal_errors() {
         Abi::Stack,
     )
     .unwrap_err();
-    assert!(err.starts_with("internal error: "), "{err}");
+    assert!(
+        matches!(&err, Error::Internal(text) if text.starts_with("internal error: ")),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn only_money_percent_may_be_primitive() {
     p.define(main, 1, vec![], TirBody::Primitive);
     assert_eq!(
         lower(&p.finish(main), Profile::Debug, Abi::Stack).unwrap_err(),
-        "internal error: `m.main` is not an allowed primitive"
+        Error::Internal("internal error: `m.main` is not an allowed primitive".to_owned())
     );
 }
 
