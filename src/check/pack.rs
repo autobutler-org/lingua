@@ -33,25 +33,7 @@ pub fn pack(
     focus: Option<&str>,
     callers: bool,
 ) -> Result<(Vec<u8>, bool), Error> {
-    let file = match paths {
-        [file] => file,
-        [] => {
-            return Err(Error::Usage(
-                "pack needs one `.lf` file, e.g. `lingua pack order.lf`".into(),
-            ));
-        }
-        _ => {
-            return Err(Error::Usage(
-                "pack takes one file; run `lingua pack` once per file".into(),
-            ));
-        }
-    };
-    if file.is_dir() {
-        return Err(Error::Usage(
-            "pack takes one `.lf` file, not a directory; pass a file such as `lingua pack a.lf`"
-                .into(),
-        ));
-    }
+    let file = one_file("pack", paths)?;
     let loaded = package::load(std::slice::from_ref(file), options, &package::parse_module)?;
     let bytes = std::fs::read(file).map_err(|err| {
         Error::Usage(format!(
@@ -150,6 +132,25 @@ pub fn pack(
             ([out.into_bytes(), text].concat(), diagnostics.is_empty())
         }
     })
+}
+
+/// The one file `command` takes.
+///
+/// # Errors
+/// A usage error: no path, several, or a directory.
+pub(super) fn one_file<'a>(command: &str, paths: &'a [PathBuf]) -> Result<&'a PathBuf, Error> {
+    match paths {
+        [dir] if dir.is_dir() => Err(Error::Usage(format!(
+            "{command} takes one `.lf` file, not a directory; pass a file such as `lingua {command} a.lf`"
+        ))),
+        [file] => Ok(file),
+        [] => Err(Error::Usage(format!(
+            "{command} needs one `.lf` file, e.g. `lingua {command} order.lf`"
+        ))),
+        _ => Err(Error::Usage(format!(
+            "{command} takes one file; run `lingua {command}` once per file"
+        ))),
+    }
 }
 
 // `--fn NAME`'s declaration lines in `file`, and every identifier on them
@@ -567,21 +568,8 @@ pub(super) fn residue(checked: &Checked, m: usize, module: &Module, text: &str) 
             .find(|s| s.call.span() == span)
             .map(|s| &s.body)
     };
-    let folded = |span: Span| {
-        let (.., e) = checked
-            .folded
-            .iter()
-            .find(|(fm, root, _)| *fm == m && *root == span)?;
-        visible(checked, module, e).then_some(())?;
-        Some((literal(checked, e)?, show(&checked.symbols, &e.ty)))
-    };
-    let generated = |name: &str| {
-        checked
-            .generated
-            .iter()
-            .find(|(gm, _, g, _)| *gm == m && g == name)
-            .map(|(.., g)| provider::print(name, g))
-    };
+    let folded = |span: Span| folded(checked, m, module, span);
+    let generated = |name: &str| generated(checked, m, name);
     let imports = module.imports.iter().fold(String::new(), |out, i| {
         format!("{out}import {} from \"{}\"\n", i.names.join(", "), i.path)
     });
@@ -611,6 +599,47 @@ pub(super) fn residue(checked: &Checked, m: usize, module: &Module, text: &str) 
         format!("{imports}\n{}", decls.join("\n"))
     };
     quote::clean(&text)
+}
+
+/// The type `name` that module `m` declares, as [`residue`] prints it.
+pub(super) fn type_decl(
+    checked: &Checked,
+    m: usize,
+    module: &Module,
+    name: &str,
+) -> Option<String> {
+    let written = || {
+        let decl = module.decls.iter().find(|d| {
+            matches!(d, Decl::Alias { name: n, .. } | Decl::Product { name: n, .. }
+                | Decl::Sum { name: n, .. } if n == name)
+        })?;
+        print::decl(decl, &|_| None, &|span| folded(checked, m, module, span))
+    };
+    generated(checked, m, name).or_else(written)
+}
+
+// The value of module `m`'s comptime root at `span` as a literal, and its type
+pub(super) fn folded(
+    checked: &Checked,
+    m: usize,
+    module: &Module,
+    span: Span,
+) -> Option<(String, String)> {
+    let (.., e) = checked
+        .folded
+        .iter()
+        .find(|(fm, root, _)| *fm == m && *root == span)?;
+    visible(checked, module, e).then_some(())?;
+    Some((literal(checked, e)?, show(&checked.symbols, &e.ty)))
+}
+
+// What the generated type `name` of module `m` expanded to
+fn generated(checked: &Checked, m: usize, name: &str) -> Option<String> {
+    checked
+        .generated
+        .iter()
+        .find(|(gm, _, g, _)| *gm == m && g == name)
+        .map(|(.., g)| provider::print(name, g))
 }
 
 // A folded value as a Lingua literal; record fields are named
